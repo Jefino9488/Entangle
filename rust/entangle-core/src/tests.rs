@@ -19,6 +19,8 @@ fn register_file(store: &mut Store, path: &Path, id: &str, media: &str) {
             ingestion_state: "pending".into(),
             indexed_passages: 0,
             error: None,
+            category_id: None,
+            last_read_at: None,
         })
         .unwrap();
 }
@@ -205,7 +207,7 @@ fn migration_preserves_foundation_documents_and_unknown_schema_is_rejected() {
     old.execute_batch("INSERT INTO documents(id,title,local_path,media_type) VALUES ('d','Original','/original','text/plain'); INSERT INTO document_editions(id,document_id) VALUES ('d:initial','d'); INSERT INTO reading_positions(document_id,page_index,scroll_offset) VALUES ('d',8,321);").unwrap();
     drop(old);
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, 2);
+    assert_eq!(store.status().unwrap().schema_version, 6);
     assert_eq!(store.documents().unwrap()[0].scroll_offset, 321);
     let future = Connection::open(dir.path().join("future.sqlite")).unwrap();
     future.execute_batch("PRAGMA user_version=99;").unwrap();
@@ -213,6 +215,27 @@ fn migration_preserves_foundation_documents_and_unknown_schema_is_rejected() {
         Store::open(dir.path().join("future.sqlite")),
         Err(CoreError::UnsupportedSchema(99))
     ));
+}
+
+#[test]
+fn concurrent_first_opens_migrate_the_same_database_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("concurrent.sqlite");
+    let barrier = std::sync::Barrier::new(8);
+    std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    let store = Store::open(&path).unwrap();
+                    assert_eq!(store.status().unwrap().schema_version, 6);
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+    });
 }
 
 #[test]
@@ -330,4 +353,1132 @@ fn pdf_extraction_keeps_actual_page_numbers() {
     assert!(store.search("wrist drop", Some("pdf"), 5).unwrap()[0]
         .text
         .contains("wrist drop"));
+}
+
+#[test]
+fn categories_and_recent_reads_survive_restart_without_losing_uncategorized_books() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.sqlite");
+    let mut store = Store::open(&path).unwrap();
+    register(&mut store, dir.path(), "book", "A readable source.");
+    assert!(store.documents().unwrap()[0].last_read_at.is_none());
+    store.create_category("medicine", " Medicine ").unwrap();
+    assert!(store.create_category("duplicate", "medicine").is_err());
+    store.assign_category("book", Some("medicine")).unwrap();
+    store.mark_opened("book").unwrap();
+    store.save_position("book", 0, 32).unwrap();
+    drop(store);
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.categories().unwrap()[0].name, "Medicine");
+    let book = &store.documents().unwrap()[0];
+    assert_eq!(book.category_id.as_deref(), Some("medicine"));
+    assert!(book.last_read_at.is_some());
+    assert_eq!(book.scroll_offset, 32);
+    store.remove_category("medicine").unwrap();
+    assert!(store.documents().unwrap()[0].category_id.is_none());
+}
+
+#[test]
+fn passage_connections_rank_context_keep_utf8_offsets_and_prune_removed_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(":memory:").unwrap();
+    register(
+        &mut store,
+        dir.path(),
+        "origin",
+        "Évidence: radial nerve supplies triceps.\n\nUnrelated astrophysics galaxies.",
+    );
+    register(
+        &mut store,
+        dir.path(),
+        "context",
+        "Radial nerve injury affects triceps and produces wrist drop.",
+    );
+    register(
+        &mut store,
+        dir.path(),
+        "generic",
+        "Nerve impulses regulate breathing.",
+    );
+    for id in ["origin", "context", "generic"] {
+        finish(&mut store, id);
+    }
+    let passages = store.passages("origin", None).unwrap();
+    let links = store.passage_links("origin", None).unwrap();
+    assert!(links.iter().all(|link| link.passage_id == passages[0].id));
+    let radial = links
+        .iter()
+        .find(|link| link.concept_id == "c:radial nerve")
+        .unwrap();
+    assert_eq!(
+        &passages[0].text[radial.start_offset as usize..radial.end_offset as usize],
+        "radial nerve"
+    );
+    let refs = store.passage_relations(&passages[0].id, 20).unwrap();
+    assert_eq!(refs[0].passage.document_id, "context");
+    assert!(refs[0].explanation.to_lowercase().contains("radial"));
+    assert!(refs.iter().all(|r| r.passage.id != passages[0].id));
+    store.remove_document("context").unwrap();
+    assert!(store
+        .passage_relations(&passages[0].id, 20)
+        .unwrap()
+        .iter()
+        .all(|r| r.passage.document_id != "context"));
+    store.remove_document("generic").unwrap();
+    assert!(store.passage_links("origin", None).unwrap().is_empty());
+}
+
+#[test]
+fn short_headings_and_possessive_variants_match_exact_phrases_across_books() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(":memory:").unwrap();
+    register(
+        &mut store,
+        dir.path(),
+        "one",
+        "Achalasia cardia\n\nBird beak appearance\n\nLoss of dopaminergic neuron in Substantia nigra\n\nAge is a risk factor for idiopathic Parkinson’s disease.",
+    );
+    register(
+        &mut store,
+        dir.path(),
+        "two",
+        "Achalasia cardia\n\nBird beak appearance is visible on imaging.\n\nNigrostriatal pathway/Substantia nigra – Parkinson disease.\n\nHuntington disease involves the caudate nucleus.",
+    );
+    finish(&mut store, "one");
+    finish(&mut store, "two");
+    let passages = store.passages("one", None).unwrap();
+    for (index, wording) in [
+        (0, "achalasia cardia"),
+        (1, "bird beak appearance"),
+        (2, "substantia nigra"),
+        (3, "parkinson disease"),
+    ] {
+        let matches = store
+            .scoped_passage_relations(&passages[index].id, true, 12)
+            .unwrap();
+        assert!(
+            matches.iter().any(|item| {
+                item.passage.document_id == "two"
+                    && item.relationship_type == "SHARED_PHRASE"
+                    && item.explanation == wording
+            }),
+            "{wording}: {matches:?}"
+        );
+        assert!(matches
+            .iter()
+            .all(|item| !item.passage.text.contains("Huntington")));
+    }
+}
+
+#[test]
+fn cross_book_scope_searches_before_the_shared_candidate_cutoff() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(":memory:").unwrap();
+    let paragraph = "Loss of ATP stops the sodium potassium pump and increases cellular swelling.";
+    register(
+        &mut store,
+        dir.path(),
+        "local",
+        &format!("{paragraph}\n\n").repeat(70),
+    );
+    register(
+        &mut store,
+        dir.path(),
+        "comparison",
+        "The sodium potassium pump transports ions using ATP. Loss of ATP disrupts the membrane gradient.",
+    );
+    finish(&mut store, "local");
+    finish(&mut store, "comparison");
+    let passage = &store.passages("local", None).unwrap()[0];
+    let all = store.passage_relations(&passage.id, 12).unwrap();
+    assert_eq!(all.len(), 12);
+    assert!(all
+        .iter()
+        .all(|result| result.passage.document_id == "local"));
+    let other = store
+        .scoped_passage_relations(&passage.id, true, 12)
+        .unwrap();
+    assert_eq!(other.len(), 1);
+    assert_eq!(other[0].passage.document_id, "comparison");
+    assert_eq!(
+        store.passage_relations(&passage.id, 12).unwrap()[0]
+            .passage
+            .document_id,
+        "local"
+    );
+}
+
+#[test]
+fn graph_cleanup_uses_indexes_and_upgrades_existing_reader_libraries() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("reader-v3.sqlite");
+    let old = Connection::open(&path).unwrap();
+    old.execute_batch(include_str!("schema.sql")).unwrap();
+    old.execute_batch(include_str!("migration_v2.sql")).unwrap();
+    old.execute_batch(include_str!("migration_v3.sql")).unwrap();
+    old.execute(
+        "INSERT INTO categories(id,name) VALUES ('medicine','Medicine')",
+        [],
+    )
+    .unwrap();
+    drop(old);
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.categories().unwrap()[0].name, "Medicine");
+    for (query, index) in [
+        (
+            "EXPLAIN QUERY PLAN SELECT 1 FROM assertions WHERE relationship_id='r'",
+            "assertions_relationship",
+        ),
+        (
+            "EXPLAIN QUERY PLAN SELECT 1 FROM evidence WHERE passage_id='p'",
+            "evidence_passage",
+        ),
+        (
+            "EXPLAIN QUERY PLAN SELECT 1 FROM assertions WHERE edition_id='e'",
+            "assertions_edition",
+        ),
+    ] {
+        let detail: String = store
+            .connection
+            .query_row(query, [], |row| row.get(3))
+            .unwrap();
+        assert!(detail.contains(index), "{detail}");
+    }
+}
+
+#[test]
+fn single_word_matches_are_rejected_and_cache_tracks_external_index_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("cache.sqlite");
+    let mut store = Store::open(&db).unwrap();
+    register(
+        &mut store,
+        dir.path(),
+        "source",
+        "ATP loss inhibits sodium pump activity causing intracellular water accumulation.",
+    );
+    register(
+        &mut store,
+        dir.path(),
+        "wrong",
+        "A pump delivers intravenous medicines into the bloodstream.",
+    );
+    finish(&mut store, "source");
+    finish(&mut store, "wrong");
+    let source = store.passages("source", None).unwrap()[0].id.clone();
+    assert!(store.passage_relations(&source, 12).unwrap().is_empty());
+    assert!(store.passage_links("source", None).unwrap().is_empty());
+    let mut external = Store::open(&db).unwrap();
+    register(
+        &mut external,
+        dir.path(),
+        "relevant",
+        "Reduced ATP inhibits sodium pump activity so intracellular water accumulation increases.",
+    );
+    finish(&mut external, "relevant");
+    let results = store.passage_relations(&source, 12).unwrap();
+    assert_eq!(results[0].passage.document_id, "relevant");
+    assert_eq!(
+        results[0].verification_status,
+        "contextual-match-unreviewed"
+    );
+    assert!(!results[0].context.is_empty());
+    assert!(results.iter().all(|r| r.passage.document_id != "wrong"));
+    external.remove_document("relevant").unwrap();
+    assert!(store.passage_relations(&source, 12).unwrap().is_empty());
+}
+
+#[test]
+fn migration_v5_to_v6_preserves_existing_graph_and_populates_defaults() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v5.sqlite");
+    let old = Connection::open(&path).unwrap();
+    old.execute_batch(include_str!("schema.sql")).unwrap();
+    old.execute_batch(include_str!("migration_v2.sql")).unwrap();
+    old.execute_batch(include_str!("migration_v3.sql")).unwrap();
+    old.execute_batch(include_str!("migration_v4.sql")).unwrap();
+    old.execute_batch(include_str!("migration_v5.sql")).unwrap();
+    old.execute_batch(
+        "INSERT INTO documents(id,title,local_path,media_type,ingestion_state,indexed_passages) \
+         VALUES ('doc1','Astronomy Notes','/fixtures/astro.txt','text/plain','ready',1); \
+         INSERT INTO document_editions(id,document_id) VALUES ('doc1:initial','doc1'); \
+         INSERT INTO reading_positions(document_id) VALUES ('doc1'); \
+         INSERT INTO passages(id,edition_id,section,page_number,text,extraction_method,processing_version,ordinal) \
+         VALUES ('doc1:p:0','doc1:initial','Intro',NULL,'Solar flares disrupt orbital satellites.', 'plain', 'entangle-keyphrases-v2', 0); \
+         INSERT INTO concepts(id,canonical_name,label) VALUES ('c:solar flares','solar flares','Solar flares'),('c:orbital satellites','orbital satellites','orbital satellites'); \
+         INSERT INTO concept_mentions(id,concept_id,passage_id,start_offset,end_offset) VALUES ('m1','c:solar flares','doc1:p:0',0,12),('m2','c:orbital satellites','doc1:p:0',21,39); \
+         INSERT INTO relationships(id,source_concept_id,target_concept_id,relationship_type) VALUES ('r:orbital satellites|solar flares','c:orbital satellites','c:solar flares','CO_OCCURS_WITH'); \
+         INSERT INTO assertions(id,relationship_id,edition_id,verification_status,processing_version) VALUES ('a1','r:orbital satellites|solar flares','doc1:initial','observed-co-occurrence','entangle-keyphrases-v2'); \
+         INSERT INTO evidence(assertion_id,passage_id) VALUES ('a1','doc1:p:0');",
+    )
+    .unwrap();
+    drop(old);
+
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.status().unwrap().schema_version, 6);
+    assert_eq!(store.graph("c:solar flares").unwrap().len(), 1);
+
+    let assertions = store
+        .relationship_assertions(
+            "c:solar flares",
+            "c:orbital satellites",
+            Some("CO_OCCURS_WITH"),
+        )
+        .unwrap();
+    assert_eq!(assertions.len(), 1);
+    assert_eq!(assertions[0].provenance, "deterministic");
+    assert_eq!(assertions[0].confidence, 1.0);
+    assert_eq!(assertions[0].processing_version, 2);
+    assert_eq!(assertions[0].evidence.len(), 1);
+    assert_eq!(assertions[0].evidence[0].page_number, 0);
+    assert_eq!(assertions[0].evidence[0].section_title, "Intro");
+    assert_eq!(
+        assertions[0].evidence[0].passage_text,
+        "Solar flares disrupt orbital satellites."
+    );
+}
+
+#[test]
+fn save_inferred_assertion_validates_grounding_utf8_offsets_and_pruning_safety() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(":memory:").unwrap();
+    register(
+        &mut store,
+        dir.path(),
+        "physics",
+        "Café thermal energy\n  increases molecular motion across conductors.",
+    );
+    register(
+        &mut store,
+        dir.path(),
+        "unrelated",
+        "Ocean tides follow lunar gravitational cycles.",
+    );
+    finish(&mut store, "physics");
+    finish(&mut store, "unrelated");
+
+    let passage = store.passages("physics", None).unwrap()[0].clone();
+
+    // Validation rejections
+    let base_valid = InferredAssertionInput {
+        source_concept_name: "Thermal Energy".into(),
+        target_concept_name: "Molecular Motion".into(),
+        relationship_type: "CAUSES".into(),
+        passage_id: passage.id.clone(),
+        excerpt_quote: "thermal energy increases molecular motion".into(),
+        claim_summary: "Thermal energy increases molecular motion.".into(),
+        provenance: "model".into(),
+        verification_status: "inferred-local".into(),
+        confidence: 0.88,
+    };
+
+    // Invalid relationship type
+    let mut bad = base_valid.clone();
+    bad.relationship_type = "FABRICATED_EDGE".into();
+    assert!(matches!(
+        store.save_inferred_assertion(&bad),
+        Err(CoreError::Validation(_))
+    ));
+
+    // Missing passage
+    let mut bad = base_valid.clone();
+    bad.passage_id = "nonexistent:p:0".into();
+    assert!(matches!(
+        store.save_inferred_assertion(&bad),
+        Err(CoreError::Validation(_))
+    ));
+
+    // Empty quote
+    let mut bad = base_valid.clone();
+    bad.excerpt_quote = "   ".into();
+    assert!(matches!(
+        store.save_inferred_assertion(&bad),
+        Err(CoreError::Validation(_))
+    ));
+
+    // Hallucinated quote not in passage
+    let mut bad = base_valid.clone();
+    bad.excerpt_quote = "quantum tunneling freezes electrons".into();
+    assert!(matches!(
+        store.save_inferred_assertion(&bad),
+        Err(CoreError::Validation(_))
+    ));
+
+    // Self-loop
+    let mut bad = base_valid.clone();
+    bad.target_concept_name = "thermal   energy".into();
+    assert!(matches!(
+        store.save_inferred_assertion(&bad),
+        Err(CoreError::Validation(_))
+    ));
+
+    // Out-of-range / NaN confidence
+    let mut bad = base_valid.clone();
+    bad.confidence = f64::NAN;
+    assert!(matches!(
+        store.save_inferred_assertion(&bad),
+        Err(CoreError::Validation(_))
+    ));
+    bad.confidence = 1.5;
+    assert!(matches!(
+        store.save_inferred_assertion(&bad),
+        Err(CoreError::Validation(_))
+    ));
+
+    // Valid inferred assertion with multi-byte UTF-8 prefix ("Café ") and newline whitespace normalization
+    let saved = store.save_inferred_assertion(&base_valid).unwrap();
+    assert_eq!(saved.relationship_type, "CAUSES");
+    assert_eq!(saved.provenance, "model");
+    assert_eq!(saved.evidence.len(), 1);
+    let ev = &saved.evidence[0];
+    let start = ev.start_offset.unwrap() as usize;
+    let end = ev.end_offset.unwrap() as usize;
+    assert_eq!(&passage.text[start..end], ev.excerpt_quote);
+    assert!(ev.excerpt_quote.contains("thermal energy"));
+    assert!(ev.excerpt_quote.contains("molecular motion"));
+
+    // Removing an unrelated document must NOT prune inferred-only concepts from 'physics'
+    store.remove_document("unrelated").unwrap();
+    let after_unrelated = store
+        .relationship_assertions("c:thermal energy", "c:molecular motion", Some("CAUSES"))
+        .unwrap();
+    assert_eq!(after_unrelated.len(), 1);
+
+    // Removing the supporting document MUST prune the inferred assertion and orphan concepts
+    store.remove_document("physics").unwrap();
+    let after_physics = store
+        .relationship_assertions("c:thermal energy", "c:molecular motion", Some("CAUSES"))
+        .unwrap();
+    assert!(after_physics.is_empty());
+}
+
+#[test]
+fn multi_source_conflicting_assertions_are_preserved_without_merging() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(":memory:").unwrap();
+    register(
+        &mut store,
+        dir.path(),
+        "study_a",
+        "High solar activity increases atmospheric drag in low orbit.",
+    );
+    register(
+        &mut store,
+        dir.path(),
+        "study_b",
+        "High solar activity reduces atmospheric drag under geomagnetic shielding.",
+    );
+    finish(&mut store, "study_a");
+    finish(&mut store, "study_b");
+
+    let p_a = store.passages("study_a", None).unwrap()[0].id.clone();
+    let p_b = store.passages("study_b", None).unwrap()[0].id.clone();
+
+    let a1 = store
+        .save_inferred_assertion(&InferredAssertionInput {
+            source_concept_name: "Solar Activity".into(),
+            target_concept_name: "Atmospheric Drag".into(),
+            relationship_type: "CAUSES".into(),
+            passage_id: p_a.clone(),
+            excerpt_quote: "High solar activity increases atmospheric drag".into(),
+            claim_summary: "Solar activity increases atmospheric drag.".into(),
+            provenance: "model".into(),
+            verification_status: "inferred-local".into(),
+            confidence: 0.91,
+        })
+        .unwrap();
+
+    let a2 = store
+        .save_inferred_assertion(&InferredAssertionInput {
+            source_concept_name: "Solar Activity".into(),
+            target_concept_name: "Atmospheric Drag".into(),
+            relationship_type: "CAUSES".into(),
+            passage_id: p_b.clone(),
+            excerpt_quote: "High solar activity reduces atmospheric drag".into(),
+            claim_summary: "Solar activity reduces atmospheric drag.".into(),
+            provenance: "model".into(),
+            verification_status: "inferred-openrouter".into(),
+            confidence: 0.78,
+        })
+        .unwrap();
+
+    let a3 = store
+        .save_inferred_assertion(&InferredAssertionInput {
+            source_concept_name: "Solar Activity".into(),
+            target_concept_name: "Atmospheric Drag".into(),
+            relationship_type: "CONTRADICTS".into(),
+            passage_id: p_b,
+            excerpt_quote: "reduces atmospheric drag under geomagnetic shielding".into(),
+            claim_summary: "Shielding contradicts net drag increase.".into(),
+            provenance: "model".into(),
+            verification_status: "inferred-openrouter".into(),
+            confidence: 0.84,
+        })
+        .unwrap();
+
+    assert_ne!(a1.id, a2.id);
+    assert_ne!(a2.id, a3.id);
+
+    let causes = store
+        .relationship_assertions("c:solar activity", "c:atmospheric drag", Some("CAUSES"))
+        .unwrap();
+    assert_eq!(causes.len(), 2);
+    assert_eq!(causes[0].edition_id, "study_a:initial");
+    assert_eq!(causes[1].edition_id, "study_b:initial");
+
+    let all = store
+        .relationship_assertions("c:solar activity", "c:atmospheric drag", None)
+        .unwrap();
+    assert!(all.len() >= 3);
+
+    let sub = store
+        .graph_neighborhood("c:solar activity", 1, &["CAUSES".into()], Some("model"), 20)
+        .unwrap();
+    assert_eq!(sub.edges.len(), 1);
+    assert!(sub.edges[0].has_conflict);
+    assert_eq!(sub.edges[0].assertion_count, 2);
+    assert_eq!(sub.edges[0].evidence_count, 2);
+
+    // Deterministic filter should not inherit conflict from model CONTRADICTS edges
+    let det_sub = store
+        .graph_neighborhood(
+            "c:solar activity",
+            1,
+            &["CO_OCCURS_WITH".into()],
+            Some("deterministic"),
+            20,
+        )
+        .unwrap();
+    for edge in &det_sub.edges {
+        assert!(!edge.has_conflict);
+    }
+}
+
+#[test]
+fn petgraph_queries_shortest_path_components_ranking_and_cache_invalidation() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("graph.sqlite");
+    let mut store = Store::open(&db).unwrap();
+
+    register(
+        &mut store,
+        dir.path(),
+        "geo1",
+        "Tectonic plates collide at subduction zones creating volcanic arcs.",
+    );
+    register(
+        &mut store,
+        dir.path(),
+        "geo2",
+        "Volcanic arcs release silicate magma and geothermal steam.",
+    );
+    register(
+        &mut store,
+        dir.path(),
+        "bio1",
+        "Chlorophyll pigments absorb photon energy inside plant chloroplasts.",
+    );
+    finish(&mut store, "geo1");
+    finish(&mut store, "geo2");
+    finish(&mut store, "bio1");
+
+    let p_geo1 = store.passages("geo1", None).unwrap()[0].id.clone();
+    let p_geo2 = store.passages("geo2", None).unwrap()[0].id.clone();
+    let p_bio1 = store.passages("bio1", None).unwrap()[0].id.clone();
+
+    // Build explicit chain: Alpha Node -> Bridge Node -> Gamma Node (with reversed alphabetical IDs too)
+    store
+        .save_inferred_assertion(&InferredAssertionInput {
+            source_concept_name: "Tectonic Plates".into(),
+            target_concept_name: "Subduction Zones".into(),
+            relationship_type: "CAUSES".into(),
+            passage_id: p_geo1.clone(),
+            excerpt_quote: "Tectonic plates collide at subduction zones".into(),
+            claim_summary: "Plate collision forms subduction zones.".into(),
+            provenance: "model".into(),
+            verification_status: "inferred-local".into(),
+            confidence: 0.95,
+        })
+        .unwrap();
+    store
+        .save_inferred_assertion(&InferredAssertionInput {
+            source_concept_name: "Subduction Zones".into(),
+            target_concept_name: "Volcanic Arcs".into(),
+            relationship_type: "CAUSES".into(),
+            passage_id: p_geo1.clone(),
+            excerpt_quote: "subduction zones creating volcanic arcs".into(),
+            claim_summary: "Subduction creates volcanic arcs.".into(),
+            provenance: "model".into(),
+            verification_status: "inferred-local".into(),
+            confidence: 0.95,
+        })
+        .unwrap();
+    store
+        .save_inferred_assertion(&InferredAssertionInput {
+            source_concept_name: "Volcanic Arcs".into(),
+            target_concept_name: "Geothermal Steam".into(),
+            relationship_type: "ASSOCIATED_WITH".into(),
+            passage_id: p_geo2,
+            excerpt_quote: "Volcanic arcs release silicate magma and geothermal steam".into(),
+            claim_summary: "Volcanic arcs produce geothermal steam.".into(),
+            provenance: "model".into(),
+            verification_status: "inferred-local".into(),
+            confidence: 0.9,
+        })
+        .unwrap();
+    store
+        .save_inferred_assertion(&InferredAssertionInput {
+            source_concept_name: "Chlorophyll Pigments".into(),
+            target_concept_name: "Plant Chloroplasts".into(),
+            relationship_type: "PART_OF".into(),
+            passage_id: p_bio1,
+            excerpt_quote: "Chlorophyll pigments absorb photon energy inside plant chloroplasts"
+                .into(),
+            claim_summary: "Chlorophyll pigments reside in plant chloroplasts.".into(),
+            provenance: "model".into(),
+            verification_status: "inferred-local".into(),
+            confidence: 0.9,
+        })
+        .unwrap();
+
+    // Shortest path across multi-hop chain (including undirected/normalized CO_OCCURS_WITH)
+    let path = store
+        .shortest_path("c:tectonic plates", "c:geothermal steam", &[])
+        .unwrap();
+    assert!(path.found);
+    assert!(path.concepts.len() >= 3);
+    assert_eq!(path.concepts.first().unwrap().id, "c:tectonic plates");
+    assert_eq!(path.concepts.last().unwrap().id, "c:geothermal steam");
+    assert_eq!(path.edges.len() + 1, path.concepts.len());
+    assert!(path.total_weight > 0.0);
+
+    // Same-node path
+    let self_path = store
+        .shortest_path("c:tectonic plates", "c:tectonic plates", &[])
+        .unwrap();
+    assert!(self_path.found);
+    assert_eq!(self_path.concepts.len(), 1);
+    assert!(self_path.edges.is_empty());
+    assert_eq!(self_path.total_weight, 0.0);
+
+    // Disconnected cluster path
+    let no_path = store
+        .shortest_path("c:tectonic plates", "c:chlorophyll pigments", &[])
+        .unwrap();
+    assert!(!no_path.found);
+    assert!(no_path.concepts.is_empty());
+
+    // Connected components (>= 2 distinct components: geo & bio)
+    let components = store.connected_components(20).unwrap();
+    assert!(components.len() >= 2);
+    assert!(components[0].size >= components[1].size);
+    assert!(!components[0].top_concepts.is_empty());
+
+    // Neighborhood depth + truncation
+    let depth0 = store
+        .graph_neighborhood("c:subduction zones", 0, &[], None, 20)
+        .unwrap();
+    assert_eq!(depth0.nodes.len(), 1);
+    assert!(depth0.edges.is_empty());
+
+    let limited = store
+        .graph_neighborhood("c:subduction zones", 2, &[], None, 2)
+        .unwrap();
+    assert_eq!(limited.nodes.len(), 2);
+    assert!(limited.truncated);
+
+    let unknown = store
+        .graph_neighborhood("c:does not exist", 2, &[], None, 20)
+        .unwrap();
+    assert!(unknown.nodes.is_empty());
+    assert!(unknown.edges.is_empty());
+    assert!(!unknown.truncated);
+
+    // Ranked connections (global & concept-centered)
+    let global_rank = store.ranked_connections(None, 50).unwrap();
+    assert!(!global_rank.is_empty());
+    let local_rank = store
+        .ranked_connections(Some("c:subduction zones"), 50)
+        .unwrap();
+    assert!(local_rank
+        .iter()
+        .any(|r| r.concept.id == "c:tectonic plates"));
+    assert!(local_rank.iter().any(|r| r.concept.id == "c:volcanic arcs"));
+
+    // Cross-connection cache invalidation via PRAGMA data_version
+    let mut external = Store::open(&db).unwrap();
+    register(
+        &mut external,
+        dir.path(),
+        "music",
+        "Harmonic overtones shape acoustic timbre in wooden resonators.",
+    );
+    finish(&mut external, "music");
+    let p_music = external.passages("music", None).unwrap()[0].id.clone();
+    external
+        .save_inferred_assertion(&InferredAssertionInput {
+            source_concept_name: "Harmonic Overtones".into(),
+            target_concept_name: "Acoustic Timbre".into(),
+            relationship_type: "SUPPORTS".into(),
+            passage_id: p_music,
+            excerpt_quote: "Harmonic overtones shape acoustic timbre".into(),
+            claim_summary: "Harmonic overtones support acoustic timbre.".into(),
+            provenance: "model".into(),
+            verification_status: "inferred-local".into(),
+            confidence: 0.92,
+        })
+        .unwrap();
+
+    // First store's cached GraphProjection must automatically detect the external commit
+    let updated_assertions = store
+        .relationship_assertions(
+            "c:harmonic overtones",
+            "c:acoustic timbre",
+            Some("SUPPORTS"),
+        )
+        .unwrap();
+    assert_eq!(updated_assertions.len(), 1);
+}
+
+#[test]
+fn symmetric_co_occurrence_pagerank_weighted_path_and_all_relationship_types() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(":memory:").unwrap();
+
+    register(
+        &mut store,
+        dir.path(),
+        "bridge",
+        "Alpha wave meets Beta wave. Gamma wave meets Beta wave.",
+    );
+    register(
+        &mut store,
+        dir.path(),
+        "evidence_pack",
+        "Start node links through Strong relay to End node, and Start node links through Weak relay to End node.",
+    );
+    finish(&mut store, "bridge");
+    finish(&mut store, "evidence_pack");
+
+    let p_bridge = store.passages("bridge", None).unwrap()[0].id.clone();
+    let p_pack = store.passages("evidence_pack", None).unwrap()[0].id.clone();
+
+    // Normalized CO_OCCURS_WITH (alpha -> zeta would bias toward zeta if unsymmetrized)
+    store
+        .save_inferred_assertion(&InferredAssertionInput {
+            source_concept_name: "Alpha Anchor".into(),
+            target_concept_name: "Zeta Anchor".into(),
+            relationship_type: "CO_OCCURS_WITH".into(),
+            passage_id: p_bridge.clone(),
+            excerpt_quote: "Alpha wave meets Beta wave".into(),
+            claim_summary: "Symmetric co-occurrence pair.".into(),
+            provenance: "deterministic".into(),
+            verification_status: "observed-co-occurrence".into(),
+            confidence: 1.0,
+        })
+        .unwrap();
+
+    // Check all 8 RelationshipType variants work and invalid filter is rejected
+    for rel in [
+        "CO_OCCURS_WITH",
+        "MENTIONS",
+        "PART_OF",
+        "CAUSES",
+        "ASSOCIATED_WITH",
+        "CONTRADICTS",
+        "SUPPORTS",
+        "SAME_AS",
+    ] {
+        assert_eq!(RelationshipType::parse(rel).unwrap().as_str(), rel);
+    }
+    assert!(matches!(
+        store.graph_neighborhood("c:alpha anchor", 1, &["BOGUS".into()], None, 10),
+        Err(CoreError::Validation(_))
+    ));
+
+    // Weighted path preference: strong path (confidence 0.99) vs weak path (confidence 0.1)
+    for (mid, conf) in [("Strong Relay", 0.99), ("Weak Relay", 0.1)] {
+        store
+            .save_inferred_assertion(&InferredAssertionInput {
+                source_concept_name: "Start Node".into(),
+                target_concept_name: mid.into(),
+                relationship_type: "CAUSES".into(),
+                passage_id: p_pack.clone(),
+                excerpt_quote: "Start node links through".into(),
+                claim_summary: format!("Start -> {mid}"),
+                provenance: "model".into(),
+                verification_status: "inferred-local".into(),
+                confidence: conf,
+            })
+            .unwrap();
+        store
+            .save_inferred_assertion(&InferredAssertionInput {
+                source_concept_name: mid.into(),
+                target_concept_name: "End Node".into(),
+                relationship_type: "CAUSES".into(),
+                passage_id: p_pack.clone(),
+                excerpt_quote: "to End node".into(),
+                claim_summary: format!("{mid} -> End"),
+                provenance: "model".into(),
+                verification_status: "inferred-local".into(),
+                confidence: conf,
+            })
+            .unwrap();
+    }
+
+    let best_path = store
+        .shortest_path("c:start node", "c:end node", &["CAUSES".into()])
+        .unwrap();
+    assert!(best_path.found);
+    assert_eq!(best_path.concepts.len(), 3);
+    assert_eq!(best_path.concepts[1].id, "c:strong relay");
+
+    // Verify Alpha Anchor and Zeta Anchor have no alphabetical sink bias in ranked_connections
+    let ranks = store.ranked_connections(None, 200).unwrap();
+    let alpha_score = ranks
+        .iter()
+        .find(|r| r.concept.id == "c:alpha anchor")
+        .unwrap()
+        .score;
+    let zeta_score = ranks
+        .iter()
+        .find(|r| r.concept.id == "c:zeta anchor")
+        .unwrap()
+        .score;
+    assert!((alpha_score - zeta_score).abs() < 1e-9);
+}
+
+#[test]
+fn shortest_path_respects_asymmetric_direction_colliders_and_symmetric_reversals() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(":memory:").unwrap();
+
+    register(
+        &mut store,
+        dir.path(),
+        "physics_pack",
+        "Experimental laboratory observation log entry one for controlled graph evaluation.",
+    );
+    finish(&mut store, "physics_pack");
+    let passage_id = store.passages("physics_pack", None).unwrap()[0].id.clone();
+
+    fn add_edge(
+        store: &mut Store,
+        passage_id: &str,
+        source: &str,
+        target: &str,
+        rel_type: &str,
+        confidence: f64,
+    ) {
+        store
+            .save_inferred_assertion(&InferredAssertionInput {
+                source_concept_name: source.into(),
+                target_concept_name: target.into(),
+                relationship_type: rel_type.into(),
+                passage_id: passage_id.into(),
+                excerpt_quote: "Experimental laboratory observation log entry one".into(),
+                claim_summary: format!("{source} {rel_type} {target}"),
+                provenance: "model".into(),
+                verification_status: "inferred-local".into(),
+                confidence,
+            })
+            .unwrap();
+    }
+
+    // 1. Asymmetric forward chains + collider for CAUSES, PART_OF, SUPPORTS, MENTIONS
+    add_edge(
+        &mut store,
+        &passage_id,
+        "Solar Heating",
+        "Air Convection",
+        "CAUSES",
+        0.9,
+    );
+    add_edge(
+        &mut store,
+        &passage_id,
+        "Air Convection",
+        "Cloud Formation",
+        "CAUSES",
+        0.9,
+    );
+    add_edge(
+        &mut store,
+        &passage_id,
+        "Ocean Evaporation",
+        "Air Convection",
+        "CAUSES",
+        0.9,
+    );
+
+    add_edge(
+        &mut store,
+        &passage_id,
+        "Copper Rotor",
+        "Electric Motor",
+        "PART_OF",
+        0.9,
+    );
+    add_edge(
+        &mut store,
+        &passage_id,
+        "Electric Motor",
+        "Wind Turbine",
+        "PART_OF",
+        0.9,
+    );
+
+    add_edge(
+        &mut store,
+        &passage_id,
+        "Pendulum Timing",
+        "Gravity Model",
+        "SUPPORTS",
+        0.9,
+    );
+    add_edge(
+        &mut store,
+        &passage_id,
+        "Gravity Model",
+        "Orbital Mechanics",
+        "SUPPORTS",
+        0.9,
+    );
+
+    add_edge(
+        &mut store,
+        &passage_id,
+        "Field Ledger",
+        "Quartz Crystal",
+        "MENTIONS",
+        0.9,
+    );
+    add_edge(
+        &mut store,
+        &passage_id,
+        "Quartz Crystal",
+        "Piezo Sensor",
+        "MENTIONS",
+        0.9,
+    );
+
+    // Forward asymmetric paths must succeed with correctly oriented edges
+    for (src, mid, dst, rel_type) in [
+        (
+            "c:solar heating",
+            "c:air convection",
+            "c:cloud formation",
+            "CAUSES",
+        ),
+        (
+            "c:copper rotor",
+            "c:electric motor",
+            "c:wind turbine",
+            "PART_OF",
+        ),
+        (
+            "c:pendulum timing",
+            "c:gravity model",
+            "c:orbital mechanics",
+            "SUPPORTS",
+        ),
+        (
+            "c:field ledger",
+            "c:quartz crystal",
+            "c:piezo sensor",
+            "MENTIONS",
+        ),
+    ] {
+        let forward = store.shortest_path(src, dst, &[rel_type.into()]).unwrap();
+        assert!(
+            forward.found,
+            "expected forward {rel_type} path {src} -> {dst}"
+        );
+        assert_eq!(
+            forward
+                .concepts
+                .iter()
+                .map(|c| c.id.as_str())
+                .collect::<Vec<_>>(),
+            vec![src, mid, dst]
+        );
+        assert_eq!(forward.edges.len(), 2);
+        assert_eq!(forward.edges[0].source_concept_id, src);
+        assert_eq!(forward.edges[0].target_concept_id, mid);
+        assert_eq!(forward.edges[1].source_concept_id, mid);
+        assert_eq!(forward.edges[1].target_concept_id, dst);
+
+        // Unfiltered forward must also succeed
+        let forward_all = store.shortest_path(src, dst, &[]).unwrap();
+        assert!(forward_all.found);
+
+        // Reverse asymmetric traversal must fail (both filtered and unfiltered)
+        let reverse_filtered = store.shortest_path(dst, src, &[rel_type.into()]).unwrap();
+        assert!(
+            !reverse_filtered.found,
+            "reverse {rel_type} path {dst} -> {src} must not be found"
+        );
+        assert!(reverse_filtered.concepts.is_empty());
+        assert!(reverse_filtered.edges.is_empty());
+
+        let reverse_all = store.shortest_path(dst, src, &[]).unwrap();
+        assert!(
+            !reverse_all.found,
+            "unfiltered reverse {rel_type} path {dst} -> {src} must not be found"
+        );
+    }
+
+    // Collider path: Solar Heating -[CAUSES]-> Air Convection <-[CAUSES]- Ocean Evaporation
+    let collider_filtered = store
+        .shortest_path("c:solar heating", "c:ocean evaporation", &["CAUSES".into()])
+        .unwrap();
+    assert!(!collider_filtered.found);
+    let collider_all = store
+        .shortest_path("c:solar heating", "c:ocean evaporation", &[])
+        .unwrap();
+    assert!(!collider_all.found);
+
+    // 2. Symmetric reverse traversal must succeed for CO_OCCURS_WITH, SAME_AS, ASSOCIATED_WITH, CONTRADICTS
+    add_edge(
+        &mut store,
+        &passage_id,
+        "Anchor Alpha",
+        "Anchor Beta",
+        "CO_OCCURS_WITH",
+        0.9,
+    );
+    add_edge(
+        &mut store,
+        &passage_id,
+        "Anchor Beta",
+        "Anchor Gamma",
+        "CO_OCCURS_WITH",
+        0.9,
+    );
+
+    add_edge(
+        &mut store,
+        &passage_id,
+        "Metric Meter",
+        "Standard Metre",
+        "SAME_AS",
+        0.9,
+    );
+    add_edge(
+        &mut store,
+        &passage_id,
+        "Standard Metre",
+        "Wavelength Unit",
+        "SAME_AS",
+        0.9,
+    );
+
+    add_edge(
+        &mut store,
+        &passage_id,
+        "Prism Dispersion",
+        "Rainbow Spectrum",
+        "ASSOCIATED_WITH",
+        0.9,
+    );
+    add_edge(
+        &mut store,
+        &passage_id,
+        "Rainbow Spectrum",
+        "Wavelength Shift",
+        "ASSOCIATED_WITH",
+        0.9,
+    );
+
+    add_edge(
+        &mut store,
+        &passage_id,
+        "Ether Hypothesis",
+        "Light Constancy",
+        "CONTRADICTS",
+        0.9,
+    );
+    add_edge(
+        &mut store,
+        &passage_id,
+        "Light Constancy",
+        "Emission Theory",
+        "CONTRADICTS",
+        0.9,
+    );
+
+    for (src, mid, dst, rel_type) in [
+        (
+            "c:anchor alpha",
+            "c:anchor beta",
+            "c:anchor gamma",
+            "CO_OCCURS_WITH",
+        ),
+        (
+            "c:metric meter",
+            "c:standard metre",
+            "c:wavelength unit",
+            "SAME_AS",
+        ),
+        (
+            "c:prism dispersion",
+            "c:rainbow spectrum",
+            "c:wavelength shift",
+            "ASSOCIATED_WITH",
+        ),
+        (
+            "c:ether hypothesis",
+            "c:light constancy",
+            "c:emission theory",
+            "CONTRADICTS",
+        ),
+    ] {
+        let reverse_sym = store.shortest_path(dst, src, &[rel_type.into()]).unwrap();
+        assert!(
+            reverse_sym.found,
+            "expected reverse symmetric {rel_type} path {dst} -> {src}"
+        );
+        assert_eq!(
+            reverse_sym
+                .concepts
+                .iter()
+                .map(|c| c.id.as_str())
+                .collect::<Vec<_>>(),
+            vec![dst, mid, src]
+        );
+        assert_eq!(reverse_sym.edges.len(), 2);
+    }
+
+    // 3. Mixed parallel edges in reverse: higher-confidence asymmetric CAUSES vs lower-confidence symmetric CO_OCCURS_WITH
+    add_edge(
+        &mut store,
+        &passage_id,
+        "Relay East",
+        "Relay West",
+        "CAUSES",
+        1.0,
+    );
+    add_edge(
+        &mut store,
+        &passage_id,
+        "Relay East",
+        "Relay West",
+        "CO_OCCURS_WITH",
+        0.2,
+    );
+
+    let reverse_causes_only = store
+        .shortest_path("c:relay west", "c:relay east", &["CAUSES".into()])
+        .unwrap();
+    assert!(!reverse_causes_only.found);
+
+    let reverse_unfiltered = store
+        .shortest_path("c:relay west", "c:relay east", &[])
+        .unwrap();
+    assert!(reverse_unfiltered.found);
+    assert_eq!(reverse_unfiltered.edges.len(), 1);
+    assert_eq!(
+        reverse_unfiltered.edges[0].relationship_type,
+        "CO_OCCURS_WITH"
+    );
 }

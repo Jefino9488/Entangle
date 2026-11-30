@@ -1,0 +1,138 @@
+package dev.entangle.app.features.knowledge
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import dev.entangle.app.domain.KnowledgeConcept
+import dev.entangle.app.domain.KnowledgeRelation
+import dev.entangle.app.domain.ReaderRelationship
+import dev.entangle.app.domain.SourcePassage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+
+@Composable
+internal fun ReaderRelationshipDialog(
+    passage: SourcePassage,
+    concepts: List<KnowledgeConcept>,
+    onSave: suspend (ReaderRelationship) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var sourceId by rememberSaveable(passage.id) { mutableStateOf<String?>(null) }
+    var targetId by rememberSaveable(passage.id) { mutableStateOf<String?>(null) }
+    var type by rememberSaveable(passage.id) { mutableStateOf<KnowledgeRelation?>(null) }
+    var quote by rememberSaveable(passage.id) { mutableStateOf("") }
+    var interpretation by rememberSaveable(passage.id) { mutableStateOf("") }
+    var saving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val source = concepts.find { it.id == sourceId }
+    val target = concepts.find { it.id == targetId }
+    val relation = type
+    val exactQuote = quote.trim()
+    val quoteValid = exactQuote.isNotEmpty() && exactQuote in passage.text
+    AlertDialog(
+        onDismissRequest = { if (!saving) onDismiss() },
+        title = { Text("Save a relationship") },
+        text = {
+            Column(
+                Modifier.heightIn(max = 435.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("Choose two concepts and cite the words that support your interpretation.")
+                RelationshipPicker(source?.label ?: "Choose source concept", concepts.filter { it.id != targetId }, { it.label }) {
+                    sourceId = it.id
+                }
+                RelationshipPicker(relation?.label ?: "Choose relationship", KnowledgeRelation.entries, { it.label }) { type = it }
+                RelationshipPicker(target?.label ?: "Choose target concept", concepts.filter { it.id != sourceId }, { it.label }) {
+                    targetId = it.id
+                }
+                TextButton(onClick = { quote = passage.text }, enabled = !saving) { Text("Quote this passage") }
+                OutlinedTextField(
+                    quote,
+                    { quote = it },
+                    label = { Text("Exact quote") },
+                    maxLines = 4,
+                    isError = quote.isNotBlank() && !quoteValid,
+                    supportingText = { if (quote.isNotBlank() && !quoteValid) Text("Use exact wording from the passage.") },
+                    modifier = Modifier.fillMaxWidth().testTag("relationshipQuote"),
+                    enabled = !saving,
+                )
+                OutlinedTextField(
+                    interpretation,
+                    { interpretation = it.take(500) },
+                    label = { Text("Your interpretation") },
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth().testTag("relationshipInterpretation"),
+                    enabled = !saving,
+                )
+                error?.let { Text(it) }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    if (source != null && target != null && relation != null) {
+                        saving = true
+                        error = null
+                        scope.launch {
+                            try {
+                                onSave(ReaderRelationship(passage, source, target, relation, exactQuote, interpretation.trim()))
+                                onDismiss()
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                error = "Could not save. Check that the passage is still indexed."
+                            } finally {
+                                saving = false
+                            }
+                        }
+                    }
+                },
+                enabled = !saving && source != null && target != null && relation != null && quoteValid && interpretation.isNotBlank(),
+                modifier = Modifier.testTag("saveRelationship"),
+            ) { Text(if (saving) "Saving…" else "Save relationship") }
+        },
+        dismissButton = { TextButton(onDismiss, enabled = !saving) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun <T> RelationshipPicker(
+    label: String,
+    options: List<T>,
+    optionLabel: (T) -> String,
+    onSelect: (T) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Column {
+        OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) { Text(label) }
+        DropdownMenu(expanded, { expanded = false }, modifier = Modifier.heightIn(max = 300.dp)) {
+            options.forEach { option ->
+                DropdownMenuItem(text = { Text(optionLabel(option)) }, onClick = {
+                    expanded = false
+                    onSelect(option)
+                })
+            }
+        }
+    }
+}

@@ -1,17 +1,35 @@
 //! Android-independent local document indexing, retrieval and provenance storage.
 mod concept_extraction;
 mod extraction;
+mod graph;
 mod models;
+mod relevance;
+pub use concept_extraction::{
+    domain_agnostic_stopwords, extract_keyphrases_legacy, extract_keyphrases_legacy_n,
+    extract_keyphrases_upgraded, extract_keyphrases_upgraded_n, resolve_spans_for_candidate,
+    BenchmarkKeyphrase,
+};
 pub use models::*;
 
-use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
 use thiserror::Error;
 
-const PROCESSING_VERSION: &str = "entangle-keyphrases-v1";
+const CURRENT_SCHEMA_VERSION: i32 = 6;
+const PROCESSING_VERSION: &str = "entangle-keyphrases-v3";
 const PASSAGE_COLUMNS: &str = "p.id,d.id,d.title,p.edition_id,p.section,p.page_number,p.ordinal,p.text,p.start_offset,p.end_offset,p.extraction_method,p.processing_version";
 const PASSAGE_JOIN: &str = "passages p JOIN document_editions e ON e.id=p.edition_id JOIN documents d ON d.id=e.document_id";
+
+fn schema_version(connection: &Connection) -> Result<i32, CoreError> {
+    let version = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if !(0..=CURRENT_SCHEMA_VERSION).contains(&version) {
+        return Err(CoreError::UnsupportedSchema(version));
+    }
+    Ok(version)
+}
 
 #[derive(Debug, Error)]
 pub enum CoreError {
@@ -25,11 +43,17 @@ pub enum CoreError {
     InvalidDocument(&'static str),
     #[error("Document processing: {0}")]
     Processing(String),
+    #[error("Invalid graph query or assertion: {0}")]
+    Validation(String),
 }
 
 pub struct Store {
     connection: Connection,
+    relation_cache: RefCell<(i64, RelationCache)>,
+    graph_cache: RefCell<Option<(i64, graph::GraphProjection)>>,
 }
+
+type RelationCache = BTreeMap<(String, bool), Vec<Reference>>;
 
 impl Store {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, CoreError> {
@@ -38,19 +62,63 @@ impl Store {
         connection.execute_batch(
             "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA cache_size=-2048;",
         )?;
-        let version: i32 = connection.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if !(0..=2).contains(&version) {
-            return Err(CoreError::UnsupportedSchema(version));
-        }
-        if version < 2 {
-            let tx = connection.transaction()?;
+        if schema_version(&connection)? < CURRENT_SCHEMA_VERSION {
+            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // Another app or worker connection may have migrated while this connection waited.
+            let version = schema_version(&tx)?;
             if version == 0 {
                 tx.execute_batch(include_str!("schema.sql"))?;
             }
-            tx.execute_batch(include_str!("migration_v2.sql"))?;
+            if version < 2 {
+                tx.execute_batch(include_str!("migration_v2.sql"))?;
+            }
+            if version < 3 {
+                tx.execute_batch(include_str!("migration_v3.sql"))?;
+            }
+            if version < 4 {
+                tx.execute_batch(include_str!("migration_v4.sql"))?;
+            }
+            if version < 5 {
+                tx.execute_batch(include_str!("migration_v5.sql"))?;
+            }
+            if version < 6 {
+                tx.execute_batch(include_str!("migration_v6.sql"))?;
+            }
             tx.commit()?;
         }
-        Ok(Self { connection })
+        Ok(Self {
+            connection,
+            relation_cache: RefCell::new((-1, BTreeMap::new())),
+            graph_cache: RefCell::new(None),
+        })
+    }
+
+    fn invalidate_caches(&self) {
+        self.relation_cache.borrow_mut().1.clear();
+        *self.graph_cache.borrow_mut() = None;
+    }
+
+    fn with_graph_projection<T>(
+        &self,
+        f: impl FnOnce(&graph::GraphProjection) -> Result<T, CoreError>,
+    ) -> Result<T, CoreError> {
+        let version: i64 = self
+            .connection
+            .query_row("PRAGMA data_version", [], |r| r.get(0))?;
+        {
+            let mut cache = self.graph_cache.borrow_mut();
+            let needs_reload = match cache.as_ref() {
+                Some((cached_version, _)) => *cached_version != version,
+                None => true,
+            };
+            if needs_reload {
+                let projection = graph::GraphProjection::load(&self.connection)?;
+                *cache = Some((version, projection));
+            }
+        }
+        let cache = self.graph_cache.borrow();
+        let (_, projection) = cache.as_ref().expect("graph_cache populated before borrow");
+        f(projection)
     }
 
     pub fn status(&self) -> Result<Status, CoreError> {
@@ -73,6 +141,7 @@ impl Store {
     }
 
     pub fn register(&mut self, document: &Document) -> Result<(), CoreError> {
+        self.invalidate_caches();
         if document.id.is_empty() || document.title.trim().is_empty() {
             return Err(CoreError::InvalidDocument(
                 "identity and title are required",
@@ -104,7 +173,7 @@ impl Store {
     }
 
     pub fn documents(&self) -> Result<Vec<Document>, CoreError> {
-        let mut statement = self.connection.prepare("SELECT d.id,d.title,d.local_path,d.media_type,r.page_index,r.scroll_offset,d.ingestion_state,d.indexed_passages,d.error FROM documents d JOIN reading_positions r ON d.id=r.document_id ORDER BY d.imported_at DESC,d.id")?;
+        let mut statement = self.connection.prepare("SELECT d.id,d.title,d.local_path,d.media_type,r.page_index,r.scroll_offset,d.ingestion_state,d.indexed_passages,d.error,d.category_id,d.last_read_at FROM documents d JOIN reading_positions r ON d.id=r.document_id ORDER BY d.imported_at DESC,d.id")?;
         let items = statement
             .query_map([], document_row)?
             .collect::<Result<_, _>>()?;
@@ -112,7 +181,63 @@ impl Store {
     }
 
     fn document(&self, id: &str) -> Result<Document, CoreError> {
-        self.connection.query_row("SELECT d.id,d.title,d.local_path,d.media_type,r.page_index,r.scroll_offset,d.ingestion_state,d.indexed_passages,d.error FROM documents d JOIN reading_positions r ON d.id=r.document_id WHERE d.id=?1", [id], document_row).optional()?.ok_or(CoreError::InvalidDocument("document does not exist"))
+        self.connection.query_row("SELECT d.id,d.title,d.local_path,d.media_type,r.page_index,r.scroll_offset,d.ingestion_state,d.indexed_passages,d.error,d.category_id,d.last_read_at FROM documents d JOIN reading_positions r ON d.id=r.document_id WHERE d.id=?1", [id], document_row).optional()?.ok_or(CoreError::InvalidDocument("document does not exist"))
+    }
+
+    pub fn categories(&self) -> Result<Vec<Category>, CoreError> {
+        let mut query = self
+            .connection
+            .prepare("SELECT id,name FROM categories ORDER BY name COLLATE NOCASE")?;
+        let items = query
+            .query_map([], |r| {
+                Ok(Category {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(items)
+    }
+
+    pub fn create_category(&self, id: &str, name: &str) -> Result<(), CoreError> {
+        if id.is_empty() || name.trim().is_empty() || name.chars().count() > 80 {
+            return Err(CoreError::InvalidDocument(
+                "category needs a name of at most 80 characters",
+            ));
+        }
+        self.connection.execute(
+            "INSERT INTO categories(id,name) VALUES (?1,?2)",
+            params![id, name.trim()],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_category(&self, id: &str) -> Result<(), CoreError> {
+        self.connection
+            .execute("DELETE FROM categories WHERE id=?1", [id])?;
+        Ok(())
+    }
+
+    pub fn assign_category(&self, document: &str, category: Option<&str>) -> Result<(), CoreError> {
+        if self.connection.execute(
+            "UPDATE documents SET category_id=?2 WHERE id=?1",
+            params![document, category],
+        )? != 1
+        {
+            return Err(CoreError::InvalidDocument("document does not exist"));
+        }
+        Ok(())
+    }
+
+    pub fn mark_opened(&self, document: &str) -> Result<(), CoreError> {
+        if self.connection.execute(
+            "UPDATE documents SET last_read_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?1",
+            [document],
+        )? != 1
+        {
+            return Err(CoreError::InvalidDocument("document does not exist"));
+        }
+        Ok(())
     }
 
     pub fn save_position(&self, id: &str, page: u32, scroll: u32) -> Result<(), CoreError> {
@@ -131,6 +256,7 @@ impl Store {
         id: &str,
         batch_size: u32,
     ) -> Result<IngestionProgress, CoreError> {
+        self.invalidate_caches();
         self.process_document_with_extractor(id, batch_size, extraction::extract)
     }
 
@@ -215,6 +341,7 @@ impl Store {
         }
         tx.execute("UPDATE documents SET indexed_passages=indexed_passages+?2,ingestion_state=CASE WHEN EXISTS(SELECT 1 FROM extraction_queue WHERE document_id=?1) THEN 'indexing' ELSE 'ready' END WHERE id=?1",params![id,batch.len() as u32])?;
         tx.commit()?;
+        self.invalidate_caches();
         self.progress(id)
     }
 
@@ -245,6 +372,7 @@ impl Store {
     }
 
     pub fn retry_document(&mut self, id: &str) -> Result<(), CoreError> {
+        self.invalidate_caches();
         self.document(id)?;
         let tx = self.connection.transaction()?;
         tx.execute("DELETE FROM extraction_queue WHERE document_id=?1", [id])?;
@@ -285,15 +413,10 @@ impl Store {
         document_id: Option<&str>,
         limit: u32,
     ) -> Result<Vec<Passage>, CoreError> {
-        let terms = concept_extraction::searchable_terms(query);
-        if terms.is_empty() {
+        let expression = search_expression(query);
+        if expression.is_empty() {
             return Ok(Vec::new());
         }
-        let expression = terms
-            .iter()
-            .map(|term| format!("\"{}\"", term.replace('"', "\"\"")))
-            .collect::<Vec<_>>()
-            .join(" OR ");
         let sql=format!("SELECT {PASSAGE_COLUMNS} FROM {PASSAGE_JOIN} JOIN passages_fts f ON p.rowid=f.rowid WHERE passages_fts MATCH ?1 AND (?2 IS NULL OR d.id=?2) ORDER BY bm25(passages_fts),d.id,p.ordinal LIMIT ?3");
         let mut statement = self.connection.prepare(&sql)?;
         let items = statement
@@ -305,8 +428,33 @@ impl Store {
         Ok(items)
     }
 
+    /// Reserve the first round of evidence for the strongest passage from each matching book.
+    pub fn search_evidence(&self, query: &str, limit: u32) -> Result<Vec<Passage>, CoreError> {
+        let expression = search_expression(query);
+        if expression.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sql = format!(
+            "WITH matches AS MATERIALIZED (
+                 SELECT p.rowid AS passage_rowid, e.document_id, p.ordinal, bm25(passages_fts) AS score
+                 FROM passages_fts JOIN passages p ON p.rowid=passages_fts.rowid
+                 JOIN document_editions e ON e.id=p.edition_id WHERE passages_fts MATCH ?1
+             ), ranked AS (
+                 SELECT *, row_number() OVER(PARTITION BY document_id ORDER BY score, ordinal, passage_rowid) AS position
+                 FROM matches
+             )
+             SELECT {PASSAGE_COLUMNS} FROM {PASSAGE_JOIN} JOIN ranked ON ranked.passage_rowid=p.rowid
+             WHERE position<=2 ORDER BY position, score, ranked.document_id, ranked.ordinal, ranked.passage_rowid LIMIT ?2",
+        );
+        let mut statement = self.connection.prepare(&sql)?;
+        let passages = statement
+            .query_map(params![expression, limit.clamp(1, 16)], passage_row)?
+            .collect::<Result<_, _>>()?;
+        Ok(passages)
+    }
+
     pub fn concepts(&self, query: &str, limit: u32) -> Result<Vec<Concept>, CoreError> {
-        let mut statement=self.connection.prepare("SELECT c.id,c.label,count(m.id) FROM concepts c JOIN concept_mentions m ON m.concept_id=c.id WHERE (?1='' OR instr(lower(c.label),lower(?1))>0 OR EXISTS(SELECT 1 FROM concept_aliases a WHERE a.concept_id=c.id AND instr(lower(a.alias),lower(?1))>0)) GROUP BY c.id ORDER BY count(m.id) DESC,length(c.label) DESC,c.label LIMIT ?2")?;
+        let mut statement=self.connection.prepare("SELECT c.id,c.label,count(m.id) FROM concepts c LEFT JOIN concept_mentions m ON m.concept_id=c.id WHERE (?1='' OR instr(lower(c.label),lower(?1))>0 OR EXISTS(SELECT 1 FROM concept_aliases a WHERE a.concept_id=c.id AND instr(lower(a.alias),lower(?1))>0)) GROUP BY c.id ORDER BY count(m.id) DESC,length(c.label) DESC,c.label LIMIT ?2")?;
         let items = statement
             .query_map(params![query.trim(), limit.clamp(1, 1000)], concept_row)?
             .collect::<Result<_, _>>()?;
@@ -319,6 +467,260 @@ impl Store {
             .query_map([id], concept_row)?
             .collect::<Result<_, _>>()?;
         Ok(items)
+    }
+
+    /// Anchors and results use the same context gate, so isolated word matches are not marked.
+    pub fn passage_links(
+        &self,
+        document: &str,
+        page: Option<u32>,
+    ) -> Result<Vec<PassageLink>, CoreError> {
+        let passages = self.passages(document, page)?;
+        let mut links = Vec::new();
+        for passage in passages {
+            if self.passage_relations(&passage.id, 1)?.is_empty() {
+                continue;
+            }
+            let mut query = self.connection.prepare("SELECT m.concept_id,c.label,m.start_offset,m.end_offset FROM concept_mentions m JOIN concepts c ON c.id=m.concept_id WHERE m.passage_id=?1 ORDER BY m.start_offset")?;
+            let mentions = query
+                .query_map([&passage.id], |r| {
+                    Ok(PassageLink {
+                        passage_id: passage.id.clone(),
+                        concept_id: r.get(0)?,
+                        label: r.get(1)?,
+                        start_offset: r.get(2)?,
+                        end_offset: r.get(3)?,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            links.extend(mentions);
+        }
+        Ok(links)
+    }
+
+    pub fn passage_links_for_passage(&self, id: &str) -> Result<Vec<PassageLink>, CoreError> {
+        if self.passage_relations(id, 1)?.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut query = self.connection.prepare("SELECT m.concept_id,c.label,m.start_offset,m.end_offset FROM concept_mentions m JOIN concepts c ON c.id=m.concept_id WHERE m.passage_id=?1 ORDER BY m.start_offset")?;
+        let items = query
+            .query_map([id], |r| {
+                Ok(PassageLink {
+                    passage_id: id.into(),
+                    concept_id: r.get(0)?,
+                    label: r.get(1)?,
+                    start_offset: r.get(2)?,
+                    end_offset: r.get(3)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(items)
+    }
+
+    pub fn passage_context(&self, id: &str) -> Result<Vec<Passage>, CoreError> {
+        let sql = format!("SELECT {PASSAGE_COLUMNS} FROM {PASSAGE_JOIN} WHERE p.id=?1");
+        let focus = self
+            .connection
+            .query_row(&sql, [id], passage_row)
+            .optional()?;
+        let Some(focus) = focus else {
+            return Ok(Vec::new());
+        };
+        let sql = format!("SELECT {PASSAGE_COLUMNS} FROM {PASSAGE_JOIN} WHERE p.edition_id=?1 AND p.page_number IS ?2 AND p.ordinal BETWEEN ?3 AND ?4 ORDER BY p.ordinal");
+        let mut query = self.connection.prepare(&sql)?;
+        let items = query
+            .query_map(
+                params![
+                    focus.edition_id,
+                    focus.page_number,
+                    focus.ordinal.saturating_sub(1),
+                    focus.ordinal.saturating_add(1)
+                ],
+                passage_row,
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(items)
+    }
+
+    /// Rank bounded lexical and exact-phrase candidates, and retain nearby context.
+    /// This is contextual lexical retrieval; semantic review is a separate, explicit stage.
+    pub fn passage_relations(
+        &self,
+        passage_id: &str,
+        limit: u32,
+    ) -> Result<Vec<Reference>, CoreError> {
+        self.scoped_passage_relations(passage_id, false, limit)
+    }
+
+    pub fn scoped_passage_relations(
+        &self,
+        passage_id: &str,
+        other_books_only: bool,
+        limit: u32,
+    ) -> Result<Vec<Reference>, CoreError> {
+        let cache_key = (passage_id.to_owned(), other_books_only);
+        let version: i64 = self
+            .connection
+            .query_row("PRAGMA data_version", [], |r| r.get(0))?;
+        {
+            let mut cache = self.relation_cache.borrow_mut();
+            if cache.0 != version {
+                cache.0 = version;
+                cache.1.clear();
+            }
+            if let Some(items) = cache.1.get(&cache_key) {
+                return Ok(items
+                    .iter()
+                    .take(limit.clamp(1, 16) as usize)
+                    .cloned()
+                    .collect());
+            }
+        }
+        let source_context = self.passage_context(passage_id)?;
+        let Some(source) = source_context.iter().find(|p| p.id == passage_id) else {
+            return Ok(Vec::new());
+        };
+        let source_wording = relevance::surface_terms(&source.text);
+        let focus_terms = source_wording.keys().cloned().collect::<BTreeSet<_>>();
+        if focus_terms.len() < 2 {
+            return Ok(Vec::new());
+        }
+        let total: f64 = self
+            .connection
+            .query_row("SELECT count(*) FROM passages", [], |r| r.get::<_, u32>(0))?
+            as f64;
+        let mut weights = BTreeMap::new();
+        let mut vocabulary = self
+            .connection
+            .prepare("SELECT doc FROM passage_terms WHERE term=?1")?;
+        for term in &focus_terms {
+            let frequency = vocabulary
+                .query_row([term], |r| r.get::<_, u32>(0))
+                .optional()?
+                .unwrap_or(0) as f64;
+            weights.insert(
+                term.clone(),
+                (1.0 + (total - frequency + 0.5) / (frequency + 0.5)).ln(),
+            );
+        }
+        let mut ranked_terms: Vec<_> = weights.iter().collect();
+        ranked_terms.sort_by(|a, b| b.1.total_cmp(a.1).then_with(|| a.0.cmp(b.0)));
+        let word_expression = ranked_terms
+            .into_iter()
+            .take(18)
+            .map(|(term, _)| format!("\"{}\"*", term.replace('"', "")))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        let mut phrases: Vec<_> = relevance::phrases(&source.text)
+            .into_iter()
+            .filter_map(|phrase| {
+                let strongest = phrase
+                    .iter()
+                    .filter_map(|word| weights.get(relevance::normalized(word)).copied())
+                    .fold(0.0, f64::max);
+                (strongest >= (total / 2.5).ln().clamp(0.0, 4.4)).then_some((phrase, strongest))
+            })
+            .collect();
+        phrases.sort_by(|(a, aw), (b, bw)| {
+            bw.total_cmp(aw)
+                .then_with(|| b.len().cmp(&a.len()))
+                .then_with(|| a.cmp(b))
+        });
+        phrases.truncate(8);
+        let phrase_expression = phrases
+            .iter()
+            .map(|(phrase, _)| relevance::phrase_search(phrase))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        let sql = format!(
+            "SELECT {PASSAGE_COLUMNS} FROM {PASSAGE_JOIN} JOIN passages_fts f ON p.rowid=f.rowid
+            WHERE passages_fts MATCH ?1 AND p.id<>?2 AND (?3 IS NULL OR d.id<>?3)
+            ORDER BY bm25(passages_fts),d.title,p.ordinal LIMIT ?4"
+        );
+        let mut query = self.connection.prepare(&sql)?;
+        let excluded_document = other_books_only.then_some(&source.document_id);
+        let mut candidates = BTreeMap::new();
+        for (expression, limit) in [
+            (
+                word_expression.as_str(),
+                if focus_terms.len() >= 4 { 64 } else { 0 },
+            ),
+            (phrase_expression.as_str(), 36),
+        ] {
+            if expression.is_empty() || limit == 0 {
+                continue;
+            }
+            for row in query.query_map(
+                params![expression, passage_id, excluded_document, limit],
+                passage_row,
+            )? {
+                let passage = row?;
+                candidates.entry(passage.id.clone()).or_insert(passage);
+            }
+        }
+        let mut ranked = Vec::new();
+        for candidate in candidates.into_values() {
+            let candidate_terms = relevance::terms(&candidate.text);
+            let contextual = relevance::score_terms(&focus_terms, &candidate_terms, &weights);
+            let matched = if let Some(score) = contextual {
+                let mut shared = focus_terms
+                    .intersection(&candidate_terms)
+                    .collect::<Vec<_>>();
+                shared.sort_by(|a, b| weights[*b].total_cmp(&weights[*a]).then_with(|| a.cmp(b)));
+                let shared = shared
+                    .into_iter()
+                    .take(6)
+                    .map(|key| source_wording[key].as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                Some((score, shared, "CONTEXTUAL_TEXT_MATCH"))
+            } else if !phrases.is_empty() {
+                let candidate_phrases = relevance::phrases(&candidate.text);
+                phrases
+                    .iter()
+                    .filter(|(phrase, _)| candidate_phrases.contains(phrase))
+                    .max_by(|(a, aw), (b, bw)| a.len().cmp(&b.len()).then_with(|| aw.total_cmp(bw)))
+                    .map(|(phrase, rarity)| {
+                        let score =
+                            0.11 + (phrase.len() - 2) as f64 * 0.045 + rarity.min(10.0) * 0.012;
+                        (score, phrase.join(" "), "SHARED_PHRASE")
+                    })
+            } else {
+                None
+            };
+            if let Some((score, explanation, relationship_type)) = matched {
+                ranked.push(Reference {
+                    context: Vec::new(),
+                    passage: candidate,
+                    score,
+                    concept_id: String::new(),
+                    relationship_type: relationship_type.into(),
+                    explanation,
+                    verification_status: "contextual-match-unreviewed".into(),
+                });
+            }
+        }
+        ranked.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| a.passage.document_title.cmp(&b.passage.document_title))
+                .then_with(|| a.passage.ordinal.cmp(&b.passage.ordinal))
+        });
+        ranked.truncate(16);
+        for reference in &mut ranked {
+            reference.context = self.passage_context(&reference.passage.id)?;
+        }
+        let result = ranked
+            .iter()
+            .take(limit.clamp(1, 16) as usize)
+            .cloned()
+            .collect();
+        let mut cache = self.relation_cache.borrow_mut();
+        if cache.1.len() >= 48 {
+            cache.1.clear();
+        }
+        cache.1.insert(cache_key, ranked);
+        Ok(result)
     }
 
     pub fn references_for(
@@ -354,6 +756,8 @@ impl Store {
                 relationship_type: "SAME_CONCEPT".into(),
                 explanation: format!("This source contains an observed mention of ‘{label}’."),
                 verification_status: "observed-text-mention".into(),
+                context: Vec::new(),
+                score: 0.0,
             })
             .collect())
     }
@@ -387,6 +791,333 @@ impl Store {
                 },
             )
             .collect()
+    }
+
+    pub fn graph_neighborhood(
+        &self,
+        concept_id: &str,
+        depth: u32,
+        relationship_types: &[String],
+        provenance_filter: Option<&str>,
+        limit: u32,
+    ) -> Result<GraphSubgraph, CoreError> {
+        self.with_graph_projection(|projection| {
+            projection.graph_neighborhood(
+                Some(&self.connection),
+                concept_id,
+                depth,
+                relationship_types,
+                provenance_filter,
+                limit,
+            )
+        })
+    }
+
+    pub fn graph_overview(
+        &self,
+        concept_id: &str,
+        depth: u32,
+        relationship_types: &[String],
+        provenance_filter: Option<&str>,
+        limit: u32,
+    ) -> Result<GraphSubgraph, CoreError> {
+        self.with_graph_projection(|projection| {
+            projection.graph_neighborhood(
+                None,
+                concept_id,
+                depth,
+                relationship_types,
+                provenance_filter,
+                limit,
+            )
+        })
+    }
+
+    pub fn shortest_path(
+        &self,
+        source_concept_id: &str,
+        target_concept_id: &str,
+        relationship_types: &[String],
+    ) -> Result<GraphPath, CoreError> {
+        self.with_graph_projection(|projection| {
+            projection.shortest_path(
+                Some(&self.connection),
+                source_concept_id,
+                target_concept_id,
+                relationship_types,
+            )
+        })
+    }
+
+    pub fn graph_path_overview(
+        &self,
+        source_concept_id: &str,
+        target_concept_id: &str,
+        relationship_types: &[String],
+    ) -> Result<GraphPath, CoreError> {
+        self.with_graph_projection(|projection| {
+            projection.shortest_path(
+                None,
+                source_concept_id,
+                target_concept_id,
+                relationship_types,
+            )
+        })
+    }
+
+    pub fn graph_evidence(
+        &self,
+        relationship_id: &str,
+        provenance: Option<&str>,
+        cursor: Option<i64>,
+        limit: u32,
+    ) -> Result<GraphEvidencePage, CoreError> {
+        let limit = limit.clamp(1, 50) as usize;
+        let mut stmt = self.connection.prepare(&format!(
+            "SELECT {PASSAGE_COLUMNS}, v.rowid, v.excerpt_quote, a.claim_summary, a.provenance, a.verification_status, a.id
+             FROM {PASSAGE_JOIN}
+             JOIN evidence v ON v.passage_id=p.id
+             JOIN assertions a ON a.id=v.assertion_id
+             WHERE a.relationship_id=?1 AND v.rowid>?2 AND (?3 IS NULL OR a.provenance=?3 COLLATE NOCASE)
+             ORDER BY v.rowid LIMIT ?4"
+        ))?;
+        let mut items = stmt
+            .query_map(
+                params![relationship_id, cursor.unwrap_or(0), provenance, limit + 1],
+                |r| {
+                    Ok(GraphEvidence {
+                        passage: passage_row(r)?,
+                        id: r.get(12)?,
+                        quote: r.get(13)?,
+                        claim: r.get(14)?,
+                        provenance: r.get(15)?,
+                        verification_status: r.get(16)?,
+                        assertion_id: r.get(17)?,
+                    })
+                },
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        let has_more = items.len() > limit;
+        items.truncate(limit);
+        let next_cursor = items.last().filter(|_| has_more).map(|item| item.id);
+        Ok(GraphEvidencePage { items, next_cursor })
+    }
+
+    pub fn connected_components(&self, limit: u32) -> Result<Vec<ConnectedComponent>, CoreError> {
+        self.with_graph_projection(|projection| Ok(projection.connected_components(limit)))
+    }
+
+    pub fn ranked_connections(
+        &self,
+        concept_id: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<RankedConcept>, CoreError> {
+        self.with_graph_projection(
+            |projection| Ok(projection.ranked_connections(concept_id, limit)),
+        )
+    }
+
+    pub fn relationship_assertions(
+        &self,
+        source_concept_id: &str,
+        target_concept_id: &str,
+        relationship_type: Option<&str>,
+    ) -> Result<Vec<AssertionDetail>, CoreError> {
+        self.with_graph_projection(|projection| {
+            projection.relationship_assertions(
+                &self.connection,
+                source_concept_id,
+                target_concept_id,
+                relationship_type,
+            )
+        })
+    }
+
+    pub fn save_reader_assertion(
+        &mut self,
+        input: ReaderAssertionInput,
+    ) -> Result<AssertionDetail, CoreError> {
+        let canonical = |id: &str| -> Result<String, CoreError> {
+            self.connection
+                .query_row(
+                    "SELECT c.canonical_name FROM concepts c WHERE c.id=?1 AND EXISTS (
+                        SELECT 1 FROM concept_mentions m WHERE m.concept_id=c.id AND m.passage_id=?2
+                     )",
+                    params![id, input.passage_id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .ok_or_else(|| {
+                    CoreError::Validation("Both concepts must occur in the cited passage".into())
+                })
+        };
+        if input.interpretation.trim().is_empty() {
+            return Err(CoreError::Validation(
+                "Add a short explanation of the relationship".into(),
+            ));
+        }
+        let source_concept_name = canonical(&input.source_concept_id)?;
+        let target_concept_name = canonical(&input.target_concept_id)?;
+        self.save_inferred_assertion(&InferredAssertionInput {
+            source_concept_name,
+            target_concept_name,
+            relationship_type: input.relationship_type,
+            passage_id: input.passage_id,
+            excerpt_quote: input.excerpt_quote,
+            claim_summary: input.interpretation,
+            provenance: "reader".into(),
+            verification_status: "reader-interpreted".into(),
+            confidence: 0.5,
+        })
+    }
+
+    pub fn remove_reader_assertion(&mut self, id: &str) -> Result<(), CoreError> {
+        let tx = self.connection.transaction()?;
+        tx.execute(
+            "DELETE FROM assertions WHERE id=?1 AND provenance='reader'",
+            [id],
+        )?;
+        tx.execute("DELETE FROM relationships WHERE NOT EXISTS(SELECT 1 FROM assertions WHERE assertions.relationship_id=relationships.id)", [])?;
+        tx.commit()?;
+        self.invalidate_caches();
+        Ok(())
+    }
+
+    pub fn save_inferred_assertion(
+        &mut self,
+        input: &InferredAssertionInput,
+    ) -> Result<AssertionDetail, CoreError> {
+        let source_label = input.source_concept_name.trim();
+        let target_label = input.target_concept_name.trim();
+        let source_canonical = canonical_concept_name(source_label);
+        let target_canonical = canonical_concept_name(target_label);
+        if source_canonical.is_empty() || target_canonical.is_empty() {
+            return Err(CoreError::Validation(
+                "source_concept_name and target_concept_name must not be empty".into(),
+            ));
+        }
+        if source_canonical == target_canonical {
+            return Err(CoreError::Validation(
+                "source and target concepts must be distinct".into(),
+            ));
+        }
+        let rel_type = RelationshipType::parse(&input.relationship_type)?;
+        if !input.confidence.is_finite() || !(0.0..=1.0).contains(&input.confidence) {
+            return Err(CoreError::Validation(
+                "confidence must be finite and between 0.0 and 1.0".into(),
+            ));
+        }
+        let provenance = input.provenance.trim();
+        if provenance.is_empty() {
+            return Err(CoreError::Validation("provenance must not be empty".into()));
+        }
+        let verification_status = input.verification_status.trim();
+        if verification_status.is_empty() {
+            return Err(CoreError::Validation(
+                "verification_status must not be empty".into(),
+            ));
+        }
+        let passage_id = input.passage_id.trim();
+        if passage_id.is_empty() {
+            return Err(CoreError::Validation("passage_id must not be empty".into()));
+        }
+        let quote_trimmed = input.excerpt_quote.trim();
+        if quote_trimmed.is_empty() {
+            return Err(CoreError::Validation(
+                "excerpt_quote must not be empty".into(),
+            ));
+        }
+
+        let passage_row: Option<(String, String)> = self
+            .connection
+            .query_row(
+                "SELECT edition_id, text FROM passages WHERE id=?1",
+                [passage_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((edition_id, passage_text)) = passage_row else {
+            return Err(CoreError::Validation(format!(
+                "passage '{passage_id}' does not exist"
+            )));
+        };
+
+        let Some((resolved_quote, start_offset, end_offset)) =
+            resolve_quote_span(&passage_text, quote_trimmed)
+        else {
+            return Err(CoreError::Validation(
+                "excerpt_quote was not found in passage text".into(),
+            ));
+        };
+
+        let claim_summary = input.claim_summary.trim();
+        let processing_version_text = "1";
+
+        let tx = self.connection.transaction()?;
+        let source_id = ensure_concept(&tx, &source_canonical, source_label)?;
+        let target_id = ensure_concept(&tx, &target_canonical, target_label)?;
+        let relationship_id = ensure_relationship(&tx, &source_id, &target_id, rel_type)?;
+
+        let assertion_hash = fnv1a_64(&[
+            &relationship_id,
+            &edition_id,
+            passage_id,
+            provenance,
+            verification_status,
+            claim_summary,
+            &resolved_quote,
+        ]);
+        let assertion_id = format!("a:{assertion_hash:016x}");
+
+        tx.execute(
+            "INSERT INTO assertions(id,relationship_id,edition_id,verification_status,processing_version,provenance,claim_summary,confidence) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8) \
+             ON CONFLICT(id) DO UPDATE SET confidence=excluded.confidence",
+            params![
+                assertion_id,
+                relationship_id,
+                edition_id,
+                verification_status,
+                processing_version_text,
+                provenance,
+                claim_summary,
+                input.confidence
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO evidence(assertion_id,passage_id,excerpt_quote,start_offset,end_offset) \
+             VALUES (?1,?2,?3,?4,?5) \
+             ON CONFLICT(assertion_id,passage_id) DO UPDATE SET \
+             excerpt_quote=excluded.excerpt_quote,start_offset=excluded.start_offset,end_offset=excluded.end_offset",
+            params![
+                assertion_id,
+                passage_id,
+                resolved_quote,
+                start_offset,
+                end_offset
+            ],
+        )?;
+        tx.commit()?;
+        self.invalidate_caches();
+
+        let mut ids = BTreeSet::new();
+        ids.insert(assertion_id.clone());
+        let evidence_map = graph::hydrate_evidence(&self.connection, &ids)?;
+
+        Ok(AssertionDetail {
+            id: assertion_id.clone(),
+            relationship_id,
+            source_concept_id: source_id,
+            target_concept_id: target_id,
+            relationship_type: rel_type.as_str().to_string(),
+            edition_id,
+            provenance: provenance.to_string(),
+            verification_status: verification_status.to_string(),
+            claim_summary: claim_summary.to_string(),
+            confidence: input.confidence,
+            processing_version: graph::parse_processing_version(processing_version_text),
+            evidence: evidence_map.get(&assertion_id).cloned().unwrap_or_default(),
+        })
     }
 
     fn concept(&self, id: &str) -> Result<Concept, CoreError> {
@@ -429,6 +1160,7 @@ impl Store {
     }
 
     pub fn remove_document(&mut self, id: &str) -> Result<(), CoreError> {
+        self.invalidate_caches();
         self.document(id)?;
         let tx = self.connection.transaction()?;
         tx.execute("DELETE FROM passages WHERE edition_id IN (SELECT id FROM document_editions WHERE document_id=?1)",[id])?;
@@ -450,6 +1182,8 @@ fn document_row(r: &Row<'_>) -> rusqlite::Result<Document> {
         ingestion_state: r.get(6)?,
         indexed_passages: r.get(7)?,
         error: r.get(8)?,
+        category_id: r.get(9)?,
+        last_read_at: r.get(10)?,
     })
 }
 fn concept_row(r: &Row<'_>) -> rusqlite::Result<Concept> {
@@ -459,6 +1193,14 @@ fn concept_row(r: &Row<'_>) -> rusqlite::Result<Concept> {
         mention_count: r.get(2)?,
     })
 }
+fn search_expression(query: &str) -> String {
+    concept_extraction::searchable_terms(query)
+        .iter()
+        .map(|term| format!("\"{}\"", term.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(" OR ")
+}
+
 fn passage_row(r: &Row<'_>) -> rusqlite::Result<Passage> {
     passage_row_at(r, 0)
 }
@@ -498,6 +1240,10 @@ fn index_concepts(
     edition: &str,
     text: &str,
 ) -> Result<(), CoreError> {
+    // Short PDF headings and running headers do not provide paragraph context on their own.
+    if text.split_whitespace().count() < 4 {
+        return Ok(());
+    }
     let phrases = concept_extraction::keyphrases(text);
     for phrase in &phrases {
         let id = format!("c:{}", phrase.canonical);
@@ -505,10 +1251,12 @@ fn index_concepts(
             "INSERT OR IGNORE INTO concepts(id,canonical_name,label) VALUES (?1,?2,?3)",
             params![id, phrase.canonical, phrase.label],
         )?;
-        tx.execute(
-            "INSERT OR IGNORE INTO concept_aliases(concept_id,alias) VALUES (?1,?2)",
-            params![id, phrase.label],
-        )?;
+        for alias in &phrase.aliases {
+            tx.execute(
+                "INSERT OR IGNORE INTO concept_aliases(concept_id,alias) VALUES (?1,?2)",
+                params![id, alias],
+            )?;
+        }
         for (start, end) in &phrase.mentions {
             tx.execute("INSERT OR IGNORE INTO concept_mentions(id,concept_id,passage_id,start_offset,end_offset) VALUES (?1,?2,?3,?4,?5)",params![format!("{passage}:{id}:{start}"),id,passage,start,end])?;
         }
@@ -524,11 +1272,17 @@ fn index_concepts(
             };
             let relationship = format!("r:{}|{}", source.canonical, target.canonical);
             let assertion = format!("{passage}:{relationship}");
+            let claim_summary = format!(
+                "Observed co-occurrence of '{}' and '{}' in the same passage.",
+                source.label, target.label
+            );
+            let (excerpt_quote, start_offset, end_offset) =
+                co_occurrence_excerpt(text, &source.mentions, &target.mentions);
             tx.execute("INSERT OR IGNORE INTO relationships(id,source_concept_id,target_concept_id,relationship_type) VALUES (?1,?2,?3,'CO_OCCURS_WITH')",params![relationship,format!("c:{}",source.canonical),format!("c:{}",target.canonical)])?;
-            tx.execute("INSERT OR IGNORE INTO assertions(id,relationship_id,edition_id,verification_status,processing_version) VALUES (?1,?2,?3,'observed-co-occurrence',?4)",params![assertion,relationship,edition,PROCESSING_VERSION])?;
+            tx.execute("INSERT OR IGNORE INTO assertions(id,relationship_id,edition_id,verification_status,processing_version,provenance,claim_summary,confidence) VALUES (?1,?2,?3,'observed-co-occurrence',?4,'deterministic',?5,1.0)",params![assertion,relationship,edition,PROCESSING_VERSION,claim_summary])?;
             tx.execute(
-                "INSERT OR IGNORE INTO evidence(assertion_id,passage_id) VALUES (?1,?2)",
-                params![assertion, passage],
+                "INSERT OR IGNORE INTO evidence(assertion_id,passage_id,excerpt_quote,start_offset,end_offset) VALUES (?1,?2,?3,?4,?5)",
+                params![assertion, passage, excerpt_quote, start_offset, end_offset],
             )?;
         }
     }
@@ -538,8 +1292,200 @@ fn index_concepts(
 fn prune_graph(tx: &Transaction<'_>) -> Result<(), CoreError> {
     tx.execute("DELETE FROM assertions WHERE NOT EXISTS(SELECT 1 FROM evidence WHERE evidence.assertion_id=assertions.id)",[])?;
     tx.execute("DELETE FROM relationships WHERE NOT EXISTS(SELECT 1 FROM assertions WHERE assertions.relationship_id=relationships.id)",[])?;
-    tx.execute("DELETE FROM concepts WHERE NOT EXISTS(SELECT 1 FROM concept_mentions WHERE concept_mentions.concept_id=concepts.id)",[])?;
+    tx.execute("DELETE FROM concepts WHERE NOT EXISTS(SELECT 1 FROM concept_mentions WHERE concept_mentions.concept_id=concepts.id) AND NOT EXISTS(SELECT 1 FROM relationships WHERE relationships.source_concept_id=concepts.id OR relationships.target_concept_id=concepts.id)",[])?;
     Ok(())
+}
+
+fn canonical_concept_name(raw: &str) -> String {
+    raw.split_whitespace()
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn ensure_concept(tx: &Transaction<'_>, canonical: &str, label: &str) -> Result<String, CoreError> {
+    let existing: Option<String> = tx
+        .query_row(
+            "SELECT id FROM concepts WHERE canonical_name=?1",
+            [canonical],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let id = match existing {
+        Some(id) => id,
+        None => {
+            let id = format!("c:{canonical}");
+            tx.execute(
+                "INSERT OR IGNORE INTO concepts(id,canonical_name,label) VALUES (?1,?2,?3)",
+                params![id, canonical, label],
+            )?;
+            id
+        }
+    };
+    tx.execute(
+        "INSERT OR IGNORE INTO concept_aliases(concept_id,alias) VALUES (?1,?2)",
+        params![id, label],
+    )?;
+    Ok(id)
+}
+
+fn ensure_relationship(
+    tx: &Transaction<'_>,
+    source_id: &str,
+    target_id: &str,
+    rel_type: RelationshipType,
+) -> Result<String, CoreError> {
+    let existing: Option<String> = tx
+        .query_row(
+            "SELECT id FROM relationships WHERE source_concept_id=?1 AND target_concept_id=?2 AND relationship_type=?3",
+            params![source_id, target_id, rel_type.as_str()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(id) = existing {
+        return Ok(id);
+    }
+    let id = format!("r:{source_id}|{target_id}|{}", rel_type.as_str());
+    tx.execute(
+        "INSERT INTO relationships(id,source_concept_id,target_concept_id,relationship_type) VALUES (?1,?2,?3,?4)",
+        params![id, source_id, target_id, rel_type.as_str()],
+    )?;
+    Ok(id)
+}
+
+fn fnv1a_64(parts: &[&str]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for (idx, part) in parts.iter().enumerate() {
+        if idx > 0 {
+            hash ^= 0xff;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        for &byte in part.as_bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+    }
+    hash
+}
+
+fn resolve_quote_span(passage_text: &str, quote_trimmed: &str) -> Option<(String, u32, u32)> {
+    if let Some(start) = passage_text.find(quote_trimmed) {
+        let end = start + quote_trimmed.len();
+        return Some((
+            passage_text[start..end].to_string(),
+            start as u32,
+            end as u32,
+        ));
+    }
+    let quote_tokens: Vec<&str> = quote_trimmed.split_whitespace().collect();
+    if quote_tokens.is_empty() {
+        return None;
+    }
+    let mut passage_tokens: Vec<(usize, usize, &str)> = Vec::new();
+    let mut in_token = false;
+    let mut token_start = 0;
+    for (idx, ch) in passage_text.char_indices() {
+        if ch.is_whitespace() {
+            if in_token {
+                passage_tokens.push((token_start, idx, &passage_text[token_start..idx]));
+                in_token = false;
+            }
+        } else if !in_token {
+            token_start = idx;
+            in_token = true;
+        }
+    }
+    if in_token {
+        passage_tokens.push((
+            token_start,
+            passage_text.len(),
+            &passage_text[token_start..],
+        ));
+    }
+    for window in passage_tokens.windows(quote_tokens.len()) {
+        if window
+            .iter()
+            .zip(quote_tokens.iter())
+            .all(|((_, _, p_tok), q_tok)| p_tok == q_tok)
+        {
+            let start = window[0].0;
+            let end = window[window.len() - 1].1;
+            return Some((
+                passage_text[start..end].to_string(),
+                start as u32,
+                end as u32,
+            ));
+        }
+    }
+    None
+}
+
+fn co_occurrence_excerpt<'a>(
+    text: &'a str,
+    source_mentions: &[(u32, u32)],
+    target_mentions: &[(u32, u32)],
+) -> (&'a str, u32, u32) {
+    if text.len() <= 320 {
+        return (text, 0, text.len() as u32);
+    }
+    let mut best: Option<(usize, usize, usize)> = None;
+    for &(s_start, s_end) in source_mentions {
+        for &(t_start, t_end) in target_mentions {
+            let start = (s_start.min(t_start)) as usize;
+            let end = (s_end.max(t_end)) as usize;
+            let span = end.saturating_sub(start);
+            if best.is_none_or(|(_, _, best_span)| span < best_span) {
+                best = Some((start, end, span));
+            }
+        }
+    }
+    let (start, end) = match best {
+        Some((s, e, _))
+            if e <= text.len()
+                && s <= e
+                && text.is_char_boundary(s)
+                && text.is_char_boundary(e) =>
+        {
+            if e - s <= 360 {
+                (s, e)
+            } else {
+                (s, floor_char_boundary(text, s.saturating_add(360)))
+            }
+        }
+        _ => (0, floor_char_boundary(text, 320)),
+    };
+    (&text[start..end], start as u32, end as u32)
+}
+
+pub fn extract_passages_for_benchmark(
+    path: &str,
+    media_type: &str,
+) -> Result<Vec<String>, CoreError> {
+    let document = Document {
+        id: "benchmark".into(),
+        title: path.into(),
+        local_path: path.into(),
+        media_type: media_type.into(),
+        page_index: 0,
+        scroll_offset: 0,
+        ingestion_state: "pending".into(),
+        indexed_passages: 0,
+        error: None,
+        category_id: None,
+        last_read_at: None,
+    };
+    Ok(extraction::extract(&document)?
+        .into_iter()
+        .map(|passage| passage.text)
+        .collect())
+}
+
+fn floor_char_boundary(s: &str, idx: usize) -> usize {
+    let mut i = idx.min(s.len());
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
 }
 
 #[cfg(test)]

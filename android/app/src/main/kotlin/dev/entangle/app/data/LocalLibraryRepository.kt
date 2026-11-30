@@ -7,10 +7,21 @@ import dev.entangle.app.domain.AssistantAnswer
 import dev.entangle.app.domain.ContextualReference
 import dev.entangle.app.domain.DocumentRepository
 import dev.entangle.app.domain.DocumentSection
+import dev.entangle.app.domain.KnowledgeCatalog
 import dev.entangle.app.domain.KnowledgeConcept
-import dev.entangle.app.domain.KnowledgeEdge
+import dev.entangle.app.domain.KnowledgeEvidence
+import dev.entangle.app.domain.KnowledgeEvidencePage
+import dev.entangle.app.domain.KnowledgeGroup
+import dev.entangle.app.domain.KnowledgeNeighborhood
+import dev.entangle.app.domain.KnowledgePath
+import dev.entangle.app.domain.KnowledgeRelation
+import dev.entangle.app.domain.KnowledgeRelationship
+import dev.entangle.app.domain.LibraryCategory
 import dev.entangle.app.domain.LibraryDocument
+import dev.entangle.app.domain.PassageLink
+import dev.entangle.app.domain.RankedKnowledgeConcept
 import dev.entangle.app.domain.ReaderAnnotation
+import dev.entangle.app.domain.ReaderRelationship
 import dev.entangle.app.domain.ReferenceRepository
 import dev.entangle.app.domain.SourceLocation
 import dev.entangle.app.domain.SourcePassage
@@ -19,9 +30,12 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import uniffi.entangle_android.AnnotationRecord
+import uniffi.entangle_android.ConceptRecord
 import uniffi.entangle_android.Engine
 import uniffi.entangle_android.EngineStatus
+import uniffi.entangle_android.GraphEdgeSummaryRecord
 import uniffi.entangle_android.PassageRecord
+import uniffi.entangle_android.ReaderAssertionInput
 import uniffi.entangle_android.generateLocalAnswer
 import uniffi.entangle_android.validateLocalModel
 import java.io.File
@@ -39,6 +53,92 @@ class LocalLibraryRepository(
 
     suspend fun status(): EngineStatus = withContext(Dispatchers.IO) { engine.status() }
 
+    suspend fun categories(): List<LibraryCategory> =
+        withContext(Dispatchers.IO) {
+            engine.categories().map { LibraryCategory(it.id, it.name) }
+        }
+
+    suspend fun createCategory(name: String) =
+        withContext(Dispatchers.IO) {
+            engine.createCategory(UUID.randomUUID().toString(), name)
+        }
+
+    suspend fun removeCategory(id: String) = withContext(Dispatchers.IO) { engine.removeCategory(id) }
+
+    suspend fun assignCategory(
+        documentId: String,
+        categoryId: String?,
+    ) = withContext(Dispatchers.IO) {
+        engine.assignCategory(documentId, categoryId)
+    }
+
+    suspend fun markOpened(id: String) = withContext(Dispatchers.IO) { engine.markOpened(id) }
+
+    suspend fun passageLinks(
+        id: String,
+        page: Int?,
+    ): List<PassageLink> =
+        withContext(Dispatchers.IO) {
+            engine.passageLinks(id, page?.toUInt()).map {
+                PassageLink(it.passageId, it.conceptId, it.label, it.startOffset.toInt(), it.endOffset.toInt())
+            }
+        }
+
+    suspend fun passageRelations(
+        id: String,
+        otherBooksOnly: Boolean,
+    ): List<ContextualReference> =
+        withContext(Dispatchers.IO) {
+            val otherBooks = engine.scopedPassageRelations(id, true, 12u)
+            val ranked =
+                if (otherBooksOnly) {
+                    otherBooks
+                } else {
+                    val all = engine.passageRelations(id, 12u)
+                    // Reserve the leading cards for strong matches from other books.
+                    (otherBooks.take(3) + (all + otherBooks).sortedByDescending { it.score })
+                        .distinctBy { it.passage.id }
+                        .take(12)
+                }
+            ranked.map { reference ->
+                val p = reference.passage
+                ContextualReference(
+                    p.id,
+                    p.documentTitle,
+                    SourceLocation(
+                        p.documentId,
+                        p.editionId,
+                        p.section,
+                        p.pageNumber?.toInt(),
+                        p.startOffset?.toInt(),
+                        p.endOffset?.toInt(),
+                        p.extractionMethod,
+                        p.processingVersion,
+                        p.ordinal.toInt(),
+                    ),
+                    p.text,
+                    reference.explanation,
+                    reference.relationshipType,
+                    reference.verificationStatus,
+                    context = reference.context.map(PassageRecord::toDomain),
+                    score = reference.score,
+                )
+            }
+        }
+
+    suspend fun passageContext(id: String): List<SourcePassage> =
+        withContext(Dispatchers.IO) {
+            engine.passageContext(id).map(PassageRecord::toDomain)
+        }
+
+    suspend fun passageLinksForPassage(id: String): List<PassageLink> =
+        withContext(Dispatchers.IO) {
+            engine
+                .passageLinksForPassage(
+                    id,
+                ).map { PassageLink(it.passageId, it.conceptId, it.label, it.startOffset.toInt(), it.endOffset.toInt()) }
+        }
+
     override suspend fun documents(): List<LibraryDocument> =
         withContext(Dispatchers.IO) {
             engine.documents().map {
@@ -52,6 +152,8 @@ class LocalLibraryRepository(
                     it.ingestionState,
                     it.indexedPassages.toInt(),
                     it.error,
+                    it.categoryId,
+                    it.lastReadAt,
                 )
             }
         }
@@ -143,12 +245,12 @@ class LocalLibraryRepository(
 
     suspend fun concepts(query: String = ""): List<KnowledgeConcept> =
         withContext(Dispatchers.IO) {
-            engine.concepts(query, 100u).map { KnowledgeConcept(it.id, it.label, it.mentionCount.toInt()) }
+            engine.concepts(query, 100u).map(ConceptRecord::toDomain)
         }
 
     suspend fun conceptsForPassage(id: String): List<KnowledgeConcept> =
         withContext(Dispatchers.IO) {
-            engine.conceptsForPassage(id).map { KnowledgeConcept(it.id, it.label, it.mentionCount.toInt()) }
+            engine.conceptsForPassage(id).map(ConceptRecord::toDomain)
         }
 
     override suspend fun referencesFor(
@@ -170,6 +272,7 @@ class LocalLibraryRepository(
                         passage.endOffset?.toInt(),
                         passage.extractionMethod,
                         passage.processingVersion,
+                        passage.ordinal.toInt(),
                     ),
                     passage.text,
                     reference.explanation,
@@ -179,19 +282,78 @@ class LocalLibraryRepository(
             }
         }
 
-    suspend fun graph(id: String): List<KnowledgeEdge> =
+    suspend fun knowledgeCatalog(): KnowledgeCatalog =
         withContext(Dispatchers.IO) {
-            engine.graph(id).map { edge ->
-                KnowledgeEdge(
-                    edge.id,
-                    KnowledgeConcept(edge.source.id, edge.source.label, edge.source.mentionCount.toInt()),
-                    KnowledgeConcept(edge.target.id, edge.target.label, edge.target.mentionCount.toInt()),
-                    edge.relationshipType,
-                    edge.evidence.toDomain(),
-                    edge.verificationStatus,
-                )
-            }
+            KnowledgeCatalog(
+                engine.rankedConnections(null, 15u).map { RankedKnowledgeConcept(it.concept.toDomain(), it.degree.toInt()) },
+                engine.connectedComponents(10u).map { KnowledgeGroup(it.size.toInt(), it.topConcepts.map(ConceptRecord::toDomain)) },
+            )
         }
+
+    suspend fun knowledgeNeighborhood(
+        conceptId: String,
+        depth: Int,
+        relation: KnowledgeRelation?,
+        provenance: String?,
+    ): KnowledgeNeighborhood =
+        withContext(Dispatchers.IO) {
+            val overview = engine.graphOverview(conceptId, depth.toUInt(), listOfNotNull(relation?.name), provenance, 16u)
+            val concepts = overview.nodes.map { it.concept.toDomain() }
+            val byId = concepts.associateBy { it.id }
+            KnowledgeNeighborhood(concepts, overview.edges.map { it.toDomain(byId) }, overview.truncated)
+        }
+
+    suspend fun knowledgePath(
+        originId: String,
+        targetId: String,
+        relation: KnowledgeRelation?,
+    ): KnowledgePath? =
+        withContext(Dispatchers.IO) {
+            val path = engine.graphPathOverview(originId, targetId, listOfNotNull(relation?.name))
+            if (!path.found) return@withContext null
+            val concepts = path.concepts.map(ConceptRecord::toDomain)
+            val byId = concepts.associateBy { it.id }
+            KnowledgePath(concepts, path.edges.map { it.toDomain(byId) })
+        }
+
+    suspend fun knowledgeEvidence(
+        relationshipId: String,
+        provenance: String?,
+        cursor: Long?,
+    ): KnowledgeEvidencePage =
+        withContext(Dispatchers.IO) {
+            val page = engine.graphEvidence(relationshipId, provenance, cursor, 10u)
+            KnowledgeEvidencePage(
+                page.items.map {
+                    KnowledgeEvidence(
+                        it.id,
+                        it.assertionId,
+                        it.passage.toDomain(),
+                        it.quote,
+                        it.claim,
+                        it.provenance,
+                        it.verificationStatus,
+                    )
+                },
+                page.nextCursor,
+            )
+        }
+
+    suspend fun saveReaderRelationship(relationship: ReaderRelationship) =
+        withContext(Dispatchers.IO) {
+            engine.saveReaderAssertion(
+                ReaderAssertionInput(
+                    relationship.source.id,
+                    relationship.target.id,
+                    relationship.type.name,
+                    relationship.passage.id,
+                    relationship.quote,
+                    relationship.interpretation,
+                ),
+            )
+        }
+
+    suspend fun removeReaderRelationship(assertionId: String) = withContext(Dispatchers.IO) { engine.removeReaderAssertion(assertionId) }
 
     suspend fun annotations(documentId: String): List<ReaderAnnotation> =
         withContext(Dispatchers.IO) {
@@ -238,6 +400,7 @@ class LocalLibraryRepository(
     suspend fun answer(
         question: String,
         useModel: Boolean,
+        documentIds: List<String>,
     ): AssistantAnswer =
         withContext(Dispatchers.IO) {
             val ignored =
@@ -274,13 +437,18 @@ class LocalLibraryRepository(
                     .distinct()
                     .toList()
             val query = terms.joinToString(" ").ifBlank { question.trim() }
-            val candidates = engine.search(query, null, 40u).map(PassageRecord::toDomain)
             val evidence =
-                candidates
-                    .groupBy { it.documentId }
-                    .values
-                    .flatMap { it.take(2) }
-                    .take(8)
+                if (documentIds.isEmpty()) {
+                    engine.searchEvidence(query, 8u)
+                } else {
+                    val byDocument =
+                        documentIds
+                            .distinct()
+                            .take(8)
+                            .map { engine.search(query, it, 2u) }
+                            .filter { it.isNotEmpty() }
+                    (byDocument.map { it.first() } + byDocument.mapNotNull { it.getOrNull(1) }).take(8)
+                }.map(PassageRecord::toDomain)
             if (evidence.isEmpty()) {
                 return@withContext AssistantAnswer(
                     "No indexed passage supports this question yet. Try a term used in your sources, or check that indexing has finished.",
@@ -301,14 +469,14 @@ class LocalLibraryRepository(
                                 .replace('\r', ' ')
                         "[${index + 1}] $title · $section · $location\n$excerpt"
                     }.joinToString("\n\n")
-            val model = modelInfo()
             val text =
                 if (useModel) {
-                    require(model != null) { "Import a local GGUF model to use model inference." }
+                    val model = requireNotNull(modelInfo()) { "Import a local GGUF model to use model inference." }
+                    currentCoroutineContext().ensureActive()
                     generateLocalAnswer(model.path, question, contexts, 256u)
                 } else {
                     val sourceCount = evidence.map { it.documentId }.distinct().size
-                    "Found ${evidence.size} relevant passages across $sourceCount source${if (sourceCount == 1) "" else "s"}.\n\n$contexts"
+                    "Found ${evidence.size} relevant passages across $sourceCount source${if (sourceCount == 1) "" else "s"}."
                 }
             AssistantAnswer(text, evidence, if (useModel) "On-device model · source context" else "Local evidence · exact source excerpts")
         }
@@ -394,6 +562,18 @@ data class LocalModelInfo(
     val path: String,
     val sizeBytes: Long,
 )
+
+private fun ConceptRecord.toDomain() = KnowledgeConcept(id, label, mentionCount.toInt())
+
+private fun GraphEdgeSummaryRecord.toDomain(concepts: Map<String, KnowledgeConcept>) =
+    KnowledgeRelationship(
+        relationshipId,
+        concepts.getValue(sourceConceptId),
+        concepts.getValue(targetConceptId),
+        KnowledgeRelation.valueOf(relationshipType),
+        evidenceCount.toInt(),
+        hasConflict,
+    )
 
 private fun PassageRecord.toDomain() =
     SourcePassage(

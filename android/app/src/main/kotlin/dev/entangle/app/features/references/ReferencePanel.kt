@@ -1,27 +1,56 @@
 package dev.entangle.app.features.references
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.entangle.app.domain.ContextualReference
+import dev.entangle.app.domain.KnowledgeConcept
+import dev.entangle.app.domain.ReaderRelationship
 import dev.entangle.app.domain.ReferencePanelState
+import dev.entangle.app.domain.SourcePassage
+import dev.entangle.app.features.knowledge.ReaderRelationshipDialog
 
-/** Shared panel contract for phone sheets and expanded-window side panels. */
 @Composable
 fun ReferencePanel(
     state: ReferencePanelState,
@@ -29,82 +58,262 @@ fun ReferencePanel(
     onBackToList: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenSource: (String) -> Unit = {},
+    onRelatedRelations: (String) -> Unit = {},
+    onOpenCitation: (SourcePassage) -> Unit = {},
+    concepts: List<KnowledgeConcept> = emptyList(),
+    onOpenConcept: ((KnowledgeConcept) -> Unit)? = null,
+    onSaveRelationship: (suspend (ReaderRelationship) -> Unit)? = null,
+    onToggleOtherBooks: () -> Unit = {},
+    onStopReview: () -> Unit = {},
+    onRetryReview: () -> Unit = {},
 ) {
-    Column(modifier) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-            Column(Modifier.weight(1f)) {
-                Text("Contextual references", style = MaterialTheme.typography.titleLarge)
-                Text(state.concept, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-            }
-            TextButton(onClick = onDismiss) { Text("Close") }
-        }
-        val reference = state.references.find { it.id == state.selectedReferenceId }
-        when {
-            state.isLoading -> CircularProgressIndicator(Modifier.padding(24.dp))
-            state.error != null -> Text(state.error, Modifier.padding(24.dp))
-            reference != null -> {
-                TextButton(onClick = onBackToList, modifier = Modifier.testTag("referenceBack")) { Text("Back to references") }
-                LazyColumn(
-                    Modifier.testTag("referencePreview"),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    item { Text(reference.documentTitle, style = MaterialTheme.typography.titleLarge) }
-                    item {
-                        Text(
-                            "${reference.location.section ?: "Section unavailable"} · ${reference.location.pageNumber?.let {
-                                "Page $it"
-                            } ?: "Page unavailable"}",
-                        )
-                    }
-                    item { SelectionContainer { Text(reference.excerpt, style = MaterialTheme.typography.bodyLarge) } }
-                    item { Text("Why this is related", style = MaterialTheme.typography.titleMedium) }
-                    item { Text(reference.explanation) }
-                    item {
-                        Text(
-                            "${reference.relationshipType ?: "Relationship unspecified"} · ${reference.verificationStatus}",
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                    }
-                    item {
-                        Text(
-                            "Source: ${reference.location.documentId}\nEdition: ${reference.location.editionId ?: "Unspecified"}\nExtraction: ${reference.location.extractionMethod}\nProcessing: ${reference.location.processingVersion}",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
+    val selected = state.references.find { it.id == state.selectedReferenceId }
+    val sourcePassage = state.sourcePassage
+    var explore by remember(sourcePassage?.id) { mutableStateOf(false) }
+    var addRelationship by remember(sourcePassage?.id) { mutableStateOf(false) }
+    var showSource by remember(sourcePassage?.id) { mutableStateOf(false) }
+    var showActions by remember(sourcePassage?.id) { mutableStateOf(false) }
+    if (explore && onOpenConcept != null) {
+        AlertDialog(
+            onDismissRequest = { explore = false },
+            title = { Text("Concepts in this passage") },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                    items(concepts, key = { it.id }) { concept ->
+                        TextButton(onClick = { onOpenConcept(concept) }) { Text(concept.label) }
                     }
                 }
-            }
-            else ->
-                LazyColumn(
-                    Modifier.testTag("referenceList"),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    if (state.references.isEmpty()) item { Text("No local references found for this concept.") }
-                    items(state.references, key = { it.id }) { item ->
-                        Card(Modifier.fillMaxWidth()) {
-                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(item.documentTitle, style = MaterialTheme.typography.titleMedium)
-                                Text(
-                                    "${item.location.section ?: "Section unavailable"} · ${item.location.pageNumber?.let {
-                                        "Page $it"
-                                    } ?: "Page unavailable"}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                )
-                                Text(item.excerpt)
-                                Text(item.explanation, style = MaterialTheme.typography.bodySmall)
-                                Text(
-                                    "${item.relationshipType ?: "Related passage"} · ${item.verificationStatus}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                )
-                                Button(
-                                    onClick = { onSelectReference(item.id) },
-                                    modifier = Modifier.testTag("open-${item.id}"),
-                                ) { Text("Inspect passage") }
-                            }
+            },
+            confirmButton = { TextButton(onClick = { explore = false }) { Text("Close") } },
+        )
+    }
+    if (addRelationship && sourcePassage != null && onSaveRelationship != null) {
+        ReaderRelationshipDialog(sourcePassage, concepts, onSaveRelationship) { addRelationship = false }
+    }
+    Column(modifier.then(if (state.isLoading) Modifier else Modifier.testTag("referenceResultsReady"))) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                if (selected == null) "Passage connections" else "Reference",
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.titleLarge.copy(fontFamily = FontFamily.Serif),
+            )
+            if (selected == null && sourcePassage != null && concepts.isNotEmpty()) {
+                Box {
+                    IconButton(onClick = { showActions = true }) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "Source actions")
+                    }
+                    DropdownMenu(showActions, { showActions = false }) {
+                        if (onOpenConcept != null) {
+                            DropdownMenuItem(text = { Text("Explore concepts") }, onClick = {
+                                showActions = false
+                                explore = true
+                            })
+                        }
+                        if (onSaveRelationship != null && concepts.size > 1) {
+                            DropdownMenuItem(text = { Text("Save a relationship") }, onClick = {
+                                showActions = false
+                                addRelationship = true
+                            })
                         }
                     }
                 }
+            }
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
+        if (selected != null) {
+            TextButton(onClick = onBackToList, modifier = Modifier.padding(start = 8.dp).testTag("referenceBack")) {
+                Text("Back to connections")
+            }
+        } else if (sourcePassage != null) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilterChip(
+                    selected = state.otherBooksOnly,
+                    onClick = onToggleOtherBooks,
+                    label = { Text(if (state.otherBooksOnly) "Other books only" else "Hide this book") },
+                    leadingIcon = { BookVisibilityIcon(state.otherBooksOnly) },
+                    modifier = Modifier.testTag("otherBooksOnly"),
+                )
+                TextButton(onClick = { showSource = !showSource }) {
+                    val location = sourcePassage.pageNumber?.let { "p. $it" } ?: "passage"
+                    Text(if (showSource) "Hide source" else "Source · $location", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+        if (state.reviewLoading || state.reviewNotice != null) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (state.reviewLoading) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                Text(
+                    if (state.reviewLoading) "AI reviewing" else state.reviewNotice.orEmpty(),
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (state.reviewLoading) TextButton(onClick = onStopReview) { Text("Stop") }
+                if (state.reviewRetryable) TextButton(onClick = onRetryReview) { Text("Retry") }
+            }
+        }
+        LazyColumn(
+            Modifier.weight(1f, fill = false).testTag(if (selected == null) "referenceList" else "referencePreview"),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (showSource && selected == null && sourcePassage != null) {
+                item {
+                    Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(sourcePassage.documentTitle, style = MaterialTheme.typography.titleSmall)
+                            SelectionContainer { Text(sourcePassage.text, style = MaterialTheme.typography.bodyMedium) }
+                        }
+                    }
+                }
+            }
+            when {
+                state.isLoading -> item { CircularProgressIndicator(Modifier.padding(vertical = 12.dp)) }
+                state.error != null -> item { Text(state.error, Modifier.padding(vertical = 12.dp)) }
+                state.references.isEmpty() ->
+                    item {
+                        val scope = if (state.otherBooksOnly) "other indexed books" else "your indexed books"
+                        Text("No supported matches in $scope.", Modifier.padding(vertical = 12.dp))
+                    }
+                selected != null ->
+                    item { RelatedPassage(selected, onOpenSource, onRelatedRelations, null, onOpenCitation, sourcePassage?.documentId) }
+                else ->
+                    items(state.references, key = { it.id }) { reference ->
+                        Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.medium) {
+                            RelatedPassage(
+                                reference,
+                                onOpenSource,
+                                onRelatedRelations,
+                                onSelectReference,
+                                onOpenCitation,
+                                sourcePassage?.documentId,
+                                modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp),
+                            )
+                        }
+                    }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BookVisibilityIcon(hidden: Boolean) {
+    val color = MaterialTheme.colorScheme.onSurfaceVariant
+    Canvas(Modifier.size(18.dp)) {
+        val w = size.width
+        val h = size.height
+        val eye =
+            Path().apply {
+                moveTo(w * .06f, h * .5f)
+                quadraticTo(w * .5f, -h * .07f, w * .94f, h * .5f)
+                quadraticTo(w * .5f, h * 1.07f, w * .06f, h * .5f)
+            }
+        drawPath(eye, color, style = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round))
+        drawCircle(color, radius = h * .13f)
+        if (hidden) drawLine(color, Offset(w * .1f, h * .1f), Offset(w * .9f, h * .9f), 1.5.dp.toPx(), StrokeCap.Round)
+    }
+}
+
+@Composable
+private fun RelatedPassage(
+    reference: ContextualReference,
+    onOpenSource: (String) -> Unit,
+    onRelatedRelations: (String) -> Unit,
+    onInspect: ((String) -> Unit)?,
+    onOpenCitation: (SourcePassage) -> Unit,
+    currentBook: String? = null,
+    modifier: Modifier = Modifier,
+) {
+    val ai = reference.reviewModel != null
+    val location = reference.location.pageNumber?.let { "Page $it" } ?: "Passage ${reference.location.passageOrdinal + 1}"
+    val origin = if (currentBook == reference.location.documentId) "This book" else "Other book"
+    val status =
+        when {
+            ai -> "AI reviewed · quotes checked"
+            currentBook != null -> "$origin · Local match"
+            else -> "Local match"
+        }
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                reference.documentTitle,
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(location, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Text(status, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+        if (ai) {
+            Text(reference.explanation, Modifier.testTag("explanation-${reference.id}"), style = MaterialTheme.typography.bodyMedium)
+        }
+        SelectionContainer {
+            Text(
+                if (onInspect == null) reference.excerpt else reference.excerpt.replace(Regex("\\s*\\n\\s*"), " "),
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = if (onInspect == null) Int.MAX_VALUE else 4,
+                overflow = TextOverflow.Ellipsis,
+                modifier =
+                    Modifier.testTag("related-${reference.id}").pointerInput(reference.id) {
+                        detectTapGestures(onDoubleTap = { onRelatedRelations(reference.id) })
+                    },
+            )
+        }
+        if (!ai && reference.explanation.isNotBlank()) {
+            val prefix = if (reference.relationshipType == "SHARED_PHRASE") "Shared phrase" else "Shared wording"
+            Text(
+                "$prefix · ${reference.explanation}",
+                Modifier.testTag("explanation-${reference.id}"),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (onInspect == null) {
+            reference.citations.forEachIndexed { index, citation ->
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.testTag("citation-${reference.id}-$index")) {
+                    Text(
+                        "[${index + 1}] ${if (citation.fromReadingPassage) "Reading source" else "Related source"}",
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                    Text(citation.passage.documentTitle, style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        citation.passage.pageNumber?.let { "Page $it · passage ${citation.passage.ordinal + 1}" }
+                            ?: "Passage ${citation.passage.ordinal + 1}",
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                    SelectionContainer { Text("“${citation.quote}”", style = MaterialTheme.typography.bodyMedium) }
+                    TextButton(onClick = {
+                        onOpenCitation(citation.passage)
+                    }, modifier = Modifier.testTag("openCitation-${reference.id}-$index")) { Text("Open citation [${index + 1}]") }
+                }
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (onInspect != null) {
+                TextButton(onClick = { onInspect(reference.id) }, modifier = Modifier.testTag("open-${reference.id}")) {
+                    Text("Details")
+                }
+            }
+            FilledTonalButton(onClick = { onOpenSource(reference.id) }, modifier = Modifier.testTag("readRelated-${reference.id}")) {
+                Text("Read book")
+            }
         }
     }
 }

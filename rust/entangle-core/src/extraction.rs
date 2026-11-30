@@ -80,7 +80,7 @@ pub(crate) fn extract(document: &Document) -> Result<Vec<ExtractedPassage>, Core
                 let mut text = String::new();
                 let mut output = pdf_extract::PlainTextOutput::new(&mut text);
                 pdf_extract::output_doc_page(&doc, &mut output, *page).map_err(processing)?;
-                append_chunks(
+                append_pdf_passages(
                     &mut passages,
                     &text,
                     Some(format!("Page {page}")),
@@ -243,13 +243,35 @@ fn check_archive(path: &str) -> Result<(), CoreError> {
     Ok(())
 }
 
+fn is_non_visible_html_tag(name: &str) -> bool {
+    name.eq_ignore_ascii_case("script")
+        || name.eq_ignore_ascii_case("style")
+        || name.eq_ignore_ascii_case("noscript")
+        || name.eq_ignore_ascii_case("template")
+}
+
+fn visible_text(element: scraper::ElementRef<'_>) -> String {
+    element
+        .descendants()
+        .filter_map(|node| {
+            let scraper::Node::Text(text) = node.value() else {
+                return None;
+            };
+            let hidden = node
+                .ancestors()
+                .skip(1)
+                .filter_map(scraper::ElementRef::wrap)
+                .any(|parent| is_non_visible_html_tag(parent.value().name()));
+            (!hidden).then(|| text.as_ref())
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn html_text(input: &str) -> (Option<String>, String) {
     let document = Html::parse_document(input);
     let title_selector = Selector::parse("h1, h2, title").expect("static selector");
-    let title = document
-        .select(&title_selector)
-        .next()
-        .map(|element| element.text().collect::<Vec<_>>().join(" "));
+    let title = document.select(&title_selector).next().map(visible_text);
     let selector =
         Selector::parse("p, h1, h2, h3, h4, li, td, pre, blockquote").expect("static selector");
     let paragraphs: Vec<String> = document
@@ -269,7 +291,8 @@ fn html_text(input: &str) -> (Option<String>, String) {
             if nested {
                 None
             } else {
-                Some(element.text().collect::<Vec<_>>().join(" "))
+                let text = visible_text(element);
+                (!text.trim().is_empty()).then_some(text)
             }
         })
         .collect();
@@ -278,7 +301,7 @@ fn html_text(input: &str) -> (Option<String>, String) {
         document
             .select(&body)
             .next()
-            .map(|e| e.text().collect::<Vec<_>>().join(" "))
+            .map(visible_text)
             .unwrap_or_default()
     } else {
         paragraphs.join("\n\n")
@@ -323,6 +346,27 @@ fn table_text(table: &docx_rs::Table, result: &mut String) {
         }
         result.push('\n');
     }
+}
+
+/// Keep paragraph-level PDF evidence and original page-relative UTF-8 offsets.
+fn append_pdf_passages(
+    output: &mut PassageBuffer,
+    text: &str,
+    section: Option<String>,
+    page: Option<u32>,
+    method: &str,
+) -> Result<(), CoreError> {
+    let mut offset = 0;
+    for paragraph in text.split_inclusive("\n\n") {
+        let before = output.len();
+        append_chunks(output, paragraph, section.clone(), page, method)?;
+        for passage in &mut output.values[before..] {
+            passage.start_offset = passage.start_offset.map(|start| start + offset as u32);
+            passage.end_offset = passage.end_offset.map(|end| end + offset as u32);
+        }
+        offset += paragraph.len();
+    }
+    Ok(())
 }
 
 fn append_chunks(

@@ -1,0 +1,178 @@
+package dev.entangle.app.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import dev.entangle.app.core.AppState
+import dev.entangle.app.core.EntangleViewModel
+import dev.entangle.app.data.OpenRouterProtocol
+
+@Composable
+internal fun OpenRouterSettingsSection(
+    state: AppState,
+    viewModel: EntangleViewModel,
+) {
+    val configuration = state.openRouter
+    // Do not use rememberSaveable for credentials: Android saved state must never contain the key.
+    var keyInput by remember { mutableStateOf("") }
+    var showModels by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    val selected = state.openRouterModels.find { it.id == configuration.modelId }
+    val filtered =
+        remember(state.openRouterModels, configuration.freeOnly, query) {
+            state.openRouterModels.filter {
+                (!configuration.freeOnly || it.free) &&
+                    (it.name.contains(query, true) || it.id.contains(query, true))
+            }
+        }
+    if (showModels) {
+        AlertDialog(
+            onDismissRequest = { showModels = false },
+            title = { Text("Choose OpenRouter model") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(query, {
+                        query = it
+                    }, placeholder = { Text("Search models") }, singleLine = true, modifier = Modifier.testTag("modelQuery"))
+                    LazyColumn(Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (filtered.isEmpty()) item { Text("No matching models. Refresh the model list or change the filter.") }
+                        items(filtered, key = { it.id }) { model ->
+                            TextButton(onClick = {
+                                viewModel.updateOpenRouter(configuration.copy(modelId = model.id))
+                                showModels = false
+                            }, modifier = Modifier.fillMaxWidth().testTag("model-${model.id}")) {
+                                Column(Modifier.fillMaxWidth()) {
+                                    Text(model.name, style = MaterialTheme.typography.titleSmall)
+                                    Text(OpenRouterProtocol.priceLabel(model), style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showModels = false }) { Text("Close") } },
+        )
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.testTag("openRouterSettings")) {
+        Text("OpenRouter", style = MaterialTheme.typography.titleLarge)
+        Text("Use your own API key for passage meaning checks and short, cited explanations.", style = MaterialTheme.typography.bodyMedium)
+        OutlinedTextField(
+            keyInput,
+            { keyInput = it },
+            label = { Text(if (configuration.hasKey) "Replace API key" else "Your API key") },
+            visualTransformation = PasswordVisualTransformation(),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("openRouterApiKey"),
+            supportingText = {
+                Text(
+                    if (configuration.hasKey) "A key is saved on this device." else "Enter your key. No key is supplied by the app.",
+                )
+            },
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = {
+                    viewModel.saveOpenRouterKey(keyInput)
+                    keyInput = ""
+                },
+                enabled =
+                    keyInput.isNotBlank() && !state.openRouterKeySaving,
+                modifier = Modifier.testTag("saveOpenRouterKey"),
+            ) { Text("Save key") }
+            if (configuration.hasKey) {
+                TextButton(
+                    onClick = viewModel::removeOpenRouterKey,
+                    modifier = Modifier.testTag("removeOpenRouterKey"),
+                ) {
+                    Text("Remove key")
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Only free models", style = MaterialTheme.typography.titleSmall)
+                Text("Models with zero input, output and request pricing.", style = MaterialTheme.typography.bodySmall)
+            }
+            Switch(configuration.freeOnly, {
+                viewModel.updateOpenRouter(configuration.copy(freeOnly = it))
+            }, modifier = Modifier.testTag("freeModelsOnly"))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(
+                onClick = viewModel::loadOpenRouterModels,
+                enabled = !state.openRouterLoading,
+                modifier = Modifier.testTag("refreshOpenRouterModels"),
+            ) {
+                Text("Refresh models")
+            }
+            TextButton(onClick = {
+                showModels = true
+            }, enabled = state.openRouterModels.isNotEmpty(), modifier = Modifier.testTag("chooseOpenRouterModel")) { Text("Choose model") }
+        }
+        Text(selected?.name ?: configuration.modelId.ifBlank { "No model selected" }, style = MaterialTheme.typography.titleSmall)
+        selected?.let { Text(OpenRouterProtocol.priceLabel(it), style = MaterialTheme.typography.bodySmall) }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Review passage connections", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "On double-tap, send these passages and nearby citation excerpts to OpenRouter.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            Switch(
+                configuration.enabled,
+                { viewModel.updateOpenRouter(configuration.copy(enabled = it)) },
+                enabled =
+                    configuration.hasKey && selected != null,
+                modifier = Modifier.testTag("enableOpenRouterReview"),
+            )
+        }
+        if (configuration.hasKey) {
+            TextButton(
+                onClick = viewModel::testOpenRouterConnection,
+                enabled = !state.openRouterLoading,
+                modifier = Modifier.testTag("testOpenRouterConnection"),
+            ) {
+                Text("Test connection")
+            }
+        }
+        if (state.openRouterLoading || state.openRouterKeySaving) CircularProgressIndicator()
+        state.openRouterNotice?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.testTag("openRouterNotice"),
+            )
+        }
+        Text(
+            "Explanations appear only after you open a connection. Quotes are checked against your indexed sources.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(bottom = 4.dp),
+        )
+    }
+}

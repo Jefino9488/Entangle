@@ -71,6 +71,7 @@ Generated from locked Cargo metadata with all features. Includes host, optional,
 | fastrand | 2.5.0 | Apache-2.0 OR MIT |
 | find-msvc-tools | 0.1.15 | MIT OR Apache-2.0 |
 | find_cuda_helper | 0.2.0 | MIT OR Apache-2.0 |
+| fixedbitset | 0.5.9 | MIT OR Apache-2.0 |
 | flate2 | 1.1.11 | MIT OR Apache-2.0 |
 | foldhash | 0.1.5 | Zlib |
 | fs-err | 2.11.0 | MIT/Apache-2.0 |
@@ -120,6 +121,7 @@ Generated from locked Cargo metadata with all features. Includes host, optional,
 | parking_lot_core | 0.9.12 | MIT OR Apache-2.0 |
 | pdf-extract | 0.12.1 | MIT |
 | percent-encoding | 2.3.2 | MIT OR Apache-2.0 |
+| petgraph | 0.8.3 | MIT OR Apache-2.0 |
 | phf | 0.11.3 | MIT |
 | phf_codegen | 0.11.3 | MIT |
 | phf_generator | 0.11.3 | MIT |

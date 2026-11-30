@@ -1,5 +1,7 @@
 package dev.entangle.app.features.reader
 
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,17 +19,30 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.entangle.app.data.lookupWordPattern
 import dev.entangle.app.domain.ReaderAnnotation
+import dev.entangle.app.domain.ReadingSettings
 import dev.entangle.app.domain.SourcePassage
 import java.time.Instant
 import java.util.UUID
@@ -60,7 +75,15 @@ internal fun PassageContent(
     selected: Boolean,
     onSelectPassage: (SourcePassage) -> Unit,
     onSaveAnnotation: (ReaderAnnotation) -> Unit,
+    connected: Boolean = false,
+    onRelations: (SourcePassage) -> Unit = {},
+    onWord: (String) -> Unit = {},
+    settings: ReadingSettings = ReadingSettings(),
 ) {
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val lookup by rememberUpdatedState(onWord)
+    val openRelations by rememberUpdatedState(onRelations)
+    val underlineColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
     var selectionStart by rememberSaveable(passage.id) { mutableIntStateOf(0) }
     var selectionEnd by rememberSaveable(passage.id) { mutableIntStateOf(0) }
     var annotationKind by rememberSaveable(passage.id) { mutableStateOf<String?>(null) }
@@ -87,16 +110,88 @@ internal fun PassageContent(
                 if (!selected) onSelectPassage(passage)
             },
             readOnly = true,
-            textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-            modifier = Modifier.fillMaxWidth().testTag("passage-${passage.id}"),
+            textStyle =
+                MaterialTheme.typography.bodyLarge.copy(
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = settings.fontSize.sp,
+                    lineHeight = (settings.fontSize * settings.lineSpacing).sp,
+                    fontFamily = if (settings.serif) FontFamily.Serif else FontFamily.SansSerif,
+                ),
+            onTextLayout = { layout = it },
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .testTag("passage-${passage.id}")
+                    .drawBehind {
+                        if (connected && settings.showConnections) {
+                            layout?.let { result ->
+                                repeat(result.lineCount) { line ->
+                                    if (result.getLineEnd(line, visibleEnd = true) > result.getLineStart(line)) {
+                                        val y = result.getLineBaseline(line) + 4.dp.toPx()
+                                        drawLine(
+                                            underlineColor,
+                                            Offset(result.getLineLeft(line), y),
+                                            Offset(result.getLineRight(line), y),
+                                            strokeWidth = 1.dp.toPx(),
+                                            cap = StrokeCap.Round,
+                                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(1.dp.toPx(), 3.dp.toPx())),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }.pointerInput(passage.id, connected, settings.showConnections) {
+                        var lastUp = 0L
+                        var lastPoint = Offset.Zero
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            var moved = false
+                            var upTime = down.uptimeMillis
+                            val completed =
+                                withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                                    do {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        val pointer = event.changes.firstOrNull { it.id == down.id } ?: break
+                                        moved = (pointer.position - down.position).getDistance() > viewConfiguration.touchSlop ||
+                                            event.changes.count { it.pressed } > 1
+                                        upTime = pointer.uptimeMillis
+                                    } while (!moved && event.changes.any { it.pressed })
+                                    true
+                                }
+                            if (completed == null) {
+                                layout?.let { result ->
+                                    val index = result.getOffsetForPosition(down.position).coerceAtMost(passage.text.lastIndex)
+                                    val match = lookupWordPattern.findAll(passage.text).firstOrNull { index in it.range }
+                                    if (match != null && result.getBoundingBox(index).inflate(3.dp.toPx()).contains(down.position)) {
+                                        lookup(match.value)
+                                    }
+                                }
+                                lastUp = 0L
+                            } else if (!moved && upTime > down.uptimeMillis) {
+                                if (down.uptimeMillis - lastUp in
+                                    viewConfiguration.doubleTapMinTimeMillis..viewConfiguration.doubleTapTimeoutMillis &&
+                                    (down.position - lastPoint).getDistance() < viewConfiguration.touchSlop * 2
+                                ) {
+                                    openRelations(passage)
+                                    lastUp = 0L
+                                } else {
+                                    lastUp = upTime
+                                    lastPoint = down.position
+                                }
+                            } else {
+                                lastUp = 0L
+                            }
+                        }
+                    },
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(
-                onClick = { annotationKind = "highlight" },
-                modifier = Modifier.testTag("highlight-${passage.id}"),
-            ) { Text("Highlight") }
-            TextButton(onClick = { annotationKind = "note" }, modifier = Modifier.testTag("note-${passage.id}")) { Text("Add note") }
-            if (!selected) TextButton(onClick = { onSelectPassage(passage) }) { Text("Concepts") }
+        if (!selection.collapsed) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(
+                    onClick = { annotationKind = "highlight" },
+                    modifier = Modifier.testTag("highlight-${passage.id}"),
+                ) { Text("Highlight") }
+                TextButton(onClick = { annotationKind = "note" }, modifier = Modifier.testTag("note-${passage.id}")) { Text("Add note") }
+            }
         }
         if (!selection.collapsed) Text("${selection.length} characters selected", style = MaterialTheme.typography.labelSmall)
     }

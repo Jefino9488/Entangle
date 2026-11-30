@@ -1,0 +1,524 @@
+package dev.entangle.app.features.knowledge
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import dev.entangle.app.core.AppState
+import dev.entangle.app.core.EntangleViewModel
+import dev.entangle.app.domain.KnowledgeConcept
+import dev.entangle.app.domain.KnowledgeEvidencePage
+import dev.entangle.app.domain.KnowledgeRelation
+import dev.entangle.app.domain.KnowledgeRelationship
+import dev.entangle.app.domain.SourcePassage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+
+@Composable
+internal fun KnowledgeScreen(
+    state: AppState,
+    viewModel: EntangleViewModel,
+    onBack: () -> Unit,
+    onRead: (SourcePassage) -> Unit,
+) {
+    val center = state.graphConcept
+    val revision = state.knowledgeRevision to state.documents.map { Triple(it.id, it.indexedPassages, it.ingestionState) }
+    var query by rememberSaveable { mutableStateOf("") }
+    Column(Modifier.fillMaxSize().testTag("knowledgeScreen")) {
+        ResearchHeader(
+            "Knowledge graph",
+            if (center == null) {
+                onBack
+            } else {
+                { viewModel.selectGraphConcept(null) }
+            },
+        )
+        if (center == null) {
+            KnowledgeBrowse(query, { query = it }, revision, viewModel)
+        } else {
+            BackHandler { viewModel.selectGraphConcept(null) }
+            key(center.id) { ConceptGraph(center, revision, viewModel, onRead) }
+        }
+    }
+}
+
+@Composable
+private fun KnowledgeBrowse(
+    query: String,
+    onQuery: (String) -> Unit,
+    revision: Any,
+    viewModel: EntangleViewModel,
+) {
+    val normalized = query.trim()
+    val focus = LocalFocusManager.current
+    val selectConcept: (KnowledgeConcept) -> Unit = {
+        focus.clearFocus()
+        viewModel.selectGraphConcept(it)
+    }
+    val catalog = if (normalized.isEmpty()) loadResearch(revision) { viewModel.knowledgeCatalog() } else null
+    val matches =
+        if (normalized.isNotEmpty()) {
+            loadResearch(revision, normalized) {
+                delay(180)
+                viewModel.findKnowledgeConcepts(normalized)
+            }
+        } else {
+            null
+        }
+    LazyColumn(
+        Modifier.fillMaxSize().testTag("knowledgeList"),
+        contentPadding = PaddingValues(24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            OutlinedTextField(
+                query,
+                onQuery,
+                label = { Text("Search concepts") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("knowledgeQuery"),
+            )
+        }
+        if (normalized.isEmpty()) {
+            loadItems(catalog) { result ->
+                if (result.ranked.isEmpty()) {
+                    item { Text("Import and index a book to explore its concepts.") }
+                } else {
+                    item { ResearchHeading("Most connected concepts") }
+                    items(result.ranked, key = { it.concept.id }) { ranked ->
+                        ConceptRow(ranked.concept, "${ranked.degree} connections", selectConcept)
+                    }
+                }
+                if (result.groups.isNotEmpty()) {
+                    item { ResearchHeading("Connected groups") }
+                    items(result.groups.size) { index ->
+                        val group = result.groups[index]
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("${group.size} connected concepts", style = MaterialTheme.typography.labelLarge)
+                            group.concepts.forEach { ConceptRow(it, null, selectConcept, "group") }
+                        }
+                    }
+                }
+            }
+        } else {
+            loadItems(matches) { concepts ->
+                if (concepts.isEmpty()) item { Text("No indexed concepts match this search.") }
+                items(concepts, key = { it.id }) { ConceptRow(it, "${it.mentionCount} mentions", selectConcept) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConceptGraph(
+    center: KnowledgeConcept,
+    revision: Any,
+    viewModel: EntangleViewModel,
+    onRead: (SourcePassage) -> Unit,
+) {
+    val focus = LocalFocusManager.current
+    var depth by rememberSaveable { mutableStateOf(1) }
+    var relation by rememberSaveable { mutableStateOf<KnowledgeRelation?>(null) }
+    var origin by rememberSaveable { mutableStateOf<String?>(null) }
+    var pathMode by rememberSaveable { mutableStateOf(false) }
+    var targetQuery by rememberSaveable { mutableStateOf("") }
+    var targetId by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedId by rememberSaveable(center.id, relation, origin, depth, pathMode, targetId) { mutableStateOf<String?>(null) }
+    val graph =
+        if (!pathMode) {
+            loadResearch(revision, depth, relation, origin) {
+                viewModel.knowledgeNeighborhood(center.id, depth, relation, origin)
+            }
+        } else {
+            null
+        }
+    val targets =
+        if (pathMode && targetId == null && targetQuery.isNotBlank()) {
+            loadResearch(revision, targetQuery) {
+                delay(180)
+                viewModel.findKnowledgeConcepts(targetQuery.trim()).filter { it.id != center.id }
+            }
+        } else {
+            null
+        }
+    val destination = targetId
+    val path =
+        if (pathMode && destination != null) {
+            loadResearch(revision, destination, relation) {
+                viewModel.knowledgePath(center.id, destination, relation)
+            }
+        } else {
+            null
+        }
+    val edges = if (pathMode) path?.getOrNull()?.relationships else graph?.getOrNull()?.relationships
+    val selected = edges?.find { it.id == selectedId }
+    if (selected != null) {
+        RelationshipSources(selected, if (pathMode) null else origin, revision, viewModel, { selectedId = null }, onRead)
+        return
+    }
+    LazyColumn(
+        Modifier.fillMaxSize().testTag("conceptGraph"),
+        contentPadding = PaddingValues(24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item { ResearchHeading(center.label) }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(!pathMode, { pathMode = false }, { Text("Connections") })
+                FilterChip(pathMode, { pathMode = true }, { Text("Find a path") }, modifier = Modifier.testTag("graphPathMode"))
+            }
+        }
+        item {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item { FilterChip(relation == null, { relation = null }, { Text("All relationships") }) }
+                items(KnowledgeRelation.entries) { type ->
+                    FilterChip(relation == type, { relation = type }, { Text(type.label) })
+                }
+            }
+        }
+        if (!pathMode) {
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item { FilterChip(depth == 1, { depth = 1 }, { Text("1 hop") }) }
+                    item { FilterChip(depth == 2, { depth = 2 }, { Text("2 hops") }) }
+                    item { FilterChip(origin == null, { origin = null }, { Text("All origins") }) }
+                    item { FilterChip(origin == "deterministic", { origin = "deterministic" }, { Text("Indexed") }) }
+                    item { FilterChip(origin == "reader", { origin = "reader" }, { Text("Reader saved") }) }
+                }
+            }
+            loadItems(graph) { neighborhood ->
+                if (neighborhood.concepts.isEmpty()) item { Text("This concept is no longer in the library.") }
+                if (neighborhood.concepts.isNotEmpty() && neighborhood.relationships.isEmpty()) {
+                    item { Text("No connections match these filters.") }
+                }
+                if (neighborhood.truncated) item { Text("Showing the strongest nearby connections.") }
+                val neighbors =
+                    neighborhood.relationships
+                        .mapNotNull { edge ->
+                            when (center.id) {
+                                edge.source.id -> edge.target
+                                edge.target.id -> edge.source
+                                else -> null
+                            }
+                        }.distinctBy { it.id }
+                        .take(6)
+                if (neighbors.isNotEmpty()) {
+                    item { NeighborhoodMap(center, neighbors, viewModel::selectGraphConcept) }
+                }
+                items(neighborhood.relationships, key = { it.id }) { edge ->
+                    RelationshipRow(edge, { selectedId = edge.id }, viewModel::selectGraphConcept)
+                }
+            }
+        } else {
+            item {
+                OutlinedTextField(
+                    targetQuery,
+                    {
+                        targetQuery = it
+                        targetId = null
+                    },
+                    label = { Text("Search for a second concept") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("graphPathQuery"),
+                )
+            }
+            if (destination != null) {
+                loadItems(path) { route ->
+                    if (route == null) {
+                        item { Text("No path connects these concepts with the current relationship filter.") }
+                    } else {
+                        item { ResearchHeading("${route.relationships.size}-step path") }
+                        items(route.relationships, key = { it.id }) { edge ->
+                            RelationshipRow(edge, { selectedId = edge.id }, viewModel::selectGraphConcept)
+                        }
+                    }
+                }
+            } else if (targetQuery.isNotBlank()) {
+                loadItems(targets) { concepts ->
+                    if (concepts.isEmpty()) item { Text("No other concepts match this search.") }
+                    items(concepts, key = { it.id }) { concept ->
+                        ConceptRow(concept, null, {
+                            focus.clearFocus()
+                            targetQuery = it.label
+                            targetId = it.id
+                        }, "path")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NeighborhoodMap(
+    center: KnowledgeConcept,
+    neighbors: List<KnowledgeConcept>,
+    onConcept: (KnowledgeConcept) -> Unit,
+) {
+    val lineColor = MaterialTheme.colorScheme.outline
+    BoxWithConstraints(Modifier.fillMaxWidth().height(188.dp).testTag("knowledgeMap")) {
+        val nodeWidth = (maxWidth / 3f - 6.dp).coerceAtMost(138.dp)
+        val centerX = maxWidth / 2f
+        val centerY = 94.dp
+        val columnSpace = (nodeWidth + 8.dp).coerceAtMost((maxWidth - nodeWidth) / 2f)
+        val points =
+            neighbors.indices.map { index ->
+                val direction = if (index % 2 == 0) -1 else 1
+                val row = listOf(0, -1, 1)[index / 2]
+                centerX + columnSpace * direction to centerY + 62.dp * row
+            }
+        Box(
+            Modifier.fillMaxSize().drawBehind {
+                val centerPoint = Offset(centerX.toPx(), centerY.toPx())
+                points.forEach { (x, y) -> drawLine(lineColor, centerPoint, Offset(x.toPx(), y.toPx()), 1.dp.toPx()) }
+            },
+        )
+        neighbors.zip(points).forEach { (concept, point) ->
+            val (x, y) = point
+            Surface(
+                onClick = { onConcept(concept) },
+                modifier = Modifier.offset(x - nodeWidth / 2f, y - 26.dp).width(nodeWidth).height(52.dp),
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ) {
+                Box(contentAlignment = Alignment.Center) { MapLabel(concept.label) }
+            }
+        }
+        Surface(
+            modifier = Modifier.offset(centerX - nodeWidth / 2f, centerY - 26.dp).width(nodeWidth).height(52.dp),
+            shape = MaterialTheme.shapes.medium,
+            color = MaterialTheme.colorScheme.primaryContainer,
+        ) {
+            Box(contentAlignment = Alignment.Center) { MapLabel(center.label) }
+        }
+    }
+}
+
+@Composable
+private fun MapLabel(label: String) {
+    Text(
+        label,
+        Modifier.padding(horizontal = 5.dp),
+        style = MaterialTheme.typography.labelMedium,
+        textAlign = TextAlign.Center,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+@Composable
+private fun RelationshipSources(
+    edge: KnowledgeRelationship,
+    provenance: String?,
+    revision: Any,
+    viewModel: EntangleViewModel,
+    onBack: () -> Unit,
+    onRead: (SourcePassage) -> Unit,
+) {
+    BackHandler(onBack = onBack)
+    var cursor by rememberSaveable(edge.id) { mutableStateOf<Long?>(null) }
+    var removingId by remember { mutableStateOf<String?>(null) }
+    val listState = rememberLazyListState()
+    LaunchedEffect(cursor) { listState.scrollToItem(0) }
+    removingId?.let { assertionId ->
+        AlertDialog(
+            onDismissRequest = { removingId = null },
+            title = { Text("Remove your saved relationship?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    removingId = null
+                    cursor = null
+                    viewModel.removeReaderRelationship(assertionId)
+                }) { Text("Remove") }
+            },
+            dismissButton = { TextButton(onClick = { removingId = null }) { Text("Cancel") } },
+        )
+    }
+    val page = loadResearch(revision, edge.id, provenance, cursor) { viewModel.knowledgeEvidence(edge.id, provenance, cursor) }
+    LazyColumn(
+        Modifier.fillMaxSize().testTag("graphEvidence"),
+        state = listState,
+        contentPadding = PaddingValues(24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        item {
+            TextButton(onClick = onBack) { Text("Back to connections") }
+            ResearchHeading(edge.title)
+        }
+        loadItems(page) { result: KnowledgeEvidencePage ->
+            if (result.items.isEmpty()) item { Text("No source passages are available for this relationship.") }
+            items(result.items, key = { it.id }) { evidence ->
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(evidence.status.replace('-', ' ').replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.labelLarge)
+                    if (evidence.provenance !in setOf("deterministic", "reader")) {
+                        Text("Source of interpretation · ${evidence.provenance}", style = MaterialTheme.typography.labelSmall)
+                    }
+                    if (evidence.claim.isNotBlank() && evidence.provenance != "deterministic") Text(evidence.claim)
+                    ResearchSource(evidence.passage, evidence.quote, onRead = onRead)
+                    if (evidence.provenance == "reader") {
+                        TextButton(onClick = { removingId = evidence.assertionId }) { Text("Remove saved relationship") }
+                    }
+                    HorizontalDivider()
+                }
+            }
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (cursor != null) TextButton(onClick = { cursor = null }) { Text("First page") }
+                    result.nextCursor?.let { next -> TextButton(onClick = { cursor = next }) { Text("More sources") } }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RelationshipRow(
+    edge: KnowledgeRelationship,
+    onEvidence: () -> Unit,
+    onConcept: (KnowledgeConcept) -> Unit,
+) {
+    Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerLow) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(edge.title, style = MaterialTheme.typography.titleMedium)
+            if (edge.hasConflict) Text("Possible conflict in source interpretations", color = MaterialTheme.colorScheme.error)
+            TextButton(onEvidence, modifier = Modifier.testTag("graph-edge-${edge.id}")) {
+                Text("View evidence (${edge.evidenceCount})")
+            }
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(listOf(edge.source, edge.target), key = { it.id }) { concept ->
+                    FilterChip(false, { onConcept(concept) }, { Text(concept.label) })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConceptRow(
+    concept: KnowledgeConcept,
+    supporting: String?,
+    onSelect: (KnowledgeConcept) -> Unit,
+    tag: String = "concept",
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .testTag("$tag-${concept.id}")
+            .clickable { onSelect(concept) }
+            .padding(vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(concept.label, style = MaterialTheme.typography.titleMedium)
+        supporting?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    }
+}
+
+@Composable
+internal fun ResearchHeader(
+    title: String,
+    onBack: () -> Unit,
+) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+        Text(title, style = MaterialTheme.typography.titleLarge.copy(fontFamily = FontFamily.Serif))
+    }
+}
+
+@Composable
+private fun ResearchHeading(text: String) = Text(text, style = MaterialTheme.typography.headlineSmall.copy(fontFamily = FontFamily.Serif))
+
+@Composable
+internal fun ResearchSource(
+    passage: SourcePassage,
+    quote: String = passage.text,
+    citation: Int? = null,
+    onRead: (SourcePassage) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        val title = if (citation == null) passage.documentTitle else "[$citation] ${passage.documentTitle}"
+        Text(title, style = MaterialTheme.typography.titleMedium)
+        val location = listOfNotNull(passage.pageNumber?.let { "Page $it" }, passage.section, "Passage ${passage.ordinal + 1}")
+        Text(location.joinToString(" · "), style = MaterialTheme.typography.labelMedium)
+        SelectionContainer { Text(quote.ifBlank { passage.text }) }
+        TextButton({ onRead(passage) }, modifier = Modifier.testTag("read-source-${passage.id}")) { Text("Read in book") }
+    }
+}
+
+@Composable
+private fun <T> loadResearch(
+    vararg keys: Any?,
+    load: suspend () -> T,
+): Result<T>? {
+    var result by remember(*keys) { mutableStateOf<Result<T>?>(null) }
+    LaunchedEffect(*keys) {
+        result =
+            try {
+                Result.success(load())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                Result.failure(IllegalStateException("Could not load library connections."))
+            }
+    }
+    return result
+}
+
+private fun <T> LazyListScope.loadItems(
+    result: Result<T>?,
+    content: LazyListScope.(T) -> Unit,
+) {
+    when {
+        result == null -> item { Box(Modifier.padding(12.dp)) { CircularProgressIndicator() } }
+        result.isFailure -> item { Text("Could not load library connections.") }
+        else -> content(result.getOrThrow())
+    }
+}
+
+private val KnowledgeRelationship.title get() = "${source.label} ${type.label} ${target.label}"

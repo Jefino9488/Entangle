@@ -9,6 +9,24 @@ pub struct Document {
     pub ingestion_state: String,
     pub indexed_passages: u32,
     pub error: Option<String>,
+    pub category_id: Option<String>,
+    pub last_read_at: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Category {
+    pub id: String,
+    pub name: String,
+}
+
+/// Original UTF-8 mention offsets. An anchor exists only when another passage shares its concept.
+#[derive(Debug, Clone)]
+pub struct PassageLink {
+    pub passage_id: String,
+    pub concept_id: String,
+    pub label: String,
+    pub start_offset: u32,
+    pub end_offset: u32,
 }
 
 #[derive(Debug)]
@@ -51,7 +69,7 @@ pub struct Section {
     pub page_number: Option<u32>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Concept {
     pub id: String,
     pub label: String,
@@ -65,6 +83,8 @@ pub struct Reference {
     pub relationship_type: String,
     pub explanation: String,
     pub verification_status: String,
+    pub context: Vec<Passage>,
+    pub score: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -88,4 +108,177 @@ pub struct Annotation {
     pub note: String,
     pub color: String,
     pub created_at: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum RelationshipType {
+    CoOccursWith,
+    Mentions,
+    PartOf,
+    Causes,
+    AssociatedWith,
+    Contradicts,
+    Supports,
+    SameAs,
+}
+
+impl RelationshipType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CoOccursWith => "CO_OCCURS_WITH",
+            Self::Mentions => "MENTIONS",
+            Self::PartOf => "PART_OF",
+            Self::Causes => "CAUSES",
+            Self::AssociatedWith => "ASSOCIATED_WITH",
+            Self::Contradicts => "CONTRADICTS",
+            Self::Supports => "SUPPORTS",
+            Self::SameAs => "SAME_AS",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, crate::CoreError> {
+        match raw.trim() {
+            "CO_OCCURS_WITH" => Ok(Self::CoOccursWith),
+            "MENTIONS" => Ok(Self::Mentions),
+            "PART_OF" => Ok(Self::PartOf),
+            "CAUSES" => Ok(Self::Causes),
+            "ASSOCIATED_WITH" => Ok(Self::AssociatedWith),
+            "CONTRADICTS" => Ok(Self::Contradicts),
+            "SUPPORTS" => Ok(Self::Supports),
+            "SAME_AS" => Ok(Self::SameAs),
+            other => Err(crate::CoreError::Validation(format!(
+                "invalid relationship_type '{other}'"
+            ))),
+        }
+    }
+
+    pub fn is_symmetric(self) -> bool {
+        matches!(
+            self,
+            Self::CoOccursWith | Self::SameAs | Self::AssociatedWith | Self::Contradicts
+        )
+    }
+}
+
+impl std::fmt::Display for RelationshipType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvidenceDetail {
+    pub id: i64,
+    pub assertion_id: String,
+    pub document_id: String,
+    pub document_title: String,
+    pub edition_id: String,
+    pub passage_id: String,
+    pub page_number: u32,
+    pub section_title: String,
+    pub passage_text: String,
+    pub excerpt_quote: String,
+    pub start_offset: Option<u32>,
+    pub end_offset: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AssertionDetail {
+    pub id: String,
+    pub relationship_id: String,
+    pub source_concept_id: String,
+    pub target_concept_id: String,
+    pub relationship_type: String,
+    pub edition_id: String,
+    pub provenance: String,
+    pub verification_status: String,
+    pub claim_summary: String,
+    pub confidence: f64,
+    pub processing_version: u32,
+    pub evidence: Vec<EvidenceDetail>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct GraphEdgeSummary {
+    pub relationship_id: String,
+    pub source_concept_id: String,
+    pub target_concept_id: String,
+    pub relationship_type: String,
+    pub assertion_count: u32,
+    pub evidence_count: u32,
+    pub has_conflict: bool,
+    pub provenances: Vec<String>,
+    pub assertions: Vec<AssertionDetail>,
+}
+
+#[derive(Debug, Clone)]
+pub struct GraphEvidence {
+    pub id: i64,
+    pub assertion_id: String,
+    pub passage: Passage,
+    pub quote: String,
+    pub claim: String,
+    pub provenance: String,
+    pub verification_status: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct GraphEvidencePage {
+    pub items: Vec<GraphEvidence>,
+    pub next_cursor: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RankedConcept {
+    pub concept: Concept,
+    pub score: f64,
+    pub degree: u32,
+    pub assertion_count: u32,
+    pub evidence_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct GraphSubgraph {
+    pub center_concept_id: String,
+    pub nodes: Vec<RankedConcept>,
+    pub edges: Vec<GraphEdgeSummary>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct GraphPath {
+    pub found: bool,
+    pub concepts: Vec<Concept>,
+    pub edges: Vec<GraphEdgeSummary>,
+    pub total_weight: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectedComponent {
+    pub component_id: u32,
+    pub size: u32,
+    pub top_concepts: Vec<Concept>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct InferredAssertionInput {
+    pub source_concept_name: String,
+    pub target_concept_name: String,
+    pub relationship_type: String,
+    pub passage_id: String,
+    pub excerpt_quote: String,
+    pub claim_summary: String,
+    pub provenance: String,
+    pub verification_status: String,
+    pub confidence: f64,
+}
+
+#[derive(Debug)]
+pub struct ReaderAssertionInput {
+    pub source_concept_id: String,
+    pub target_concept_id: String,
+    pub relationship_type: String,
+    pub passage_id: String,
+    pub excerpt_quote: String,
+    pub interpretation: String,
 }

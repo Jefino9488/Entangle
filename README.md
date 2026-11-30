@@ -1,17 +1,19 @@
 # Entangle
 
-An offline-first Android research platform built with Kotlin/Jetpack Compose and Rust. Import your sources, read and annotate them, follow cross-document references, explore a source-backed concept graph, and ask questions using local evidence or an optional on-device language model.
+An offline-first Android research platform built with Kotlin/Jetpack Compose and Rust. Keep a personal bookshelf, read complete original pages, annotate text, and follow passage connections across your books. A Rust engine maintains the local text index, concepts and evidence graph.
 
-All product screens operate on imported data. No sample library, demo passages, fabricated graph or canned assistant responses are shipped. The application has no Internet permission, account requirement, analytics, or cloud backend.
+All product screens operate on imported data. No sample library, demo passages, fabricated graph or canned assistant responses are shipped. Local reading needs no account. Optional OpenRouter review uses a user-entered API key; no key is supplied or bundled. There is no analytics or application-owned cloud backend.
 
 ## Working MVP
 
-- **Library:** Android document picker imports PDF, EPUB, DOCX, UTF-8 text, Markdown and HTML into private local storage. WorkManager schedules checkpointed extraction/indexing with pause/resume, error reporting and retry. Search spans the indexed library.
-- **Reader:** bounded native PDF page rendering and selectable extracted text; EPUB/DOCX/text/Markdown/HTML passage reading; page/passage navigation, contents, document search, reading-position persistence, highlights, notes and bookmarks.
-- **References:** selecting an extracted concept retrieves actual mentions from other documents. Phone sheets and tablet side panels contain independent list/preview navigation, provenance and source locations. They preserve the primary reader position.
-- **Knowledge:** canonical concepts, aliases and mentions are indexed from source text. Graph edges describe **observed co-occurrence**, with separate source-specific assertions and evidence. They do not silently turn similarity into a verified semantic fact.
-- **Assistant:** evidence mode searches and compares exact source excerpts without a model. Optional local GGUF inference uses llama.cpp, bounded context/output and valid retrieved source citations. Models are imported through SAF and unloaded after each request.
-- **Storage:** Rust owns SQLite/FTS5 and transactional migrations. Documents, editions, passages, mentions, relationships, assertions, evidence, reading positions and annotations remain separate entities.
+- **Home:** first-page bookshelf covers, recent reads, title search, persistent categories, and optional uncategorized imports. Android document picker imports PDF, EPUB, DOCX, UTF-8 text, Markdown and HTML into private storage. WorkManager schedules checkpointed extraction/indexing with pause/resume and retry.
+- **Reader:** swipe left to turn a PDF page or right to draw the previous sheet back over the current page. The paper follows the drag and settles when released. The reader fits complete pages, supports 1–5× zoom and pan, and saves reading positions and annotations.
+- **Word lookup:** hold a word to see offline English definitions from Princeton WordNet 3.1 and matching excerpts from your books. Printed-word selection is available on Android 15/API 35+ for PDFs with selectable text. Text view supports lookup on earlier versions.
+- **Connections:** double-tap a passage to see related excerpts, their shared wording, and precise source locations. Distinctive phrases can connect short headings and bullets. The eye toggle searches other books before ranking the results. Optional OpenRouter review checks the strongest matches and adds explanations with checked quotes. Opening or closing the sheet preserves the reading position. Select “Read book” to follow a source.
+- **Knowledge graph:** open it from Home or from the concepts in a reader passage. Search indexed concepts, browse their connections, inspect connected groups, and find paths between concepts. Open any relationship to see its source excerpts and return to the cited location. Indexed edges record observed co-occurrence. The reader can also save and remove typed interpretations backed by exact quotes.
+- **Ask library:** retrieve and compare exact passages across the library or a chosen set of books. Every source links to its location. Optionally import a supported GGUF for on-device answers that cite the retrieved passages.
+- **Settings:** persisted paper/light/night/system appearance, paper fold, screen-awake behavior, original PDF defaults, connection underlines, text size/typeface/spacing, and OpenRouter configuration with a free-model filter and encrypted BYOK storage.
+- **Storage:** Rust owns SQLite/FTS5 and transactional migrations through schema v6. Documents, editions, passages, mentions, relationships, assertions, evidence, reading positions and annotations remain separate entities.
 
 ## Build and run
 
@@ -34,7 +36,10 @@ cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo fmt --all --check
 cd ..
 android/gradlew -p android ktlintCheck lintDebug
-infrastructure/android-build/verify-device.sh emulator-5554
+# Connected physical phone: no display size/density overrides.
+adb -s YOUR_PHONE_SERIAL shell am instrument -w -r \
+  -e class dev.entangle.app.OpenRouterContractTest,dev.entangle.app.ConnectedPhoneMedicalTest \
+  dev.entangle.app.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
 A genuine model smoke test can be run separately; it never downloads a model automatically:
@@ -61,10 +66,12 @@ Refrence/Ferrous/           Intact upstream reference clone, excluded from this 
 
 Sources must be at most 64 MiB; extraction is bounded to 64 MiB of text, 10,000 passages and 128 MiB expanded archives. Oversized or unsupported content fails visibly. Image-only/scanned PDFs can be rendered, but text indexing requires OCR, which is not included in this MVP. Protected PDFs/EPUB DRM are not bypassed. Text input is UTF-8; automatic legacy-encoding detection is not included.
 
-Graph relations currently mean observed co-occurrence or shared concept mentions. They are not a fully inferred domain ontology. The local-model adapter accepts supported instruction GGUFs below 512 MiB, uses a 2,048-token context and at most 256 output tokens, and permits one request at a time. Citation validation establishes source identity; readers should inspect the supporting passages when assessing generated claims.
+Native passage retrieval uses full-paragraph BM25 candidates, weighted term coverage, a minimum of three distinct shared terms, same-page context and bounded caches. Local matches are labelled unreviewed. Optional OpenRouter explanations require quotes of at least four distinct words from two different source passages, reject invented locations and retain negation. AI review does not promote generated claims into verified graph facts. The internal local-model adapter accepts supported instruction GGUFs below 512 MiB, uses a 2,048-token context and at most 256 output tokens, and permits one request at a time. Citation validation establishes source identity; readers should inspect the supporting passages when assessing generated claims.
 
 Removing the app removes its private library; keep original source documents. Duplicate imports create separate entries. Highlights retain exact quotes and passage identity; repeated identical quote text in a passage is highlighted at each matching occurrence.
 
-See [architecture](docs/architecture.md), [data model](docs/data-model.md), [dependency review](docs/dependencies.md), [local inference](docs/local-inference.md), [build results](docs/build-results.md), and [base audit](docs/base-project-review.md).
+See the [OpenRouter and retrieval decision](docs/decisions/0005-passage-review-and-openrouter.md), [reader redesign and PDF validation](docs/reader-redesign.md), [architecture](docs/architecture.md), [data model](docs/data-model.md), [dependency review](docs/dependencies.md), [local inference](docs/local-inference.md), [build results](docs/build-results.md), and [base audit](docs/base-project-review.md).
+
+The bundled English dictionary is derived from the [Princeton WordNet 3.1 archive](https://wordnetcode.princeton.edu/wn3.1.dict.tar.gz). The generator and original license are included. [Generator](infrastructure/android-build/build-dictionary.py) · [WordNet license](android/app/src/main/assets/dictionary/LICENSE-WordNet.txt)
 
 Ferrous's MIT copyright and license remain in its clone and [docs/ferrous-LICENSE](docs/ferrous-LICENSE). No Ferrous implementation is copied; its Flutter/Hive stack is a reader reference. The new Entangle source distribution license remains unselected; dependency notices do not automatically license unrelated new source.

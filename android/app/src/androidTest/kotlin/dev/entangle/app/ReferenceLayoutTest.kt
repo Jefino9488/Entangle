@@ -1,20 +1,28 @@
 package dev.entangle.app
 
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.doubleClick
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.unit.dp
 import dev.entangle.app.core.AppState
-import dev.entangle.app.domain.KnowledgeConcept
+import dev.entangle.app.domain.PassageLink
+import dev.entangle.app.domain.ReadingSettings
 import dev.entangle.app.domain.ReferencePanelState
 import dev.entangle.app.features.reader.ReaderWorkspace
+import dev.entangle.app.features.references.ReferencePanel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -23,19 +31,51 @@ import org.junit.Test
 class ReferenceLayoutTest {
     @get:Rule val compose = createComposeRule()
 
-    @Test fun compactSheetPreviewAndDismissPreserveReaderScroll() = verifyLayout(WindowWidthSizeClass.Compact, "referenceSheet")
-
-    @Test fun expandedSidePanelPreviewAndCollapsePreserveReaderScroll() = verifyLayout(WindowWidthSizeClass.Expanded, "referenceSidePanel")
-
-    private fun verifyLayout(
-        width: WindowWidthSizeClass,
-        panelTag: String,
-    ) {
+    @Test fun localResultIsVisibleWhileReviewCanBeStoppedAndRetried() {
         NativeSourceFixture().use { fixture ->
-            val concept = fixture.radialConcept().let { KnowledgeConcept(it.id, it.label, it.mentionCount.toInt()) }
+            val source = fixture.passages(fixture.primaryId).first()
             val references = fixture.references()
-            assertTrue(references.isNotEmpty())
+            val state = mutableStateOf(ReferencePanelState("Connections", references, null, sourcePassage = source, reviewLoading = true))
+            compose.setContent {
+                MaterialTheme {
+                    ReferencePanel(
+                        state.value,
+                        {},
+                        {},
+                        {},
+                        Modifier.heightIn(max = 450.dp),
+                        onStopReview = {
+                            state.value =
+                                state.value.copy(reviewLoading = false, reviewNotice = "AI review stopped.", reviewRetryable = true)
+                        },
+                        onRetryReview = {
+                            state.value = state.value.copy(reviewLoading = true, reviewNotice = null, reviewRetryable = false)
+                        },
+                    )
+                }
+            }
+            compose.onNodeWithTag("related-${references.first().id}").assertIsDisplayed()
+            compose.onNodeWithText("Stop").performClick()
+            compose.onNodeWithText("AI review stopped.").assertExists()
+            compose.onNodeWithTag("related-${references.first().id}").assertIsDisplayed()
+            compose.onNodeWithText("Retry").performClick()
+            compose.onNodeWithText("AI reviewing").assertExists()
+        }
+    }
+
+    @Test fun compactSheetPreviewAndDismissPreserveReaderScroll() = verifyLayout(WindowWidthSizeClass.Compact)
+
+    @Test fun expandedSheetPreviewAndDismissPreserveReaderScroll() = verifyLayout(WindowWidthSizeClass.Expanded)
+
+    private fun verifyLayout(width: WindowWidthSizeClass) {
+        NativeSourceFixture().use { fixture ->
+            val references = fixture.references()
             val passages = fixture.passages(fixture.primaryId)
+            assertTrue(references.isNotEmpty())
+            val links =
+                fixture.engine.passageLinks(fixture.primaryId, 1u).map {
+                    PassageLink(it.passageId, it.conceptId, it.label, it.startOffset.toInt(), it.endOffset.toInt())
+                }
             val state =
                 mutableStateOf(
                     AppState(
@@ -43,40 +83,60 @@ class ReferenceLayoutTest {
                         selectedDocument = fixture.document(fixture.primaryId),
                         passages = passages,
                         preview = fixture.preview(),
-                        selectedPassage = passages.first(),
-                        selectedConcepts = listOf(concept),
+                        readingSettings = ReadingSettings(originalPdf = false),
+                        passageLinks = links,
                     ),
                 )
             compose.setContent {
                 MaterialTheme {
-                    ReaderWorkspace(state.value, width, {}, { page, offset ->
-                        state.value =
-                            state.value.copy(
-                                selectedDocument = state.value.selectedDocument!!.copy(pageIndex = page, scrollOffset = offset),
-                            )
-                    }, {}, {}, {
-                        state.value = state.value.copy(referencePanel = ReferencePanelState(concept.label, references, null))
-                    }, {}, {}, {}, { id ->
-                        state.value = state.value.copy(referencePanel = state.value.referencePanel!!.copy(selectedReferenceId = id))
-                    }, {
-                        state.value = state.value.copy(referencePanel = state.value.referencePanel!!.copy(selectedReferenceId = null))
-                    }, { state.value = state.value.copy(referencePanel = null) }, {})
+                    ReaderWorkspace(
+                        state.value,
+                        width,
+                        {},
+                        { page, offset ->
+                            state.value =
+                                state.value.copy(
+                                    selectedDocument = state.value.selectedDocument!!.copy(pageIndex = page, scrollOffset = offset),
+                                )
+                        },
+                        {},
+                        {},
+                        {},
+                        {},
+                        {},
+                        {},
+                        { id ->
+                            state.value = state.value.copy(referencePanel = state.value.referencePanel!!.copy(selectedReferenceId = id))
+                        },
+                        {
+                            state.value = state.value.copy(referencePanel = state.value.referencePanel!!.copy(selectedReferenceId = null))
+                        },
+                        { state.value = state.value.copy(referencePanel = null) },
+                        {},
+                        onPassageRelations = { source ->
+                            state.value =
+                                state.value.copy(
+                                    referencePanel = ReferencePanelState("Connections", references, null, sourcePassage = source),
+                                )
+                        },
+                    )
                 }
             }
-            compose.onNodeWithTag("primaryReaderScroll").performTouchInput { swipeUp() }
-            compose.onNodeWithTag("concept-${concept.id}").performScrollTo()
+            val passage = passages.last()
+            compose.onNodeWithTag("passage-${passage.id}").performScrollTo()
             compose.mainClock.advanceTimeBy(500)
             val before = scrollOffset()
-            assertTrue("The real PDF should have scrolled", before > 0)
-            compose.onNodeWithTag("concept-${concept.id}").performClick()
-            compose.onNodeWithTag(panelTag).assertExists()
+            assertTrue("The source text should have scrolled", before > 0)
+            compose.onNodeWithTag("passage-${passage.id}").performTouchInput { doubleClick() }
+            compose.onNodeWithTag("referenceSheet").assertExists()
+            compose.onNodeWithTag("referenceList").performScrollToNode(hasTestTag("open-${references.first().id}"))
             compose.onNodeWithTag("open-${references.first().id}").performClick()
             compose.onNodeWithTag("referencePreview").assertExists()
             compose.onNodeWithTag("referenceBack").performClick()
             compose.onNodeWithTag("referenceList").assertExists()
             compose.onNodeWithText("Close").performClick()
             compose.mainClock.advanceTimeBy(500)
-            compose.onNodeWithTag(panelTag).assertDoesNotExist()
+            compose.onNodeWithTag("referenceSheet").assertDoesNotExist()
             assertEquals(before, scrollOffset(), 0.1f)
         }
     }

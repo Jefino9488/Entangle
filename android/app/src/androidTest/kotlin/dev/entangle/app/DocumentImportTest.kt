@@ -4,10 +4,13 @@ import android.content.ContentValues
 import android.provider.MediaStore
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
@@ -46,6 +49,7 @@ class DocumentImportTest {
                     .contains(SemanticsProperties.Disabled)
             }
             compose.onNodeWithTag("importDocument").performClick()
+            compose.onNodeWithTag("addUncategorized").performClick()
             val device = UiDevice.getInstance(instrumentation)
             var file = device.wait(Until.findObject(By.text(filename)), 5_000)
             if (file == null) {
@@ -55,9 +59,21 @@ class DocumentImportTest {
             }
             assertNotNull("The system document picker should expose the test source", file)
             file!!.click()
-            compose.waitUntil(15_000) { compose.onAllNodesWithText(filename).fetchSemanticsNodes().isNotEmpty() }
+            compose.waitUntil(15_000) { compose.onAllNodesWithTag("librarySearch").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag("librarySearch").performTextInput(filename)
+            device.pressBack()
+            val context = instrumentation.targetContext
+            val imported =
+                Engine.open(File(context.noBackupFilesDir, "knowledge/library.sqlite").absolutePath).use { engine ->
+                    var document = engine.documents().find { it.title == filename }
+                    compose.waitUntil(15_000) {
+                        document = engine.documents().find { it.title == filename }
+                        document != null
+                    }
+                    checkNotNull(document)
+                }
             resolver.delete(uri, null, null)
-            compose.onNodeWithText(filename).performClick()
+            compose.onNodeWithTag("document-${imported.id}").performScrollTo().performClick()
             compose.waitUntil(15_000) { compose.onAllNodesWithText("Evidence stays on this device.").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("Evidence stays on this device.").assertExists()
         } finally {

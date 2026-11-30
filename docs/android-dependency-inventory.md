@@ -112,29 +112,27 @@ Resolved runtime/test coordinates and locally cached Maven POM license declarati
 | androidx.sqlite:sqlite-framework:2.4.0 | runtime | The Apache Software License, Version 2.0 |
 | androidx.sqlite:sqlite:2.4.0 | runtime | The Apache Software License, Version 2.0 |
 | androidx.startup:startup-runtime:1.1.1 | runtime + test | The Apache Software License, Version 2.0 |
-| androidx.test.espresso:espresso-core:3.5.0 | test | The Apache Software License, Version 2.0 |
-| androidx.test.espresso:espresso-idling-resource:3.5.0 | test | The Apache Software License, Version 2.0 |
-| androidx.test.ext:junit:1.2.1 | test | The Apache Software License, Version 2.0 |
-| androidx.test.services:storage:1.5.0 | test | The Apache Software License, Version 2.0 |
+| androidx.test.espresso:espresso-core:3.7.0 | test | The Apache Software License, Version 2.0 |
+| androidx.test.espresso:espresso-idling-resource:3.7.0 | test | The Apache Software License, Version 2.0 |
+| androidx.test.ext:junit:1.3.0 | test | The Apache Software License, Version 2.0 |
+| androidx.test.services:storage:1.6.0 | test | The Apache Software License, Version 2.0 |
 | androidx.test.uiautomator:uiautomator:2.3.0 | test | The Apache Software License, Version 2.0 |
-| androidx.test:annotation:1.0.1 | test | The Apache Software License, Version 2.0 |
-| androidx.test:core:1.6.1 | test | The Apache Software License, Version 2.0 |
-| androidx.test:monitor:1.7.2 | test | The Apache Software License, Version 2.0 |
-| androidx.test:runner:1.6.2 | test | The Apache Software License, Version 2.0 |
+| androidx.test:core:1.7.0 | test | The Apache Software License, Version 2.0 |
+| androidx.test:monitor:1.8.0 | test | The Apache Software License, Version 2.0 |
+| androidx.test:runner:1.7.0 | test | The Apache Software License, Version 2.0 |
 | androidx.tracing:tracing-ktx:1.2.0 | runtime | The Apache Software License, Version 2.0 |
 | androidx.tracing:tracing:1.2.0 | runtime + test | The Apache Software License, Version 2.0 |
 | androidx.versionedparcelable:versionedparcelable:1.1.1 | runtime + test | The Apache Software License, Version 2.0 |
 | androidx.window:window:1.0.0 | runtime | The Apache Software License, Version 2.0 |
 | androidx.work:work-runtime-ktx:2.10.4 | runtime | The Apache Software License, Version 2.0 |
 | androidx.work:work-runtime:2.10.4 | runtime | The Apache Software License, Version 2.0 |
-| com.google.code.findbugs:jsr305:2.0.2 | test | The Apache Software License, Version 2.0 |
+| com.google.code.findbugs:jsr305:3.0.2 | test | The Apache Software License, Version 2.0 |
+| com.google.errorprone:error_prone_annotations:2.30.0 | test | Apache 2.0 |
 | com.google.guava:listenablefuture:1.0 | runtime + test | Not declared in cached POM; review parent/source |
-| com.squareup:javawriter:2.1.1 | test | Apache 2.0 |
 | javax.inject:javax.inject:1 | test | Not declared in cached POM; review parent/source |
 | junit:junit:4.13.2 | test | Eclipse Public License 1.0 |
 | net.java.dev.jna:jna:5.17.0 | runtime | Apache-2.0; LGPL-2.1-or-later |
 | org.hamcrest:hamcrest-core:1.3 | test | Not declared in cached POM; review parent/source |
-| org.hamcrest:hamcrest-integration:1.3 | test | Not declared in cached POM; review parent/source |
 | org.hamcrest:hamcrest-library:1.3 | test | Not declared in cached POM; review parent/source |
 | org.jetbrains.kotlin:kotlin-stdlib-common:2.2.20 | runtime | Apache-2.0 |
 | org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.8.22 | runtime | The Apache License, Version 2.0 |

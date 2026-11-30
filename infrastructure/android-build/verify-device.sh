@@ -31,4 +31,4 @@ adb -s "$task_serial" shell wm density 420
 run_test 'dev.entangle.app.NativeIntegrationTest,dev.entangle.app.DocumentImportTest,dev.entangle.app.KnowledgeAssistantTest,dev.entangle.app.ReaderAnnotationTest,dev.entangle.app.ReferenceLayoutTest#compactSheetPreviewAndDismissPreserveReaderScroll' artifacts/verification/emulator-phone.txt
 adb -s "$task_serial" shell wm size 1920x1200
 adb -s "$task_serial" shell wm density 240
-run_test 'dev.entangle.app.ReferenceLayoutTest#expandedSidePanelPreviewAndCollapsePreserveReaderScroll' artifacts/verification/emulator-tablet.txt
+run_test 'dev.entangle.app.ReferenceLayoutTest#expandedSheetPreviewAndDismissPreserveReaderScroll' artifacts/verification/emulator-tablet.txt

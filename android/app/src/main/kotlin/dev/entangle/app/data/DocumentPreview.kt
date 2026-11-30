@@ -2,13 +2,19 @@ package dev.entangle.app.data
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Point
+import android.graphics.RectF
 import android.graphics.pdf.PdfRenderer
+import android.graphics.pdf.models.selection.SelectionBoundary
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import dev.entangle.app.domain.LibraryDocument
+import dev.entangle.app.domain.SourcePassage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 data class DocumentPreview(
@@ -16,12 +22,82 @@ data class DocumentPreview(
     val text: String? = null,
     val pageCount: Int = 1,
     val message: String? = null,
+    val pageIndex: Int = 0,
 )
+
+data class PdfPassageBounds(
+    val passageId: String,
+    val bounds: List<RectF>,
+)
+
+/** PDF coordinates are normalized against the original page before the tap reaches this function. */
+suspend fun loadPdfWord(
+    document: LibraryDocument,
+    x: Float,
+    y: Float,
+): String? =
+    withContext(Dispatchers.IO) {
+        if (Build.VERSION.SDK_INT < 35 || x !in 0f..1f || y !in 0f..1f) return@withContext null
+        ParcelFileDescriptor.open(File(document.localPath), ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
+            PdfRenderer(descriptor).use { renderer ->
+                renderer.openPage(document.pageIndex).use { page ->
+                    val point = Point((x * page.width).roundToInt(), (y * page.height).roundToInt())
+                    val boundary = SelectionBoundary(point)
+                    val selected = page.selectContent(boundary, boundary) ?: return@withContext null
+                    val hit =
+                        selected.selectedTextContents.firstOrNull { content ->
+                            content.bounds.any { rect ->
+                                RectF(rect).apply { inset(-2f, -2f) }.contains(point.x.toFloat(), point.y.toFloat())
+                            }
+                        } ?: return@withContext null
+                    lookupWordPattern.find(hit.text)?.value
+                }
+            }
+        }
+    }
+
+internal val lookupWordPattern = Regex("[\\p{L}\\p{M}]+(?:['’–-][\\p{L}\\p{M}]+)*")
+
+/** Real page coordinates; never approximate text positions from a flattened string. */
+suspend fun loadPdfPassageBounds(
+    document: LibraryDocument,
+    passages: List<SourcePassage>,
+): List<PdfPassageBounds> =
+    withContext(Dispatchers.IO) {
+        if (Build.VERSION.SDK_INT < 35 || passages.isEmpty()) return@withContext emptyList()
+        ParcelFileDescriptor.open(File(document.localPath), ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
+            PdfRenderer(descriptor).use { renderer ->
+                renderer.openPage(document.pageIndex.coerceIn(0, renderer.pageCount - 1)).use { page ->
+                    passages.map { passage ->
+                        val lines =
+                            passage.text
+                                .lines()
+                                .map { it.trim().trimStart('•', '○', ' ', '\t') }
+                                .filter { it.length >= 8 }
+                                .distinct()
+                        val rectangles =
+                            lines.flatMap { line ->
+                                page.searchText(line).flatMap { it.bounds }.map { rect ->
+                                    RectF(
+                                        rect.left / page.width,
+                                        rect.top / page.height,
+                                        rect.right / page.width,
+                                        rect.bottom / page.height,
+                                    )
+                                }
+                            }
+                        PdfPassageBounds(passage.id, rectangles)
+                    }
+                }
+            }
+        }
+    }
 
 /** One bounded PDF bitmap or a temporary text preview while native extraction runs. */
 suspend fun loadDocumentPreview(
     document: LibraryDocument,
     pageIndex: Int,
+    targetWidth: Int = 1800,
 ): DocumentPreview =
     withContext(Dispatchers.IO) {
         when (document.mediaType) {
@@ -30,13 +106,13 @@ suspend fun loadDocumentPreview(
                     PdfRenderer(descriptor).use { renderer ->
                         require(renderer.pageCount > 0) { "This PDF has no pages." }
                         renderer.openPage(pageIndex.coerceIn(0, renderer.pageCount - 1)).use { page ->
-                            val scale = min(1200.0 / page.width, sqrt(2_000_000.0 / (page.width.toDouble() * page.height)))
+                            val scale = min(targetWidth.toDouble() / page.width, sqrt(4_500_000.0 / (page.width.toDouble() * page.height)))
                             val width = (page.width * scale).toInt().coerceAtLeast(1)
                             val height = (page.height * scale).toInt().coerceAtLeast(1)
                             val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
                             bitmap.eraseColor(Color.WHITE)
                             page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                            DocumentPreview(bitmap = bitmap, pageCount = renderer.pageCount)
+                            DocumentPreview(bitmap = bitmap, pageCount = renderer.pageCount, pageIndex = page.index)
                         }
                     }
                 }

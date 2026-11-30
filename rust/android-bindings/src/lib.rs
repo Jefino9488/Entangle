@@ -9,11 +9,16 @@ uniffi::setup_scaffolding!();
 pub enum EngineError {
     #[error("{detail}")]
     Storage { detail: String },
+    #[error("{detail}")]
+    Validation { detail: String },
 }
 impl From<core::CoreError> for EngineError {
     fn from(error: core::CoreError) -> Self {
-        Self::Storage {
-            detail: error.to_string(),
+        match error {
+            core::CoreError::Validation(detail) => Self::Validation { detail },
+            other => Self::Storage {
+                detail: other.to_string(),
+            },
         }
     }
 }
@@ -36,6 +41,21 @@ pub struct DocumentRecord {
     pub ingestion_state: String,
     pub indexed_passages: u32,
     pub error: Option<String>,
+    pub category_id: Option<String>,
+    pub last_read_at: Option<String>,
+}
+#[derive(uniffi::Record)]
+pub struct CategoryRecord {
+    pub id: String,
+    pub name: String,
+}
+#[derive(uniffi::Record)]
+pub struct PassageLinkRecord {
+    pub passage_id: String,
+    pub concept_id: String,
+    pub label: String,
+    pub start_offset: u32,
+    pub end_offset: u32,
 }
 #[derive(uniffi::Record)]
 pub struct IngestionProgress {
@@ -66,7 +86,7 @@ pub struct SectionRecord {
     pub ordinal: u32,
     pub page_number: Option<u32>,
 }
-#[derive(uniffi::Record)]
+#[derive(Debug, uniffi::Record)]
 pub struct ConceptRecord {
     pub id: String,
     pub label: String,
@@ -79,6 +99,8 @@ pub struct ReferenceRecord {
     pub relationship_type: String,
     pub explanation: String,
     pub verification_status: String,
+    pub context: Vec<PassageRecord>,
+    pub score: f64,
 }
 #[derive(uniffi::Record)]
 pub struct GraphEdgeRecord {
@@ -101,6 +123,113 @@ pub struct AnnotationRecord {
     pub color: String,
     pub created_at: String,
 }
+#[derive(Debug, uniffi::Record)]
+pub struct EvidenceRecord {
+    pub id: i64,
+    pub assertion_id: String,
+    pub document_id: String,
+    pub document_title: String,
+    pub edition_id: String,
+    pub passage_id: String,
+    pub page_number: u32,
+    pub section_title: String,
+    pub passage_text: String,
+    pub excerpt_quote: String,
+    pub start_offset: Option<u32>,
+    pub end_offset: Option<u32>,
+}
+#[derive(Debug, uniffi::Record)]
+pub struct AssertionRecord {
+    pub id: String,
+    pub relationship_id: String,
+    pub source_concept_id: String,
+    pub target_concept_id: String,
+    pub relationship_type: String,
+    pub edition_id: String,
+    pub provenance: String,
+    pub verification_status: String,
+    pub claim_summary: String,
+    pub confidence: f64,
+    pub processing_version: u32,
+    pub evidence: Vec<EvidenceRecord>,
+}
+#[derive(Debug, uniffi::Record)]
+pub struct GraphEdgeSummaryRecord {
+    pub relationship_id: String,
+    pub source_concept_id: String,
+    pub target_concept_id: String,
+    pub relationship_type: String,
+    pub assertion_count: u32,
+    pub evidence_count: u32,
+    pub has_conflict: bool,
+    pub provenances: Vec<String>,
+    pub assertions: Vec<AssertionRecord>,
+}
+#[derive(uniffi::Record)]
+pub struct GraphEvidenceRecord {
+    pub id: i64,
+    pub assertion_id: String,
+    pub passage: PassageRecord,
+    pub quote: String,
+    pub claim: String,
+    pub provenance: String,
+    pub verification_status: String,
+}
+#[derive(uniffi::Record)]
+pub struct GraphEvidencePageRecord {
+    pub items: Vec<GraphEvidenceRecord>,
+    pub next_cursor: Option<i64>,
+}
+#[derive(Debug, uniffi::Record)]
+pub struct RankedConceptRecord {
+    pub concept: ConceptRecord,
+    pub score: f64,
+    pub degree: u32,
+    pub assertion_count: u32,
+    pub evidence_count: u32,
+}
+#[derive(Debug, uniffi::Record)]
+pub struct GraphSubgraphRecord {
+    pub center_concept_id: String,
+    pub nodes: Vec<RankedConceptRecord>,
+    pub edges: Vec<GraphEdgeSummaryRecord>,
+    pub truncated: bool,
+}
+#[derive(Debug, uniffi::Record)]
+pub struct GraphPathRecord {
+    pub found: bool,
+    pub concepts: Vec<ConceptRecord>,
+    pub edges: Vec<GraphEdgeSummaryRecord>,
+    pub total_weight: f64,
+}
+#[derive(Debug, uniffi::Record)]
+pub struct ConnectedComponentRecord {
+    pub component_id: u32,
+    pub size: u32,
+    pub top_concepts: Vec<ConceptRecord>,
+}
+#[derive(Debug, uniffi::Record)]
+pub struct InferredAssertionInput {
+    pub source_concept_name: String,
+    pub target_concept_name: String,
+    pub relationship_type: String,
+    pub passage_id: String,
+    pub excerpt_quote: String,
+    pub claim_summary: String,
+    pub provenance: String,
+    pub verification_status: String,
+    pub confidence: f64,
+}
+
+#[derive(uniffi::Record)]
+pub struct ReaderAssertionInput {
+    pub source_concept_id: String,
+    pub target_concept_id: String,
+    pub relationship_type: String,
+    pub passage_id: String,
+    pub excerpt_quote: String,
+    pub interpretation: String,
+}
 
 impl From<core::Document> for DocumentRecord {
     fn from(d: core::Document) -> Self {
@@ -114,6 +243,8 @@ impl From<core::Document> for DocumentRecord {
             ingestion_state: d.ingestion_state,
             indexed_passages: d.indexed_passages,
             error: d.error,
+            category_id: d.category_id,
+            last_read_at: d.last_read_at,
         }
     }
 }
@@ -172,6 +303,8 @@ impl From<core::Reference> for ReferenceRecord {
             relationship_type: r.relationship_type,
             explanation: r.explanation,
             verification_status: r.verification_status,
+            context: r.context.into_iter().map(Into::into).collect(),
+            score: r.score,
         }
     }
 }
@@ -214,6 +347,112 @@ impl From<AnnotationRecord> for core::Annotation {
             note: a.note,
             color: a.color,
             created_at: a.created_at,
+        }
+    }
+}
+impl From<core::EvidenceDetail> for EvidenceRecord {
+    fn from(e: core::EvidenceDetail) -> Self {
+        Self {
+            id: e.id,
+            assertion_id: e.assertion_id,
+            document_id: e.document_id,
+            document_title: e.document_title,
+            edition_id: e.edition_id,
+            passage_id: e.passage_id,
+            page_number: e.page_number,
+            section_title: e.section_title,
+            passage_text: e.passage_text,
+            excerpt_quote: e.excerpt_quote,
+            start_offset: e.start_offset,
+            end_offset: e.end_offset,
+        }
+    }
+}
+impl From<core::AssertionDetail> for AssertionRecord {
+    fn from(a: core::AssertionDetail) -> Self {
+        Self {
+            id: a.id,
+            relationship_id: a.relationship_id,
+            source_concept_id: a.source_concept_id,
+            target_concept_id: a.target_concept_id,
+            relationship_type: a.relationship_type,
+            edition_id: a.edition_id,
+            provenance: a.provenance,
+            verification_status: a.verification_status,
+            claim_summary: a.claim_summary,
+            confidence: a.confidence,
+            processing_version: a.processing_version,
+            evidence: a.evidence.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+impl From<core::GraphEdgeSummary> for GraphEdgeSummaryRecord {
+    fn from(e: core::GraphEdgeSummary) -> Self {
+        Self {
+            relationship_id: e.relationship_id,
+            source_concept_id: e.source_concept_id,
+            target_concept_id: e.target_concept_id,
+            relationship_type: e.relationship_type,
+            assertion_count: e.assertion_count,
+            evidence_count: e.evidence_count,
+            has_conflict: e.has_conflict,
+            provenances: e.provenances,
+            assertions: e.assertions.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+impl From<core::RankedConcept> for RankedConceptRecord {
+    fn from(r: core::RankedConcept) -> Self {
+        Self {
+            concept: r.concept.into(),
+            score: r.score,
+            degree: r.degree,
+            assertion_count: r.assertion_count,
+            evidence_count: r.evidence_count,
+        }
+    }
+}
+impl From<core::GraphSubgraph> for GraphSubgraphRecord {
+    fn from(s: core::GraphSubgraph) -> Self {
+        Self {
+            center_concept_id: s.center_concept_id,
+            nodes: s.nodes.into_iter().map(Into::into).collect(),
+            edges: s.edges.into_iter().map(Into::into).collect(),
+            truncated: s.truncated,
+        }
+    }
+}
+impl From<core::GraphPath> for GraphPathRecord {
+    fn from(p: core::GraphPath) -> Self {
+        Self {
+            found: p.found,
+            concepts: p.concepts.into_iter().map(Into::into).collect(),
+            edges: p.edges.into_iter().map(Into::into).collect(),
+            total_weight: p.total_weight,
+        }
+    }
+}
+impl From<core::ConnectedComponent> for ConnectedComponentRecord {
+    fn from(c: core::ConnectedComponent) -> Self {
+        Self {
+            component_id: c.component_id,
+            size: c.size,
+            top_concepts: c.top_concepts.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+impl From<InferredAssertionInput> for core::InferredAssertionInput {
+    fn from(i: InferredAssertionInput) -> Self {
+        Self {
+            source_concept_name: i.source_concept_name,
+            target_concept_name: i.target_concept_name,
+            relationship_type: i.relationship_type,
+            passage_id: i.passage_id,
+            excerpt_quote: i.excerpt_quote,
+            claim_summary: i.claim_summary,
+            provenance: i.provenance,
+            verification_status: i.verification_status,
+            confidence: i.confidence,
         }
     }
 }
@@ -264,6 +503,8 @@ impl Engine {
             ingestion_state: "pending".into(),
             indexed_passages: 0,
             error: None,
+            category_id: None,
+            last_read_at: None,
         })?;
         Ok(())
     }
@@ -284,6 +525,106 @@ impl Engine {
         self.lock()?
             .save_position(&document_id, page_index, scroll_offset)?;
         Ok(())
+    }
+    pub fn categories(&self) -> Result<Vec<CategoryRecord>, EngineError> {
+        Ok(self
+            .lock()?
+            .categories()?
+            .into_iter()
+            .map(|c| CategoryRecord {
+                id: c.id,
+                name: c.name,
+            })
+            .collect())
+    }
+    pub fn create_category(&self, id: String, name: String) -> Result<(), EngineError> {
+        self.lock()?.create_category(&id, &name)?;
+        Ok(())
+    }
+    pub fn remove_category(&self, id: String) -> Result<(), EngineError> {
+        self.lock()?.remove_category(&id)?;
+        Ok(())
+    }
+    pub fn assign_category(
+        &self,
+        document_id: String,
+        category_id: Option<String>,
+    ) -> Result<(), EngineError> {
+        self.lock()?
+            .assign_category(&document_id, category_id.as_deref())?;
+        Ok(())
+    }
+    pub fn mark_opened(&self, document_id: String) -> Result<(), EngineError> {
+        self.lock()?.mark_opened(&document_id)?;
+        Ok(())
+    }
+    pub fn passage_links(
+        &self,
+        document_id: String,
+        page_number: Option<u32>,
+    ) -> Result<Vec<PassageLinkRecord>, EngineError> {
+        Ok(self
+            .lock()?
+            .passage_links(&document_id, page_number)?
+            .into_iter()
+            .map(|m| PassageLinkRecord {
+                passage_id: m.passage_id,
+                concept_id: m.concept_id,
+                label: m.label,
+                start_offset: m.start_offset,
+                end_offset: m.end_offset,
+            })
+            .collect())
+    }
+    pub fn passage_links_for_passage(
+        &self,
+        passage_id: String,
+    ) -> Result<Vec<PassageLinkRecord>, EngineError> {
+        Ok(self
+            .lock()?
+            .passage_links_for_passage(&passage_id)?
+            .into_iter()
+            .map(|m| PassageLinkRecord {
+                passage_id: m.passage_id,
+                concept_id: m.concept_id,
+                label: m.label,
+                start_offset: m.start_offset,
+                end_offset: m.end_offset,
+            })
+            .collect())
+    }
+    pub fn passage_context(&self, passage_id: String) -> Result<Vec<PassageRecord>, EngineError> {
+        Ok(self
+            .lock()?
+            .passage_context(&passage_id)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+    pub fn passage_relations(
+        &self,
+        passage_id: String,
+        limit: u32,
+    ) -> Result<Vec<ReferenceRecord>, EngineError> {
+        Ok(self
+            .lock()?
+            .passage_relations(&passage_id, limit)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+    pub fn scoped_passage_relations(
+        &self,
+        passage_id: String,
+        other_books_only: bool,
+        limit: u32,
+    ) -> Result<Vec<ReferenceRecord>, EngineError> {
+        Ok(self
+            .lock()?
+            .scoped_passage_relations(&passage_id, other_books_only, limit)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
     }
     pub fn process_document(
         &self,
@@ -340,6 +681,18 @@ impl Engine {
             .map(Into::into)
             .collect())
     }
+    pub fn search_evidence(
+        &self,
+        query: String,
+        limit: u32,
+    ) -> Result<Vec<PassageRecord>, EngineError> {
+        Ok(self
+            .lock()?
+            .search_evidence(&query, limit)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
     pub fn concepts(&self, query: String, limit: u32) -> Result<Vec<ConceptRecord>, EngineError> {
         Ok(self
             .lock()?
@@ -355,6 +708,154 @@ impl Engine {
             .into_iter()
             .map(Into::into)
             .collect())
+    }
+    pub fn graph_neighborhood(
+        &self,
+        concept_id: String,
+        depth: u32,
+        relationship_types: Vec<String>,
+        provenance_filter: Option<String>,
+        limit: u32,
+    ) -> Result<GraphSubgraphRecord, EngineError> {
+        Ok(self
+            .lock()?
+            .graph_neighborhood(
+                &concept_id,
+                depth,
+                &relationship_types,
+                provenance_filter.as_deref(),
+                limit,
+            )?
+            .into())
+    }
+    pub fn shortest_path(
+        &self,
+        source_concept_id: String,
+        target_concept_id: String,
+        relationship_types: Vec<String>,
+    ) -> Result<GraphPathRecord, EngineError> {
+        Ok(self
+            .lock()?
+            .shortest_path(&source_concept_id, &target_concept_id, &relationship_types)?
+            .into())
+    }
+    pub fn graph_overview(
+        &self,
+        concept_id: String,
+        depth: u32,
+        relationship_types: Vec<String>,
+        provenance: Option<String>,
+        limit: u32,
+    ) -> Result<GraphSubgraphRecord, EngineError> {
+        Ok(self
+            .lock()?
+            .graph_overview(
+                &concept_id,
+                depth,
+                &relationship_types,
+                provenance.as_deref(),
+                limit,
+            )?
+            .into())
+    }
+    pub fn graph_path_overview(
+        &self,
+        source_concept_id: String,
+        target_concept_id: String,
+        relationship_types: Vec<String>,
+    ) -> Result<GraphPathRecord, EngineError> {
+        Ok(self
+            .lock()?
+            .graph_path_overview(&source_concept_id, &target_concept_id, &relationship_types)?
+            .into())
+    }
+    pub fn graph_evidence(
+        &self,
+        relationship_id: String,
+        provenance: Option<String>,
+        cursor: Option<i64>,
+        limit: u32,
+    ) -> Result<GraphEvidencePageRecord, EngineError> {
+        let page =
+            self.lock()?
+                .graph_evidence(&relationship_id, provenance.as_deref(), cursor, limit)?;
+        Ok(GraphEvidencePageRecord {
+            items: page
+                .items
+                .into_iter()
+                .map(|item| GraphEvidenceRecord {
+                    id: item.id,
+                    assertion_id: item.assertion_id,
+                    passage: item.passage.into(),
+                    quote: item.quote,
+                    claim: item.claim,
+                    provenance: item.provenance,
+                    verification_status: item.verification_status,
+                })
+                .collect(),
+            next_cursor: page.next_cursor,
+        })
+    }
+    pub fn connected_components(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<ConnectedComponentRecord>, EngineError> {
+        Ok(self
+            .lock()?
+            .connected_components(limit)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+    pub fn ranked_connections(
+        &self,
+        concept_id: Option<String>,
+        limit: u32,
+    ) -> Result<Vec<RankedConceptRecord>, EngineError> {
+        Ok(self
+            .lock()?
+            .ranked_connections(concept_id.as_deref(), limit)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+    pub fn relationship_assertions(
+        &self,
+        source_concept_id: String,
+        target_concept_id: String,
+        relationship_type: Option<String>,
+    ) -> Result<Vec<AssertionRecord>, EngineError> {
+        Ok(self
+            .lock()?
+            .relationship_assertions(
+                &source_concept_id,
+                &target_concept_id,
+                relationship_type.as_deref(),
+            )?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+    pub fn save_inferred_assertion(
+        &self,
+        input: InferredAssertionInput,
+    ) -> Result<AssertionRecord, EngineError> {
+        Ok(self.lock()?.save_inferred_assertion(&input.into())?.into())
+    }
+    pub fn save_reader_assertion(&self, input: ReaderAssertionInput) -> Result<(), EngineError> {
+        self.lock()?
+            .save_reader_assertion(core::ReaderAssertionInput {
+                source_concept_id: input.source_concept_id,
+                target_concept_id: input.target_concept_id,
+                relationship_type: input.relationship_type,
+                passage_id: input.passage_id,
+                excerpt_quote: input.excerpt_quote,
+                interpretation: input.interpretation,
+            })?;
+        Ok(())
+    }
+    pub fn remove_reader_assertion(&self, id: String) -> Result<(), EngineError> {
+        Ok(self.lock()?.remove_reader_assertion(&id)?)
     }
     pub fn references_for(
         &self,
@@ -399,5 +900,132 @@ impl Engine {
     pub fn remove_document(&self, document_id: String) -> Result<(), EngineError> {
         self.lock()?.remove_document(&document_id)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TestDir(std::path::PathBuf);
+    impl TestDir {
+        fn new(name: &str) -> Self {
+            let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../target")
+                .join(format!("test_{name}_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn engine_exposes_v6_graph_queries_and_validation_errors() {
+        let dir = TestDir::new("android_bindings_v6");
+        let db = dir.0.join("engine.sqlite");
+        let doc_path = dir.0.join("optics.txt");
+        std::fs::write(
+            &doc_path,
+            "Refractive glass bends incident light rays toward the normal axis.",
+        )
+        .unwrap();
+
+        let engine = Engine::open(db.to_string_lossy().into_owned()).unwrap();
+        assert_eq!(engine.status().unwrap().schema_version, 6);
+
+        engine
+            .register_document(
+                "optics".into(),
+                "Optics Primer".into(),
+                doc_path.to_string_lossy().into_owned(),
+                "text/plain".into(),
+            )
+            .unwrap();
+        let progress = engine.process_document("optics".into(), 8).unwrap();
+        assert_eq!(progress.state, "ready");
+
+        let passage = &engine.passages("optics".into(), None).unwrap()[0];
+        let saved = engine
+            .save_inferred_assertion(InferredAssertionInput {
+                source_concept_name: "Refractive Glass".into(),
+                target_concept_name: "Incident Light".into(),
+                relationship_type: "CAUSES".into(),
+                passage_id: passage.id.clone(),
+                excerpt_quote: "Refractive glass bends incident light rays".into(),
+                claim_summary: "Refractive glass causes bending of incident light rays.".into(),
+                provenance: "model".into(),
+                verification_status: "inferred-local".into(),
+                confidence: 0.93,
+            })
+            .unwrap();
+        assert_eq!(saved.relationship_type, "CAUSES");
+        assert_eq!(saved.evidence.len(), 1);
+        assert_eq!(saved.evidence[0].page_number, 0);
+
+        // Invalid quote returns Validation error with detail
+        let err = engine
+            .save_inferred_assertion(InferredAssertionInput {
+                source_concept_name: "Refractive Glass".into(),
+                target_concept_name: "Incident Light".into(),
+                relationship_type: "CAUSES".into(),
+                passage_id: passage.id.clone(),
+                excerpt_quote: "nonexistent hallucinated quote".into(),
+                claim_summary: "Invalid".into(),
+                provenance: "model".into(),
+                verification_status: "inferred-local".into(),
+                confidence: 0.5,
+            })
+            .unwrap_err();
+        assert!(matches!(err, EngineError::Validation { .. }));
+
+        let subgraph = engine
+            .graph_neighborhood(
+                "c:refractive glass".into(),
+                1,
+                vec!["CAUSES".into()],
+                Some("model".into()),
+                20,
+            )
+            .unwrap();
+        assert_eq!(subgraph.edges.len(), 1);
+        assert_eq!(subgraph.edges[0].relationship_type, "CAUSES");
+
+        let path = engine
+            .shortest_path(
+                "c:refractive glass".into(),
+                "c:incident light".into(),
+                vec![],
+            )
+            .unwrap();
+        assert!(path.found);
+        assert_eq!(path.concepts.len(), 2);
+
+        let components = engine.connected_components(10).unwrap();
+        assert!(!components.is_empty());
+
+        let ranked = engine
+            .ranked_connections(Some("c:refractive glass".into()), 10)
+            .unwrap();
+        assert!(!ranked.is_empty());
+
+        let assertions = engine
+            .relationship_assertions(
+                "c:refractive glass".into(),
+                "c:incident light".into(),
+                Some("CAUSES".into()),
+            )
+            .unwrap();
+        assert_eq!(assertions.len(), 1);
+
+        // Existing Engine::graph remains backwards compatible
+        assert!(!engine
+            .graph("c:refractive glass".into())
+            .unwrap()
+            .is_empty());
     }
 }

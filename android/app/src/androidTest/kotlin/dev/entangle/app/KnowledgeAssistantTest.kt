@@ -1,15 +1,20 @@
 package dev.entangle.app
 
-import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.UiDevice
 import dev.entangle.app.data.IngestionWorker
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import uniffi.entangle_android.Engine
@@ -20,7 +25,79 @@ class KnowledgeAssistantTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
     @Test
-    fun importedSourcesDriveGraphAndAssistantAndOpenEvidence() {
+    fun graphEvidencePathAndAssistantOpenTheIndexedSources() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val run = UUID.randomUUID().toString()
+        val directory = File(context.cacheDir, "research-$run").apply { mkdirs() }
+        val ids = listOf("primer-$run", "reference-$run")
+        val titles = listOf("Wiring primer $run", "Wiring reference $run")
+        val text = "Radial nerve arises from posterior cord. Radial nerve supplies triceps brachii."
+        val database = File(context.noBackupFilesDir, "knowledge/library.sqlite").apply { parentFile!!.mkdirs() }
+        Engine.open(database.absolutePath).use { engine ->
+            try {
+                ids.forEachIndexed { index, id ->
+                    val file = File(directory, "$id.txt").apply { writeText(text) }
+                    engine.registerDocument(id, titles[index], file.absolutePath, "text/plain")
+                    check(engine.processDocument(id, 32u).state == "ready")
+                    IngestionWorker.enqueue(context, id)
+                }
+                val source = engine.passages(ids.first(), null).first()
+                val concept = engine.conceptsForPassage(source.id).first { it.id == "c:radial nerve" }
+                val graph = engine.graphOverview(concept.id, 1u, emptyList(), null, 16u)
+                val edge = graph.edges.first { it.sourceConceptId == concept.id || it.targetConceptId == concept.id }
+                val otherId = if (edge.sourceConceptId == concept.id) edge.targetConceptId else edge.sourceConceptId
+                val other = graph.nodes.first { it.concept.id == otherId }.concept
+                val evidence = engine.graphEvidence(edge.relationshipId, null, null, 10u).items.first()
+                val ui = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+                compose.onNodeWithTag("openKnowledge").performClick()
+                compose.onNodeWithTag("knowledgeQuery").performTextInput(concept.label)
+                ui.pressBack()
+                waitForTag("concept-${concept.id}")
+                compose.onNodeWithTag("concept-${concept.id}").performClick()
+                waitForTag("knowledgeMap")
+                compose.onNodeWithTag("conceptGraph").performScrollToKey(edge.relationshipId)
+                compose.onNodeWithTag("graph-edge-${edge.relationshipId}").performScrollTo().performClick()
+                waitForTag("read-source-${evidence.passage.id}")
+                compose.onNodeWithTag("read-source-${evidence.passage.id}").performScrollTo().performClick()
+                waitForTag("passage-${evidence.passage.id}")
+                ui.pressBack()
+                waitForTag("graphEvidence")
+                ui.pressBack()
+                compose.onNodeWithTag("graphPathMode").performClick()
+                compose.onNodeWithTag("graphPathQuery").performTextInput(other.label)
+                ui.pressBack()
+                waitForTag("path-${other.id}")
+                compose.onNodeWithTag("path-${other.id}").performScrollTo().performClick()
+                compose.waitUntil(
+                    10_000,
+                ) { compose.onAllNodesWithTag("graph-edge-${edge.relationshipId}").fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithContentDescription("Back").performClick()
+                compose.onNodeWithContentDescription("Back").performClick()
+                waitForTag("openAssistant")
+                compose.onNodeWithTag("openAssistant").performClick()
+                compose.onNodeWithTag("assistantQuestion").performTextInput("Compare radial nerve")
+                ui.pressBack()
+                compose.onNodeWithTag("assistantAsk").performScrollTo().performClick()
+                val expected = engine.searchEvidence("radial nerve", 8u).first()
+                compose.waitUntil(20_000) {
+                    compose.onAllNodesWithTag("assistantAnswer").fetchSemanticsNodes().isNotEmpty()
+                }
+                compose.onNodeWithTag("assistantResults").performScrollToKey(expected.id)
+                compose.onNodeWithTag("read-source-${expected.id}").performClick()
+                waitForTag("passage-${expected.id}")
+            } finally {
+                ids.forEach { engine.removeDocument(it) }
+                directory.deleteRecursively()
+            }
+        }
+    }
+
+    private fun waitForTag(tag: String) {
+        compose.waitUntil(20_000) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    @Test
+    fun indexedSourcesDriveReaderConnectionsAndBookSearchWithoutSuggestions() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val run = UUID.randomUUID().toString()
         val directory = File(context.cacheDir, "knowledge-$run").apply { mkdirs() }
@@ -28,8 +105,8 @@ class KnowledgeAssistantTest {
         val titles = listOf("Nerve anatomy $run", "Clinical findings $run")
         val texts =
             listOf(
-                "Radial nerve arises from the posterior cord. Radial nerve supplies the triceps brachii. Radial nerve anatomy describes the posterior cord.",
-                "Radial nerve injury causes wrist drop. Radial nerve supplies the triceps brachii. Radial nerve injury has clinical findings of wrist drop.",
+                "Radial nerve arises from posterior cord. Radial nerve supplies triceps brachii.",
+                "Radial nerve injury causes wrist drop. Radial nerve supplies triceps brachii.",
             )
         val database = File(context.noBackupFilesDir, "knowledge/library.sqlite").apply { parentFile!!.mkdirs() }
         Engine.open(database.absolutePath).use { engine ->
@@ -40,26 +117,30 @@ class KnowledgeAssistantTest {
                     check(engine.processDocument(id, 32u).state == "ready")
                     IngestionWorker.enqueue(context, id)
                 }
-                compose.waitUntil(20_000) { compose.onAllNodesWithText(titles.first()).fetchSemanticsNodes().isNotEmpty() }
-                compose.onNodeWithTag("nav-Assistant").performClick()
-                compose.onNodeWithTag("assistantQuestion").performTextInput("Compare radial nerve across these sources")
-                compose.onNodeWithTag("askQuestion").performClick()
-                compose.waitUntil(15_000) { compose.onAllNodesWithTag("assistantAnswer").fetchSemanticsNodes().isNotEmpty() }
-                compose.onNodeWithTag("assistantAnswer").assertTextContains(titles[0], substring = true)
-                compose.onNodeWithTag("assistantAnswer").assertTextContains(titles[1], substring = true)
-                compose.onNodeWithTag("nav-Knowledge").performClick()
-                compose.onNodeWithTag("conceptSearch").performTextInput("radial nerve")
-                val concept = engine.concepts("radial nerve", 100u).first { it.label.equals("radial nerve", ignoreCase = true) }
-                compose.waitUntil(15_000) { compose.onAllNodesWithTag("concept-${concept.id}").fetchSemanticsNodes().isNotEmpty() }
-                compose.onNodeWithTag("concept-${concept.id}").performClick()
-                compose.waitUntil(15_000) {
-                    compose.onAllNodesWithText("CO_OCCURS_WITH", substring = true).fetchSemanticsNodes().isNotEmpty()
-                }
-                compose.onAllNodesWithText("Read supporting passage").onFirst().performClick()
-                compose.waitUntil(
-                    15_000,
-                ) { compose.onAllNodesWithText("Radial nerve", substring = true).fetchSemanticsNodes().isNotEmpty() }
-                compose.onNodeWithTag("readerSearch").assertExists()
+                compose.onNodeWithTag("librarySearch").performTextInput(titles.first())
+                UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()).pressBack()
+                compose.waitUntil(20_000) { compose.onAllNodesWithTag("document-${ids.first()}").fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithTag("nav-Knowledge").assertDoesNotExist()
+                compose.onNodeWithTag("nav-Assistant").assertDoesNotExist()
+                val concept = engine.concepts("radial nerve", 100u).first { it.id == "c:radial nerve" }
+                assertTrue(engine.graph(concept.id).isNotEmpty())
+                compose.onNodeWithTag("document-${ids.first()}").performScrollTo().performClick()
+                compose.onNodeWithTag("referenceSheet").assertDoesNotExist()
+                val passage = engine.passages(ids.first(), null).first()
+                compose.waitUntil(10_000) { compose.onAllNodesWithTag("passage-${passage.id}").fetchSemanticsNodes().isNotEmpty() }
+                // Wait for the indexed link lookup, then double-tap the actual passage.
+                compose.waitForIdle()
+                compose.mainClock.advanceTimeBy(1000)
+                compose.onNodeWithTag("passage-${passage.id}").performTouchInput { doubleClick() }
+                waitForTag("referenceResultsReady")
+                val related = engine.passageRelations(passage.id, 40u).first { it.passage.documentId == ids.last() }
+                compose.onNodeWithTag("referenceList").performScrollToKey(related.passage.id)
+                compose.onNodeWithText(titles.last()).assertExists()
+                compose.onNodeWithText("Close").performClick()
+                compose.onNodeWithTag("readerBookSearch").performClick()
+                compose.onNodeWithTag("bookSearchQuery").performTextInput("Clinical findings")
+                compose.onNodeWithTag("switchBook-${ids.last()}").performClick()
+                compose.onNodeWithTag("readerBookSearch").assertExists()
             } finally {
                 ids.forEach { engine.removeDocument(it) }
                 directory.deleteRecursively()

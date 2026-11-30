@@ -1,28 +1,45 @@
 package dev.entangle.app.features.reader
 
+import android.graphics.Bitmap
+import android.view.WindowManager
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
@@ -39,15 +56,24 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import dev.entangle.app.core.AppState
+import dev.entangle.app.data.loadDocumentPreview
 import dev.entangle.app.domain.KnowledgeConcept
+import dev.entangle.app.domain.LibraryDocument
 import dev.entangle.app.domain.ReaderAnnotation
+import dev.entangle.app.domain.ReaderRelationship
 import dev.entangle.app.domain.SourcePassage
 import dev.entangle.app.features.references.ReferencePanel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -55,7 +81,8 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Suppress("UNUSED_PARAMETER")
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ReaderWorkspace(
     state: AppState,
@@ -72,136 +99,416 @@ fun ReaderWorkspace(
     onReferenceBack: () -> Unit,
     onReferenceDismiss: () -> Unit,
     onOpenLibrary: () -> Unit,
+    onOpenBook: (LibraryDocument) -> Unit = {},
+    onPassageRelations: (SourcePassage) -> Unit = {},
+    onOpenSettings: () -> Unit = {},
+    onOpenKnowledge: ((KnowledgeConcept) -> Unit)? = null,
+    onSaveRelationship: (suspend (ReaderRelationship) -> Unit)? = null,
+    exitLabel: String = "Home",
+    onPdfWord: (Offset) -> Unit = {},
+    onTextWord: (String) -> Unit = {},
+    onDismissWord: () -> Unit = {},
+    onToggleOtherBooks: () -> Unit = {},
+    onStopReview: () -> Unit = {},
+    onRetryReview: () -> Unit = {},
 ) {
     val document = state.selectedDocument
+    var dialog by rememberSaveable(document?.id) { mutableStateOf<String?>(null) }
+    var controls by rememberSaveable(document?.id) { mutableStateOf(true) }
+    val activity = LocalActivity.current
+    DisposableEffect(activity, document?.id, state.readingSettings.keepScreenOn) {
+        if (document != null &&
+            state.readingSettings.keepScreenOn
+        ) {
+            activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose { activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+    }
     if (document == null) {
-        Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Text("Choose a source to read", style = MaterialTheme.typography.headlineMedium)
-            Text("Open an imported document from your library to read, annotate, and explore related passages.")
-            Button(onClick = onOpenLibrary) { Text("Open library") }
+        Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+            Text("Find your next page", style = MaterialTheme.typography.headlineLarge.copy(fontFamily = FontFamily.Serif))
+            BookPicker(state.documents, onOpenBook)
+            if (state.documents.isEmpty()) TextButton(onClick = onOpenLibrary) { Text("Add books from Home") }
         }
         return
     }
-    var dialog by rememberSaveable(document.id) { mutableStateOf<String?>(null) }
-    var showPageImage by rememberSaveable(document.id) { mutableStateOf(document.mediaType == "application/pdf") }
-    var readerFraction by rememberSaveable { mutableFloatStateOf(0.58f) }
-    val panel = state.referencePanel
-    val expanded = widthClass == WindowWidthSizeClass.Expanded
+    var showPageImage by rememberSaveable(document.id) {
+        mutableStateOf(
+            state.readingSettings.originalPdf && document.mediaType == "application/pdf",
+        )
+    }
+    var menu by remember { mutableStateOf(false) }
+    var pageNumber by rememberSaveable(document.id, document.pageIndex) { mutableStateOf((document.pageIndex + 1).toString()) }
     val pdf = document.mediaType == "application/pdf"
-    val currentPassages =
+    val passages =
         if (pdf) {
             state.passages.filter { it.pageNumber == document.pageIndex + 1 }
         } else {
-            state.passages.filter { it.ordinal == document.pageIndex }
-        }
-    val currentPassage = currentPassages.find { it.id == state.selectedPassage?.id } ?: currentPassages.firstOrNull()
-    LaunchedEffect(currentPassage?.id) { currentPassage?.let(onSelectPassage) }
-
-    Row(Modifier.fillMaxSize()) {
-        Column(Modifier.weight(if (expanded && panel != null) readerFraction else 1f).fillMaxHeight()) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(document.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
-                currentPassage?.section?.let { Text(it, style = MaterialTheme.typography.labelMedium) }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = { dialog = "search" }, modifier = Modifier.testTag("readerSearch")) { Text("Search") }
-                    TextButton(onClick = { dialog = "contents" }, modifier = Modifier.testTag("readerContents")) { Text("Contents") }
-                    TextButton(onClick = { dialog = "annotations" }, modifier = Modifier.testTag("readerAnnotations")) {
-                        Text("Notes (${state.annotations.size})")
-                    }
-                    TextButton(
-                        onClick = { onSaveAnnotation(newAnnotation(document.id, currentPassage, document.pageIndex, "bookmark")) },
-                        modifier = Modifier.testTag("bookmarkPage"),
-                    ) { Text("Bookmark") }
-                    if (pdf) {
-                        FilterChip(selected = showPageImage, onClick = { showPageImage = true }, label = { Text("Page") })
-                        FilterChip(selected = !showPageImage, onClick = { showPageImage = false }, label = { Text("Text") })
-                    }
-                }
-            }
-            key(document.id, document.pageIndex, showPageImage) {
-                ReaderContent(
-                    state,
-                    currentPassages,
-                    showPageImage,
-                    panel != null,
-                    onPositionChange,
-                    onSelectPassage,
-                    onFindReferences,
-                    onSaveAnnotation,
-                    Modifier.weight(1f),
-                )
-            }
-            val count = if (pdf) state.preview?.pageCount ?: 1 else state.passages.size.coerceAtLeast(1)
-            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                TextButton(onClick = { onPageChange(document.pageIndex - 1) }, enabled = document.pageIndex > 0 && !state.previewLoading) {
-                    Text("Previous")
-                }
-                Text(
-                    "${if (pdf) "Page" else "Passage"} ${document.pageIndex + 1} of $count",
-                    Modifier.padding(top = 12.dp),
-                    style = MaterialTheme.typography.labelLarge,
-                )
-                TextButton(
-                    onClick = { onPageChange(document.pageIndex + 1) },
-                    enabled = document.pageIndex + 1 < count && !state.previewLoading,
-                ) { Text("Next") }
+            state.passages.filter {
+                it.ordinal ==
+                    document.pageIndex
             }
         }
-        if (expanded && panel != null) {
-            VerticalDivider()
-            Surface(
-                Modifier.weight(1f - readerFraction).fillMaxHeight().testTag("referenceSidePanel"),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-            ) {
-                Column {
-                    Slider(
-                        value = readerFraction,
-                        onValueChange = { readerFraction = it },
-                        valueRange = 0.5f..0.65f,
-                        modifier = Modifier.padding(horizontal = 16.dp).testTag("panelResize"),
-                    )
-                    ReferencePanel(panel, onReferenceSelect, onReferenceBack, onReferenceDismiss, Modifier.weight(1f))
-                }
+    val currentPassage = passages.find { it.id == state.selectedPassage?.id } ?: passages.firstOrNull()
+    val count = if (pdf) state.preview?.pageCount ?: 1 else state.passages.size.coerceAtLeast(1)
+    val panel = state.referencePanel
+    val fold = state.readingSettings.pageFold
+    var buttonTurn by remember(document.id, document.pageIndex) { mutableIntStateOf(0) }
+    val stepPage: (Int) -> Unit = { direction ->
+        if (pdf && showPageImage && fold && state.preview?.bitmap != null) {
+            buttonTurn = direction
+        } else {
+            onPageChange(document.pageIndex + direction)
+        }
+    }
+    var neighbors by remember(document.id) { mutableStateOf<Map<Int, Bitmap>>(emptyMap()) }
+    LaunchedEffect(document.id, document.pageIndex, showPageImage, fold, count) {
+        val wanted = listOf(document.pageIndex + 1, document.pageIndex - 1).filter { it in 0 until count }
+        neighbors = if (pdf && showPageImage && fold) neighbors.filterKeys { it in wanted || it == document.pageIndex } else emptyMap()
+        if (pdf && showPageImage && fold) {
+            for (page in wanted) {
+                if (page in neighbors) continue
+                val adjacent =
+                    try {
+                        loadDocumentPreview(document, page, targetWidth = 860).bitmap
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        null
+                    }
+                if (adjacent != null) neighbors = neighbors + (page to adjacent)
             }
         }
     }
-    if (!expanded && panel != null) {
+    Column(Modifier.fillMaxSize().testTag("readerWorkspace")) {
+        if (controls) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onOpenLibrary) { Icon(Icons.AutoMirrored.Filled.ArrowBack, exitLabel) }
+                TextButton(onClick = { dialog = "books" }, modifier = Modifier.weight(1f).testTag("readerBookSearch")) {
+                    Text(document.title, style = MaterialTheme.typography.titleSmall)
+                }
+                IconButton(
+                    onClick = { dialog = "search" },
+                    modifier = Modifier.testTag("readerSearch"),
+                ) { Icon(Icons.Default.Search, "Search this book") }
+                Box {
+                    IconButton(
+                        onClick = { menu = true },
+                        modifier = Modifier.testTag("readerMenu"),
+                    ) { Icon(Icons.Default.MoreVert, "Reading options") }
+                    DropdownMenu(menu, { menu = false }) {
+                        DropdownMenuItem(text = { Text("Contents") }, onClick = {
+                            menu = false
+                            dialog = "contents"
+                        }, modifier = Modifier.testTag("readerContents"))
+                        DropdownMenuItem(text = { Text("Notes & bookmarks (${state.annotations.size})") }, onClick = {
+                            menu = false
+                            dialog =
+                                "annotations"
+                        }, modifier = Modifier.testTag("readerAnnotations"))
+                        DropdownMenuItem(text = { Text("Bookmark page") }, onClick = {
+                            menu = false
+                            onSaveAnnotation(newAnnotation(document.id, currentPassage, document.pageIndex, "bookmark"))
+                        }, modifier = Modifier.testTag("bookmarkPage"))
+                        if (currentPassage != null && onOpenKnowledge != null) {
+                            DropdownMenuItem(
+                                text = { Text("Passage connections") },
+                                onClick = {
+                                    menu = false
+                                    onPassageRelations(currentPassage)
+                                },
+                                modifier = Modifier.testTag("currentPassageConnections"),
+                            )
+                        }
+                        if (pdf) {
+                            DropdownMenuItem(text = { Text(if (showPageImage) "Read as text" else "Original PDF page") }, onClick = {
+                                menu =
+                                    false
+                                ; showPageImage = !showPageImage
+                            }, modifier = Modifier.testTag("toggleReaderView"))
+                        }
+                        DropdownMenuItem(text = { Text("Reading settings") }, onClick = {
+                            menu = false
+                            onOpenSettings()
+                        })
+                        DropdownMenuItem(text = { Text("Hide controls") }, onClick = {
+                            menu = false
+                            controls = false
+                        })
+                    }
+                }
+            }
+        }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            if (pdf && showPageImage) {
+                val bitmap = state.preview?.bitmap
+                val pageReady = !state.previewLoading && state.preview?.pageIndex == document.pageIndex
+                if (bitmap != null) {
+                    key(document.id) {
+                        PaperPage(
+                            bitmap,
+                            state.preview?.pageIndex ?: document.pageIndex,
+                            state.pdfPassageBounds,
+                            state.readingSettings.showConnections,
+                            fold,
+                            { id -> passages.find { it.id == id }?.let(onPassageRelations) },
+                            { controls = !controls },
+                            Modifier.fillMaxSize(),
+                            pageCount = count,
+                            neighbors = neighbors,
+                            linkedPassages = state.passageLinks.mapTo(mutableSetOf()) { it.passageId },
+                            ready = pageReady,
+                            onWord = onPdfWord,
+                            buttonTurn = buttonTurn,
+                            onTurnPage = { direction -> if (!state.previewLoading) onPageChange(document.pageIndex + direction) },
+                        )
+                    }
+                }
+                if (state.previewLoading) CircularProgressIndicator(Modifier.align(Alignment.Center))
+            } else {
+                key(document.id, document.pageIndex) {
+                    ReaderContent(
+                        state,
+                        passages,
+                        false,
+                        panel != null || state.wordLookup != null,
+                        onPositionChange,
+                        onSelectPassage,
+                        onPassageRelations,
+                        onSaveAnnotation,
+                        Modifier.fillMaxSize(),
+                        onTextWord,
+                    )
+                }
+            }
+        }
+        if (controls) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = {
+                    stepPage(-1)
+                }, enabled = document.pageIndex > 0 && !state.previewLoading, modifier = Modifier.testTag("previousPage")) {
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Previous page")
+                }
+                TextButton(
+                    onClick = { dialog = "page" },
+                    modifier = Modifier.testTag("readerPagePicker"),
+                ) { Text("${document.pageIndex + 1} / $count", style = MaterialTheme.typography.labelMedium) }
+                var target by remember(document.id, document.pageIndex) { mutableFloatStateOf(document.pageIndex.toFloat()) }
+                Slider(
+                    target,
+                    { target = it },
+                    onValueChangeFinished = { onPageChange(target.toInt()) },
+                    valueRange =
+                        0f..(count - 1).coerceAtLeast(1).toFloat(),
+                    enabled = count > 1 && !state.previewLoading,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = {
+                    stepPage(1)
+                }, enabled = document.pageIndex + 1 < count && !state.previewLoading, modifier = Modifier.testTag("nextPage")) {
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Next page")
+                }
+            }
+        } else {
+            // A narrow tap target remains available even with a selectable text page.
+            TextButton(onClick = {
+                controls = true
+            }, modifier = Modifier.align(Alignment.CenterHorizontally).testTag("showReaderControls")) {
+                Text("${document.pageIndex + 1} / $count", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+    }
+    if (panel != null) {
+        val maxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.88f).dp
         ModalBottomSheet(
             onDismissRequest = onReferenceDismiss,
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false),
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             modifier = Modifier.testTag("referenceSheet"),
+            dragHandle = {
+                Box(
+                    Modifier
+                        .padding(top = 8.dp, bottom = 3.dp)
+                        .size(width = 32.dp, height = 4.dp)
+                        .background(MaterialTheme.colorScheme.outlineVariant, CircleShape),
+                )
+            },
         ) {
-            ReferencePanel(panel, onReferenceSelect, onReferenceBack, onReferenceDismiss, Modifier.fillMaxHeight(0.92f))
+            ReferencePanel(
+                panel,
+                onReferenceSelect,
+                onReferenceBack,
+                onReferenceDismiss,
+                Modifier.fillMaxWidth().heightIn(max = maxSheetHeight),
+                onOpenSource = { id ->
+                    val reference = panel.references.find { it.id == id }
+                    val book = state.documents.find { it.id == reference?.location?.documentId }
+                    if (book != null && reference != null) {
+                        val source =
+                            SourcePassage(
+                                reference.id,
+                                book.id,
+                                book.title,
+                                reference.location.editionId ?: "",
+                                reference.location.section,
+                                reference.location.pageNumber,
+                                reference.location.passageOrdinal,
+                                reference.excerpt,
+                                reference.location.startOffset,
+                                reference.location.endOffset,
+                                reference.location.extractionMethod,
+                                reference.location.processingVersion,
+                            )
+                        onReferenceDismiss()
+                        onJumpToPassage(source)
+                    }
+                },
+                onOpenCitation = { source ->
+                    onReferenceDismiss()
+                    onJumpToPassage(source)
+                },
+                concepts = state.selectedConcepts.takeIf { state.selectedPassage?.id == panel.sourcePassage?.id }.orEmpty(),
+                onOpenConcept =
+                    onOpenKnowledge?.let { open ->
+                        { concept ->
+                            onReferenceDismiss()
+                            open(concept)
+                        }
+                    },
+                onSaveRelationship = onSaveRelationship,
+                onToggleOtherBooks = onToggleOtherBooks,
+                onStopReview = onStopReview,
+                onRetryReview = onRetryReview,
+                onRelatedRelations = { id ->
+                    val reference = panel.references.find { it.id == id }
+                    if (reference !=
+                        null
+                    ) {
+                        onPassageRelations(
+                            SourcePassage(
+                                reference.id,
+                                reference.location.documentId,
+                                reference.documentTitle,
+                                reference.location.editionId ?: "",
+                                reference.location.section,
+                                reference.location.pageNumber,
+                                reference.location.passageOrdinal,
+                                reference.excerpt,
+                                reference.location.startOffset,
+                                reference.location.endOffset,
+                                reference.location.extractionMethod,
+                                reference.location.processingVersion,
+                            ),
+                        )
+                    }
+                },
+            )
+        }
+    }
+    state.wordLookup?.let { lookup ->
+        WordLookupSheet(lookup, onDismissWord) { source ->
+            onDismissWord()
+            onJumpToPassage(source)
         }
     }
     when (dialog) {
+        "books" ->
+            AlertDialog(onDismissRequest = { dialog = null }, title = { Text("Switch book") }, text = {
+                BookPicker(state.documents) {
+                    dialog =
+                        null
+                    ; onOpenBook(it)
+                }
+            }, confirmButton = { TextButton(onClick = { dialog = null }) { Text("Close") } })
         "search" ->
-            ReaderSearchDialog(
-                state.readerSearchResults,
-                state.readerSearchLoading,
-                onSearch,
-                {
-                    onJumpToPassage(it)
-                    dialog = null
-                },
-                { dialog = null },
-            )
+            ReaderSearchDialog(state.readerSearchResults, state.readerSearchLoading, onSearch, {
+                onJumpToPassage(it)
+                dialog = null
+            }, {
+                dialog =
+                    null
+            })
         "contents" ->
             ReaderContentsDialog(state.sections, state.passages, {
                 onJumpToPassage(it)
                 dialog = null
             }, { dialog = null })
         "annotations" ->
-            ReaderAnnotationsDialog(
-                state.annotations,
-                onJump = { annotation ->
-                    val passage = state.passages.find { it.id == annotation.passageId }
-                    if (passage != null) onJumpToPassage(passage) else onPageChange(annotation.pageIndex)
-                    dialog = null
+            ReaderAnnotationsDialog(state.annotations, { annotation ->
+                val passage = state.passages.find { it.id == annotation.passageId }
+                if (passage != null) onJumpToPassage(passage) else onPageChange(annotation.pageIndex)
+                dialog = null
+            }, onDeleteAnnotation, { dialog = null })
+        "page" ->
+            AlertDialog(
+                onDismissRequest = { dialog = null },
+                title = { Text("Go to ${if (pdf) "page" else "passage"}") },
+                text = {
+                    OutlinedTextField(
+                        pageNumber,
+                        {
+                            pageNumber = it.filter(Char::isDigit)
+                        },
+                        label = {
+                            Text("1–$count")
+                        },
+                        singleLine = true,
+                        keyboardOptions =
+                            KeyboardOptions(
+                                keyboardType = KeyboardType.Number,
+                            ),
+                        modifier = Modifier.testTag("goToPage"),
+                    )
                 },
-                onDelete = onDeleteAnnotation,
-                onDismiss = { dialog = null },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            pageNumber.toIntOrNull()?.let { onPageChange(it - 1) }
+                            dialog = null
+                        },
+                        enabled =
+                            (pageNumber.toIntOrNull() ?: 0) in 1..count,
+                    ) { Text("Go") }
+                },
+                dismissButton = { TextButton(onClick = { dialog = null }) { Text("Cancel") } },
             )
+    }
+}
+
+@Composable
+private fun BookPicker(
+    books: List<LibraryDocument>,
+    onOpen: (LibraryDocument) -> Unit,
+) {
+    var query by rememberSaveable { mutableStateOf("") }
+    val results = books.filter { it.title.contains(query.trim(), ignoreCase = true) }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        OutlinedTextField(query, {
+            query = it
+        }, placeholder = {
+            Text(
+                "Search any book by name",
+            )
+        }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("bookSearchQuery"))
+        LazyColumn(Modifier.heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (results.isEmpty()) item { Text(if (books.isEmpty()) "Your books will appear here." else "No book names match.") }
+            items(results, key = { it.id }) { book ->
+                TextButton(onClick = { onOpen(book) }, modifier = Modifier.fillMaxWidth().testTag("switchBook-${book.id}")) {
+                    Column(Modifier.fillMaxWidth()) {
+                        Text(book.title, style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            if (book.lastReadAt !=
+                                null
+                            ) {
+                                "Continue at ${if (book.mediaType == "application/pdf") "page" else "passage"} ${book.pageIndex + 1}"
+                            } else {
+                                "Start reading"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -214,9 +521,10 @@ private fun ReaderContent(
     paneOpen: Boolean,
     onPositionChange: (Int, Int) -> Unit,
     onSelectPassage: (SourcePassage) -> Unit,
-    onFindReferences: (KnowledgeConcept) -> Unit,
+    onPassageRelations: (SourcePassage) -> Unit,
     onSaveAnnotation: (ReaderAnnotation) -> Unit,
     modifier: Modifier,
+    onTextWord: (String) -> Unit,
 ) {
     val document = state.selectedDocument ?: return
     val scroll = rememberScrollState(document.scrollOffset)
@@ -295,6 +603,10 @@ private fun ReaderContent(
                     state.selectedPassage?.id == passage.id,
                     onSelectPassage,
                     onSaveAnnotation,
+                    connected = state.passageLinks.any { it.passageId == passage.id },
+                    onRelations = onPassageRelations,
+                    onWord = onTextWord,
+                    settings = state.readingSettings,
                 )
             }
         } else {
@@ -307,20 +619,6 @@ private fun ReaderContent(
                 else -> {
                     CircularProgressIndicator()
                     Text("Extracting local text… ${document.indexedPassages} passages indexed.")
-                }
-            }
-        }
-        if (state.selectedConcepts.isNotEmpty()) {
-            Text("Concepts in this passage", style = MaterialTheme.typography.titleSmall)
-            Text("Choose a concept to find its mentions in other sources.", style = MaterialTheme.typography.bodySmall)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                state.selectedConcepts.forEach { concept ->
-                    FilterChip(
-                        selected = false,
-                        onClick = { onFindReferences(concept) },
-                        label = { Text(concept.label) },
-                        modifier = Modifier.testTag("concept-${concept.id}"),
-                    )
                 }
             }
         }
