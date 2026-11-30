@@ -4,6 +4,7 @@ mod concept_extraction;
 mod extraction;
 mod graph;
 mod models;
+mod passage_connections;
 mod relevance;
 pub use concept_extraction::{
     domain_agnostic_stopwords, extract_keyphrases_legacy, extract_keyphrases_legacy_n,
@@ -19,7 +20,7 @@ use std::path::Path;
 use std::time::Duration;
 use thiserror::Error;
 
-const CURRENT_SCHEMA_VERSION: i32 = 7;
+const CURRENT_SCHEMA_VERSION: i32 = 8;
 const PROCESSING_VERSION: &str = "entangle-keyphrases-v3";
 const PASSAGE_COLUMNS: &str = "p.id,d.id,d.title,p.edition_id,p.section,p.page_number,p.ordinal,p.text,p.start_offset,p.end_offset,p.extraction_method,p.processing_version";
 const PASSAGE_JOIN: &str = "passages p JOIN document_editions e ON e.id=p.edition_id JOIN documents d ON d.id=e.document_id";
@@ -97,6 +98,9 @@ impl Store {
             }
             if version < 7 {
                 tx.execute_batch(include_str!("migration_v7.sql"))?;
+            }
+            if version < 8 {
+                tx.execute_batch(include_str!("migration_v8.sql"))?;
             }
             tx.commit()?;
         }
@@ -350,7 +354,7 @@ impl Store {
         let edition = format!("{id}:initial");
         for (ordinal, passage) in &batch {
             let passage_id = format!("{id}:p:{ordinal}");
-            tx.execute("INSERT INTO passages(id,edition_id,section,page_number,text,start_offset,end_offset,extraction_method,processing_version,ordinal) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",params![passage_id,edition,passage.section,passage.page_number,passage.text,passage.start_offset,passage.end_offset,passage.extraction_method,PROCESSING_VERSION,ordinal])?;
+            tx.execute("INSERT INTO passages(id,edition_id,section,page_number,text,start_offset,end_offset,extraction_method,processing_version,ordinal,assertions_indexed) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,1)",params![passage_id,edition,passage.section,passage.page_number,passage.text,passage.start_offset,passage.end_offset,passage.extraction_method,PROCESSING_VERSION,ordinal])?;
             index_concepts(&tx, &passage_id, &edition, &passage.text, &relation_vocab)?;
             tx.execute(
                 "DELETE FROM extraction_queue WHERE document_id=?1 AND ordinal=?2",
@@ -564,8 +568,7 @@ impl Store {
         Ok(items)
     }
 
-    /// Rank bounded lexical and exact-phrase candidates, and retain nearby context.
-    /// This is contextual lexical retrieval; semantic review is a separate, explicit stage.
+    /// Rank grounded assertion connections and bounded lexical candidates.
     pub fn passage_relations(
         &self,
         passage_id: &str,
@@ -680,8 +683,11 @@ impl Store {
                 candidates.entry(passage.id.clone()).or_insert(passage);
             }
         }
-        let mut ranked = Vec::new();
+        let mut ranked = self.assertion_connections(source, other_books_only)?;
         for candidate in candidates.into_values() {
+            if ranked.contains_key(&candidate.id) {
+                continue;
+            }
             let candidate_terms = relevance::terms(&candidate.text);
             let contextual = relevance::score_terms(&focus_terms, &candidate_terms, &weights);
             let matched = if let Some(score) = contextual {
@@ -711,22 +717,30 @@ impl Store {
                 None
             };
             if let Some((score, explanation, relationship_type)) = matched {
-                ranked.push(Reference {
-                    context: Vec::new(),
-                    passage: candidate,
-                    score,
-                    concept_id: String::new(),
-                    relationship_type: relationship_type.into(),
-                    explanation,
-                    verification_status: "contextual-match-unreviewed".into(),
-                });
+                ranked.insert(
+                    candidate.id.clone(),
+                    Reference {
+                        context: Vec::new(),
+                        passage: candidate,
+                        score,
+                        concept_id: String::new(),
+                        relationship_type: relationship_type.into(),
+                        explanation,
+                        verification_status: "contextual-match-unreviewed".into(),
+                        evidence: Vec::new(),
+                        feedback: None,
+                    },
+                );
             }
         }
+        let mut ranked: Vec<_> = ranked.into_values().collect();
+        self.apply_connection_feedback(source, &mut ranked)?;
         ranked.sort_by(|a, b| {
             b.score
                 .total_cmp(&a.score)
                 .then_with(|| a.passage.document_title.cmp(&b.passage.document_title))
                 .then_with(|| a.passage.ordinal.cmp(&b.passage.ordinal))
+                .then_with(|| a.passage.id.cmp(&b.passage.id))
         });
         ranked.truncate(16);
         for reference in &mut ranked {
@@ -780,6 +794,8 @@ impl Store {
                 verification_status: "observed-text-mention".into(),
                 context: Vec::new(),
                 score: 0.0,
+                evidence: Vec::new(),
+                feedback: None,
             })
             .collect())
     }
@@ -900,7 +916,8 @@ impl Store {
              FROM {PASSAGE_JOIN}
              JOIN evidence v ON v.passage_id=p.id
              JOIN assertions a ON a.id=v.assertion_id
-             WHERE a.relationship_id=?1 AND v.rowid>?2 AND (?3 IS NULL OR a.provenance=?3 COLLATE NOCASE)
+             WHERE a.relationship_id=?1 AND v.rowid>?2 AND a.review_status <> 'rejected'
+                   AND (?3 IS NULL OR a.provenance=?3 COLLATE NOCASE)
              ORDER BY v.rowid LIMIT ?4"
         ))?;
         let mut items = stmt
@@ -1078,7 +1095,7 @@ impl Store {
         let tx = self.connection.transaction()?;
         let source_id = ensure_concept(&tx, &source_canonical, source_label)?;
         let target_id = ensure_concept(&tx, &target_canonical, target_label)?;
-        let relationship_id = ensure_relationship(&tx, &source_id, &target_id, rel_type)?;
+        let relationship_id = ensure_relationship(&tx, &source_id, &target_id, rel_type.as_str())?;
 
         let assertion_hash = fnv1a_64(&[
             &relationship_id,
@@ -1650,62 +1667,7 @@ fn index_concepts(
             tx.execute("INSERT OR IGNORE INTO concept_mentions(id,concept_id,passage_id,start_offset,end_offset) VALUES (?1,?2,?3,?4,?5)",params![format!("{passage}:{id}:{start}"),id,passage,start,end])?;
         }
     }
-    // Extract structural semantic candidates (Subject -> Predicate -> Object) with negation & modality.
-    let semantic_candidates =
-        concept_extraction::extract_semantic_candidates(text, &phrases, relation_vocab);
-    for cand in semantic_candidates {
-        let subj_id = format!("c:{}", cand.subject_canonical);
-        let obj_id = format!("c:{}", cand.object_canonical);
-        let rel_id = format!(
-            "r:{}|{}|{}",
-            cand.subject_canonical, cand.predicate, cand.object_canonical
-        );
-        let assertion_id = format!("{passage}:{rel_id}");
-        let claim_summary = if cand.negated {
-            format!(
-                "{} does NOT {} {} ({}).",
-                cand.subject_canonical,
-                cand.predicate.to_lowercase(),
-                cand.object_canonical,
-                cand.modality
-            )
-        } else {
-            format!(
-                "{} {} {} ({}).",
-                cand.subject_canonical,
-                cand.predicate.to_lowercase(),
-                cand.object_canonical,
-                cand.modality
-            )
-        };
-        let (start_offset, end_offset) = text
-            .find(&cand.sentence_quote)
-            .map(|s| (Some(s as u32), Some((s + cand.sentence_quote.len()) as u32)))
-            .unwrap_or((None, None));
-        tx.execute(
-            "INSERT OR IGNORE INTO relationships(id,source_concept_id,target_concept_id,relationship_type) VALUES (?1,?2,?3,?4)",
-            params![rel_id, subj_id, obj_id, cand.predicate],
-        )?;
-        tx.execute(
-            "INSERT OR IGNORE INTO assertions(id,relationship_id,edition_id,verification_status,processing_version,provenance,claim_summary,confidence,subject_concept_id,predicate,object_concept_id,modality,negated,review_status) VALUES (?1,?2,?3,'observed-semantic',?4,'deterministic-linguistic',?5,0.85,?6,?7,?8,?9,?10,'observed')",
-            params![
-                assertion_id,
-                rel_id,
-                edition,
-                PROCESSING_VERSION,
-                claim_summary,
-                subj_id,
-                cand.predicate,
-                obj_id,
-                cand.modality,
-                i32::from(cand.negated),
-            ],
-        )?;
-        tx.execute(
-            "INSERT OR IGNORE INTO evidence(assertion_id,passage_id,excerpt_quote,start_offset,end_offset) VALUES (?1,?2,?3,?4,?5)",
-            params![assertion_id, passage, cand.sentence_quote, start_offset, end_offset],
-        )?;
-    }
+    index_typed_assertions(tx, passage, edition, text, &phrases, relation_vocab)?;
     // At most 28 observed co-occurrence edges per passage, avoiding unbounded quadratic fan-out.
     let selected: Vec<_> = phrases.iter().take(8).collect();
     for (index, source) in selected.iter().enumerate() {
@@ -1730,6 +1692,76 @@ fn index_concepts(
                 params![assertion, passage, excerpt_quote, start_offset, end_offset],
             )?;
         }
+    }
+    Ok(())
+}
+
+fn index_typed_assertions(
+    tx: &Transaction<'_>,
+    passage: &str,
+    edition: &str,
+    text: &str,
+    phrases: &[concept_extraction::Keyphrase],
+    relation_vocab: &[String],
+) -> Result<(), CoreError> {
+    for cand in concept_extraction::extract_semantic_candidates(text, phrases, relation_vocab) {
+        let subj_id = format!("c:{}", cand.subject_canonical);
+        let obj_id = format!("c:{}", cand.object_canonical);
+        // Libraries indexed before v7 may not contain the current extractor's endpoint phrases.
+        for phrase in phrases.iter().filter(|phrase| {
+            phrase.canonical == cand.subject_canonical || phrase.canonical == cand.object_canonical
+        }) {
+            let id = format!("c:{}", phrase.canonical);
+            tx.execute(
+                "INSERT OR IGNORE INTO concepts(id,canonical_name,label) VALUES (?1,?2,?3)",
+                params![id, phrase.canonical, phrase.label],
+            )?;
+            for (start, end) in &phrase.mentions {
+                tx.execute("INSERT OR IGNORE INTO concept_mentions(id,concept_id,passage_id,start_offset,end_offset) VALUES (?1,?2,?3,?4,?5)",params![format!("{passage}:{id}:{start}"),id,passage,start,end])?;
+            }
+        }
+        let rel_id = ensure_relationship(tx, &subj_id, &obj_id, &cand.predicate)?;
+        let assertion_id = format!("{passage}:{rel_id}");
+        let claim_summary = if cand.negated {
+            format!(
+                "{} does NOT {} {} ({}).",
+                cand.subject_canonical,
+                cand.predicate.to_lowercase(),
+                cand.object_canonical,
+                cand.modality
+            )
+        } else {
+            format!(
+                "{} {} {} ({}).",
+                cand.subject_canonical,
+                cand.predicate.to_lowercase(),
+                cand.object_canonical,
+                cand.modality
+            )
+        };
+        let (start_offset, end_offset) = text
+            .find(&cand.sentence_quote)
+            .map(|s| (Some(s as u32), Some((s + cand.sentence_quote.len()) as u32)))
+            .unwrap_or((None, None));
+        tx.execute(
+            "INSERT OR IGNORE INTO assertions(id,relationship_id,edition_id,verification_status,processing_version,provenance,claim_summary,confidence,subject_concept_id,predicate,object_concept_id,modality,negated,review_status) VALUES (?1,?2,?3,'observed-semantic',?4,'deterministic-linguistic',?5,0.85,?6,?7,?8,?9,?10,'observed')",
+            params![
+                assertion_id,
+                rel_id,
+                edition,
+                PROCESSING_VERSION,
+                claim_summary,
+                subj_id,
+                cand.predicate,
+                obj_id,
+                cand.modality,
+                i32::from(cand.negated),
+            ],
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO evidence(assertion_id,passage_id,excerpt_quote,start_offset,end_offset) VALUES (?1,?2,?3,?4,?5)",
+            params![assertion_id, passage, cand.sentence_quote, start_offset, end_offset],
+        )?;
     }
     Ok(())
 }
@@ -1778,22 +1810,22 @@ fn ensure_relationship(
     tx: &Transaction<'_>,
     source_id: &str,
     target_id: &str,
-    rel_type: RelationshipType,
+    rel_type: &str,
 ) -> Result<String, CoreError> {
     let existing: Option<String> = tx
         .query_row(
             "SELECT id FROM relationships WHERE source_concept_id=?1 AND target_concept_id=?2 AND relationship_type=?3",
-            params![source_id, target_id, rel_type.as_str()],
+            params![source_id, target_id, rel_type],
             |r| r.get(0),
         )
         .optional()?;
     if let Some(id) = existing {
         return Ok(id);
     }
-    let id = format!("r:{source_id}|{target_id}|{}", rel_type.as_str());
+    let id = format!("r:{source_id}|{target_id}|{rel_type}");
     tx.execute(
         "INSERT INTO relationships(id,source_concept_id,target_concept_id,relationship_type) VALUES (?1,?2,?3,?4)",
-        params![id, source_id, target_id, rel_type.as_str()],
+        params![id, source_id, target_id, rel_type],
     )?;
     Ok(id)
 }

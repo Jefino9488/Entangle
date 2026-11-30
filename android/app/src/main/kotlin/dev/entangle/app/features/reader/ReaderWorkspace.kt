@@ -67,6 +67,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import dev.entangle.app.core.AppState
 import dev.entangle.app.data.loadDocumentPreview
+import dev.entangle.app.domain.ConnectionFeedback
 import dev.entangle.app.domain.KnowledgeConcept
 import dev.entangle.app.domain.LibraryDocument
 import dev.entangle.app.domain.ReaderAnnotation
@@ -111,6 +112,7 @@ fun ReaderWorkspace(
     onToggleOtherBooks: () -> Unit = {},
     onStopReview: () -> Unit = {},
     onRetryReview: () -> Unit = {},
+    onConnectionFeedback: ((String, ConnectionFeedback?) -> Unit)? = null,
 ) {
     val document = state.selectedDocument
     var dialog by rememberSaveable(document?.id) { mutableStateOf<String?>(null) }
@@ -378,6 +380,7 @@ fun ReaderWorkspace(
                 onToggleOtherBooks = onToggleOtherBooks,
                 onStopReview = onStopReview,
                 onRetryReview = onRetryReview,
+                onFeedback = onConnectionFeedback,
                 onRelatedRelations = { id ->
                     val reference = panel.references.find { it.id == id }
                     if (reference !=

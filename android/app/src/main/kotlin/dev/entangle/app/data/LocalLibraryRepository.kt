@@ -4,7 +4,11 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import dev.entangle.app.domain.AssistantAnswer
+import dev.entangle.app.domain.CitationEvidence
+import dev.entangle.app.domain.ConnectionFeedback
 import dev.entangle.app.domain.ContextualReference
+import dev.entangle.app.domain.DocumentIngestionProcessor
+import dev.entangle.app.domain.DocumentIngestionProgress
 import dev.entangle.app.domain.DocumentRepository
 import dev.entangle.app.domain.DocumentSection
 import dev.entangle.app.domain.KnowledgeCatalog
@@ -18,6 +22,7 @@ import dev.entangle.app.domain.KnowledgeRelation
 import dev.entangle.app.domain.KnowledgeRelationship
 import dev.entangle.app.domain.LibraryCategory
 import dev.entangle.app.domain.LibraryDocument
+import dev.entangle.app.domain.PassageConnectionRepository
 import dev.entangle.app.domain.PassageLink
 import dev.entangle.app.domain.RankedKnowledgeConcept
 import dev.entangle.app.domain.ReaderAnnotation
@@ -40,18 +45,26 @@ import uniffi.entangle_android.generateLocalAnswer
 import uniffi.entangle_android.validateLocalModel
 import java.io.File
 import java.util.UUID
+import uniffi.entangle_android.ConnectionFeedback as NativeConnectionFeedback
 
 /** All engine calls and file access run on IO. Rust exclusively owns library.sqlite. */
-class LocalLibraryRepository(
+class LocalLibraryRepository internal constructor(
     private val context: Context,
+    private val sourceStorage: DocumentSourceStorage,
 ) : DocumentRepository,
-    ReferenceRepository {
+    ReferenceRepository,
+    DocumentIngestionProcessor,
+    PassageConnectionRepository {
+    constructor(context: Context) : this(context, PrivateDocumentSourceStorage(File(context.noBackupFilesDir, "documents")))
+
     private val engine: Engine by lazy {
         val directory = File(context.noBackupFilesDir, "knowledge").apply { mkdirs() }
         Engine.open(File(directory, "library.sqlite").absolutePath)
     }
 
     suspend fun status(): EngineStatus = withContext(Dispatchers.IO) { engine.status() }
+
+    suspend fun backfillPassageAssertions(): Int = withContext(Dispatchers.IO) { engine.backfillPassageAssertions(32u).toInt() }
 
     suspend fun categories(): List<LibraryCategory> =
         withContext(Dispatchers.IO) {
@@ -84,7 +97,7 @@ class LocalLibraryRepository(
             }
         }
 
-    suspend fun passageRelations(
+    override suspend fun passageRelations(
         id: String,
         otherBooksOnly: Boolean,
     ): List<ContextualReference> =
@@ -96,8 +109,12 @@ class LocalLibraryRepository(
                 } else {
                     val all = engine.passageRelations(id, 12u)
                     // Reserve the leading cards for strong matches from other books.
-                    (otherBooks.take(3) + (all + otherBooks).sortedByDescending { it.score })
-                        .distinctBy { it.passage.id }
+                    val preferred = (all + otherBooks).sortedByDescending { it.score }.distinctBy { it.passage.id }
+                    (
+                        preferred.filter { it.feedback == NativeConnectionFeedback.HELPFUL } +
+                            otherBooks.filter { it.feedback != NativeConnectionFeedback.UNHELPFUL }.take(3) +
+                            preferred
+                    ).distinctBy { it.passage.id }
                         .take(12)
                 }
             ranked.map { reference ->
@@ -122,14 +139,44 @@ class LocalLibraryRepository(
                     reference.verificationStatus,
                     context = reference.context.map(PassageRecord::toDomain),
                     score = reference.score,
+                    citations =
+                        reference.evidence.map {
+                            CitationEvidence(
+                                it.passage.toDomain(),
+                                it.quote,
+                                it.startOffset.toInt(),
+                                it.endOffset.toInt(),
+                                it.fromReadingPassage,
+                            )
+                        },
+                    feedback =
+                        when (reference.feedback) {
+                            NativeConnectionFeedback.HELPFUL -> ConnectionFeedback.HELPFUL
+                            NativeConnectionFeedback.UNHELPFUL -> ConnectionFeedback.UNHELPFUL
+                            null -> null
+                        },
                 )
             }
         }
 
-    suspend fun passageContext(id: String): List<SourcePassage> =
+    override suspend fun passageContext(id: String): List<SourcePassage> =
         withContext(Dispatchers.IO) {
             engine.passageContext(id).map(PassageRecord::toDomain)
         }
+
+    override suspend fun setConnectionFeedback(
+        source: String,
+        target: String,
+        feedback: ConnectionFeedback?,
+    ) = withContext(Dispatchers.IO) {
+        val vote =
+            when (feedback) {
+                ConnectionFeedback.HELPFUL -> NativeConnectionFeedback.HELPFUL
+                ConnectionFeedback.UNHELPFUL -> NativeConnectionFeedback.UNHELPFUL
+                null -> null
+            }
+        engine.setConnectionFeedback(source, target, vote)
+    }
 
     suspend fun passageLinksForPassage(id: String): List<PassageLink> =
         withContext(Dispatchers.IO) {
@@ -182,29 +229,13 @@ class LocalLibraryRepository(
                 }
             require(mediaType in supportedTypes) { "Choose a PDF, EPUB, text, Markdown, HTML, or DOCX document." }
             val id = UUID.randomUUID().toString()
-            val directory = File(context.noBackupFilesDir, "documents").apply { mkdirs() }
-            val partial = File(directory, "$id.part")
-            val destination = File(directory, id)
             try {
                 val input = resolver.openInputStream(uri) ?: error("The document provider could not open this file.")
-                input.use { source ->
-                    partial.outputStream().use { target ->
-                        val buffer = ByteArray(64 * 1024)
-                        while (true) {
-                            currentCoroutineContext().ensureActive()
-                            val read = source.read(buffer)
-                            if (read < 0) break
-                            target.write(buffer, 0, read)
-                        }
-                    }
-                }
-                require(partial.length() > 0) { "This document is empty." }
-                check(partial.renameTo(destination)) { "Could not save the local document." }
+                val destination = input.use { sourceStorage.store(id, it) }
                 engine.registerDocument(id, title, destination.absolutePath, mediaType)
                 LibraryDocument(id, title, destination.absolutePath, mediaType)
             } catch (error: Exception) {
-                partial.delete()
-                destination.delete()
+                sourceStorage.remove(id)
                 throw error
             }
         }
@@ -218,7 +249,11 @@ class LocalLibraryRepository(
         engine.savePosition(documentId, pageIndex.toUInt(), scrollOffset.toUInt())
     }
 
-    suspend fun processDocument(id: String) = withContext(Dispatchers.IO) { engine.processDocument(id, 32u) }
+    override suspend fun processDocument(id: String) =
+        withContext(Dispatchers.IO) {
+            val progress = engine.processDocument(id, 32u)
+            DocumentIngestionProgress(progress.state, progress.processed.toInt(), progress.total.toInt(), progress.error)
+        }
 
     suspend fun setPaused(
         id: String,
@@ -396,7 +431,7 @@ class LocalLibraryRepository(
     suspend fun removeDocument(document: LibraryDocument) =
         withContext(Dispatchers.IO) {
             engine.removeDocument(document.id)
-            File(document.localPath).delete()
+            sourceStorage.remove(document.id)
         }
 
     suspend fun answer(
@@ -567,7 +602,8 @@ class LocalLibraryRepository(
                     description = p.description,
                     defaultCategories =
                         p.defaultCategories.map { c ->
-                            dev.entangle.app.domain.DomainCategoryTemplate(c.name, c.keywords)
+                            dev.entangle.app.domain
+                                .DomainCategoryTemplate(c.name, c.keywords)
                         },
                     relationshipVocab = p.relationshipVocab,
                     searchLensDefault = p.searchLensDefault,
@@ -607,7 +643,8 @@ class LocalLibraryRepository(
                 description = created.description,
                 defaultCategories =
                     created.defaultCategories.map { c ->
-                        dev.entangle.app.domain.DomainCategoryTemplate(c.name, c.keywords)
+                        dev.entangle.app.domain
+                            .DomainCategoryTemplate(c.name, c.keywords)
                     },
                 relationshipVocab = created.relationshipVocab,
                 searchLensDefault = created.searchLensDefault,
@@ -673,7 +710,7 @@ private fun GraphEdgeSummaryRecord.toDomain(concepts: Map<String, KnowledgeConce
         relationshipId,
         concepts.getValue(sourceConceptId),
         concepts.getValue(targetConceptId),
-        runCatching { KnowledgeRelation.valueOf(relationshipType) }.getOrDefault(KnowledgeRelation.ASSOCIATED_WITH),
+        relationshipType,
         evidenceCount.toInt(),
         hasConflict,
     )

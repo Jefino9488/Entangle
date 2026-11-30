@@ -88,6 +88,23 @@ pub struct Reference {
     pub verification_status: String,
     pub context: Vec<Passage>,
     pub score: f64,
+    pub evidence: Vec<ReferenceEvidence>,
+    pub feedback: Option<ConnectionFeedback>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReferenceEvidence {
+    pub passage: Passage,
+    pub quote: String,
+    pub start_offset: u32,
+    pub end_offset: u32,
+    pub from_reading_passage: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectionFeedback {
+    Helpful,
+    Unhelpful,
 }
 
 #[derive(Debug, Clone)]

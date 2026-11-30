@@ -527,12 +527,12 @@ pub(crate) fn extract_semantic_candidates(
     }
 
     let mut out = Vec::new();
-    for sentence in text.unicode_sentences() {
+    for (sentence_start, sentence) in text.split_sentence_bound_indices() {
         let trimmed = sentence.trim();
         if trimmed.split_whitespace().count() < 5 {
             continue;
         }
-        let lower = trimmed.to_lowercase();
+        let lower = format!(" {} ", trimmed.to_lowercase());
         let negated = [
             " not ",
             " no ",
@@ -559,40 +559,31 @@ pub(crate) fn extract_semantic_candidates(
             "asserted"
         };
 
-        // Find concepts occurring in this sentence along with their positions
-        let mut present: Vec<(usize, &Keyphrase)> = Vec::new();
-        for c in concepts {
-            if let Some(pos) = lower.find(&c.canonical) {
-                present.push((pos, c));
-            } else {
-                for alias in &c.aliases {
-                    let alias_l = alias.to_lowercase();
-                    if alias_l.len() >= 2 {
-                        if let Some(pos) = lower.find(&alias_l) {
-                            present.push((pos, c));
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        present.sort_by_key(|(pos, _)| *pos);
-        present.dedup_by(|a, b| a.1.canonical == b.1.canonical);
-        if present.len() < 2 {
-            continue;
-        }
-
+        // Use indexed UTF-8 spans so aliases and Unicode case conversion cannot shift offsets.
+        let sentence_end = sentence_start + sentence.len();
+        let mut present = concepts
+            .iter()
+            .flat_map(|concept| {
+                concept
+                    .mentions
+                    .iter()
+                    .map(move |&(start, end)| (start as usize, end as usize, concept))
+            })
+            .filter(|(start, end, _)| *start >= sentence_start && *end <= sentence_end)
+            .collect::<Vec<_>>();
+        present.sort_by_key(|(start, end, _)| (*start, std::cmp::Reverse(*end)));
         for pair in present.windows(2) {
-            let (pos_a, subj) = pair[0];
-            let (pos_b, obj) = pair[1];
-            let start_between = (pos_a + subj.canonical.len()).min(lower.len());
-            let end_between = pos_b.min(lower.len());
-            if start_between >= end_between {
+            let (_, start_between, subj) = pair[0];
+            let (end_between, _, obj) = pair[1];
+            if start_between >= end_between || subj.canonical == obj.canonical {
                 continue;
             }
-            let between = &lower[start_between..end_between];
+            let between = text[start_between..end_between].to_lowercase();
+            let words = between.unicode_words().collect::<Vec<_>>();
             for pred in &predicates {
-                if between.contains(pred.as_str()) {
+                let tokens = pred.split_whitespace().collect::<Vec<_>>();
+                if !tokens.is_empty() && words.windows(tokens.len()).any(|window| window == tokens)
+                {
                     out.push(SemanticCandidate {
                         subject_canonical: subj.canonical.clone(),
                         predicate: pred.replace(' ', "_").to_uppercase(),

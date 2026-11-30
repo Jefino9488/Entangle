@@ -1,5 +1,13 @@
 # Working MVP validation results
 
+## Passage connections and feedback, 2026-11-30
+
+The schema v8 debug APK builds for arm64-v8a and x86_64. Verification included 135 passing Rust tests, six passing Android JVM tests and 15 passing instrumented tests on an API 35 x86_64 emulator. The optional genuine-model test requires a separately provisioned GGUF and was skipped in this run. Rust formatting, strict Clippy, ktlint and Android lint passed. Android lint reported 20 warnings and one hint.
+
+The tests cover two independently quoted relationships about the cerebellum, ranking changes for rated and previously unrated passage pairs, vote reversal, cache invalidation and preservation of passage IDs and notes during upgrade. Emulator checks exercised document import, the reader vote and reopen flow, graph evidence navigation, panel layout and the OpenRouter review contract with controlled responses.
+
+## Original MVP validation
+
 Validated on 2026-11-21. Source changes are pushed to https://github.com/Jefino9488/Entangle/tree/main. The deployed app has no demo library, fabricated graph or canned assistant responses.
 
 ## APK

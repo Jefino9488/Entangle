@@ -16,7 +16,7 @@ class NativeIntegrationTest {
         NativeSourceFixture().use { fixture ->
             val engine = fixture.engine
             assertTrue(engine.status().fts5Enabled)
-            assertEquals(6u, engine.status().schemaVersion)
+            assertEquals(8u, engine.status().schemaVersion)
             assertEquals(2u, engine.status().documentCount)
             val primary = engine.passages(fixture.primaryId, null)
             assertTrue(primary.isNotEmpty())
@@ -26,7 +26,9 @@ class NativeIntegrationTest {
             val references = engine.referencesFor(concept.id, fixture.primaryId, 20u)
             assertTrue(references.isNotEmpty())
             assertTrue(references.all { it.passage.documentId == fixture.secondaryId })
-            assertTrue(engine.graph(concept.id).all { it.evidence.text.isNotBlank() && it.relationshipType == "CO_OCCURS_WITH" })
+            val graph = engine.graph(concept.id)
+            assertTrue(graph.all { it.evidence.text.isNotBlank() })
+            assertTrue(graph.any { it.relationshipType == "CO_OCCURS_WITH" })
             val passage = primary.first()
             engine.saveAnnotation(
                 AnnotationRecord(

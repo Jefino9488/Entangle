@@ -43,7 +43,13 @@ class ConnectedPhoneMedicalTest {
                 val warm = SystemClock.elapsedRealtime() - cachedAt
                 println("Full medical library: cold retrieval $cold ms; cached $warm ms; ${results.size} contextual candidates")
                 assertTrue(results.any { it.passage.documentId == physiology.id })
-                assertTrue(results.all { it.verificationStatus == "contextual-match-unreviewed" && it.context.isNotEmpty() })
+                assertTrue(results.all { it.context.isNotEmpty() })
+                assertTrue(
+                    results.all {
+                        it.verificationStatus == "contextual-match-unreviewed" ||
+                            (it.verificationStatus == "source-assertions-quotes-checked" && it.evidence.size == 2)
+                    },
+                )
                 assertTrue(repeated.map { it.passage.id } == results.map { it.passage.id })
                 assertTrue("Cold retrieval took $cold ms", cold < 2000)
                 assertTrue("Cached retrieval took $warm ms", warm < 250)

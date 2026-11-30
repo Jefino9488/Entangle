@@ -33,7 +33,8 @@ struct EdgeMeta {
     relationship_id: String,
     source_concept_id: String,
     target_concept_id: String,
-    relationship_type: RelationshipType,
+    relationship_type: String,
+    symmetric: bool,
     assertions: Vec<AssertionMeta>,
     total_evidence_count: u32,
     traversal_cost: f64,
@@ -74,7 +75,7 @@ impl GraphProjection {
             }
         }
 
-        let mut rel_meta: Vec<(String, String, String, RelationshipType)> = Vec::new();
+        let mut rel_meta: Vec<(String, String, String, String)> = Vec::new();
         {
             let mut stmt = connection.prepare(
                 "SELECT id, source_concept_id, target_concept_id, relationship_type \
@@ -91,8 +92,7 @@ impl GraphProjection {
             })?;
             for row in rows {
                 let (id, source_id, target_id, raw_type) = row?;
-                let rel_type = RelationshipType::parse(&raw_type)?;
-                rel_meta.push((id, source_id, target_id, rel_type));
+                rel_meta.push((id, source_id, target_id, raw_type));
             }
         }
 
@@ -104,6 +104,7 @@ impl GraphProjection {
                         a.processing_version, count(v.rowid) \
                  FROM assertions a \
                  LEFT JOIN evidence v ON v.assertion_id = a.id \
+                 WHERE a.review_status <> 'rejected' \
                  GROUP BY a.id \
                  ORDER BY a.id",
             )?;
@@ -179,6 +180,8 @@ impl GraphProjection {
             let traversal_cost =
                 1.0 / (0.1 + max_conf + 0.25 * f64::from(total_evidence_count).ln_1p());
 
+            let symmetric = RelationshipType::parse(&relationship_type)
+                .is_ok_and(RelationshipType::is_symmetric);
             let edge_idx = graph.add_edge(
                 src_idx,
                 tgt_idx,
@@ -187,13 +190,14 @@ impl GraphProjection {
                     source_concept_id,
                     target_concept_id,
                     relationship_type,
+                    symmetric,
                     assertions,
                     total_evidence_count,
                     traversal_cost,
                 },
             );
             traversal_graph.add_edge(src_idx, tgt_idx, edge_idx);
-            if relationship_type.is_symmetric() && src_idx != tgt_idx {
+            if symmetric && src_idx != tgt_idx {
                 traversal_graph.add_edge(tgt_idx, src_idx, edge_idx);
             }
         }
@@ -217,7 +221,8 @@ impl GraphProjection {
         provenance_filter: Option<&str>,
         limit: u32,
     ) -> Result<GraphSubgraph, CoreError> {
-        let allowed_types = parse_type_filter(relationship_types)?;
+        let allowed_types =
+            self.parse_type_filter(relationship_types.iter().map(String::as_str))?;
         let prov_filter = normalize_filter(provenance_filter);
 
         let Some(&center_idx) = self.node_index.get(concept_id) else {
@@ -315,7 +320,8 @@ impl GraphProjection {
                 continue;
             }
             let meta = edge.weight();
-            if !allowed_types.is_empty() && !allowed_types.contains(&meta.relationship_type) {
+            if !allowed_types.is_empty() && !allowed_types.contains(meta.relationship_type.as_str())
+            {
                 continue;
             }
             let filtered_assertions: Vec<&AssertionMeta> = meta
@@ -385,7 +391,8 @@ impl GraphProjection {
         target_concept_id: &str,
         relationship_types: &[String],
     ) -> Result<GraphPath, CoreError> {
-        let allowed_types = parse_type_filter(relationship_types)?;
+        let allowed_types =
+            self.parse_type_filter(relationship_types.iter().map(String::as_str))?;
         let (Some(&start), Some(&goal)) = (
             self.node_index.get(source_concept_id),
             self.node_index.get(target_concept_id),
@@ -409,7 +416,7 @@ impl GraphProjection {
 
         let filtered = EdgeFiltered::from_fn(&self.traversal_graph, |edge| {
             let meta = &self.graph[*edge.weight()];
-            allowed_types.is_empty() || allowed_types.contains(&meta.relationship_type)
+            allowed_types.is_empty() || allowed_types.contains(meta.relationship_type.as_str())
         });
 
         let Some((total_weight, node_path)) = astar(
@@ -444,11 +451,11 @@ impl GraphProjection {
                 .chain(
                     self.graph
                         .edges_connecting(v, u)
-                        .filter(|e| e.weight().relationship_type.is_symmetric()),
+                        .filter(|e| e.weight().symmetric),
                 )
                 .filter(|e| {
                     allowed_types.is_empty()
-                        || allowed_types.contains(&e.weight().relationship_type)
+                        || allowed_types.contains(e.weight().relationship_type.as_str())
                 })
                 .min_by(|a, b| {
                     a.weight()
@@ -629,10 +636,7 @@ impl GraphProjection {
         target_concept_id: &str,
         relationship_type: Option<&str>,
     ) -> Result<Vec<AssertionDetail>, CoreError> {
-        let type_filter = match relationship_type.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(raw) => Some(RelationshipType::parse(raw)?),
-            None => None,
-        };
+        let allowed_types = self.parse_type_filter(relationship_type)?;
         let (Some(&src_idx), Some(&tgt_idx)) = (
             self.node_index.get(source_concept_id),
             self.node_index.get(target_concept_id),
@@ -645,7 +649,8 @@ impl GraphProjection {
 
         for edge in self.graph.edges_connecting(src_idx, tgt_idx) {
             let meta = edge.weight();
-            if type_filter.is_some_and(|t| t != meta.relationship_type) {
+            if !allowed_types.is_empty() && !allowed_types.contains(meta.relationship_type.as_str())
+            {
                 continue;
             }
             for a in &meta.assertions {
@@ -658,10 +663,12 @@ impl GraphProjection {
         if src_idx != tgt_idx {
             for edge in self.graph.edges_connecting(tgt_idx, src_idx) {
                 let meta = edge.weight();
-                if !meta.relationship_type.is_symmetric() {
+                if !meta.symmetric {
                     continue;
                 }
-                if type_filter.is_some_and(|t| t != meta.relationship_type) {
+                if !allowed_types.is_empty()
+                    && !allowed_types.contains(meta.relationship_type.as_str())
+                {
                     continue;
                 }
                 for a in &meta.assertions {
@@ -708,7 +715,7 @@ impl GraphProjection {
     fn build_filtered_ranked_concept(
         &self,
         idx: NodeIndex,
-        allowed_types: &HashSet<RelationshipType>,
+        allowed_types: &HashSet<&str>,
         prov_filter: Option<&str>,
     ) -> RankedConcept {
         let mut seen_edges = HashSet::new();
@@ -722,7 +729,9 @@ impl GraphProjection {
                     continue;
                 }
                 let meta = edge.weight();
-                if !allowed_types.is_empty() && !allowed_types.contains(&meta.relationship_type) {
+                if !allowed_types.is_empty()
+                    && !allowed_types.contains(meta.relationship_type.as_str())
+                {
                     continue;
                 }
                 let matching: Vec<&AssertionMeta> = meta
@@ -753,11 +762,33 @@ impl GraphProjection {
         }
     }
 
+    fn parse_type_filter<'a>(
+        &self,
+        raw: impl IntoIterator<Item = &'a str>,
+    ) -> Result<HashSet<&'a str>, CoreError> {
+        raw.into_iter()
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+            .map(|item| {
+                if let Err(error) = RelationshipType::parse(item) {
+                    if !self
+                        .graph
+                        .edge_weights()
+                        .any(|edge| edge.relationship_type == item)
+                    {
+                        return Err(error);
+                    }
+                }
+                Ok(item)
+            })
+            .collect()
+    }
+
     fn filtered_contradiction_pairs(&self, prov_filter: Option<&str>) -> HashSet<(String, String)> {
         let mut pairs = HashSet::new();
         for edge in self.graph.edge_references() {
             let meta = edge.weight();
-            if meta.relationship_type == RelationshipType::Contradicts
+            if meta.relationship_type == RelationshipType::Contradicts.as_str()
                 && meta
                     .assertions
                     .iter()
@@ -836,17 +867,6 @@ pub(crate) fn hydrate_evidence(
     Ok(map)
 }
 
-fn parse_type_filter(raw: &[String]) -> Result<HashSet<RelationshipType>, CoreError> {
-    let mut set = HashSet::new();
-    for item in raw {
-        let trimmed = item.trim();
-        if !trimmed.is_empty() {
-            set.insert(RelationshipType::parse(trimmed)?);
-        }
-    }
-    Ok(set)
-}
-
 fn normalize_filter(raw: Option<&str>) -> Option<&str> {
     raw.map(str::trim).filter(|s| !s.is_empty())
 }
@@ -860,10 +880,10 @@ fn provenance_matches(meta: &AssertionMeta, filter: Option<&str>) -> bool {
 
 fn edge_matches_filters(
     meta: &EdgeMeta,
-    allowed_types: &HashSet<RelationshipType>,
+    allowed_types: &HashSet<&str>,
     prov_filter: Option<&str>,
 ) -> bool {
-    (allowed_types.is_empty() || allowed_types.contains(&meta.relationship_type))
+    (allowed_types.is_empty() || allowed_types.contains(meta.relationship_type.as_str()))
         && meta
             .assertions
             .iter()
@@ -918,7 +938,7 @@ fn assertion_detail(
         relationship_id: edge.relationship_id.clone(),
         source_concept_id: edge.source_concept_id.clone(),
         target_concept_id: edge.target_concept_id.clone(),
-        relationship_type: edge.relationship_type.as_str().to_string(),
+        relationship_type: edge.relationship_type.clone(),
         edition_id: assertion.edition_id.clone(),
         provenance: assertion.provenance.clone(),
         verification_status: assertion.verification_status.clone(),
@@ -965,7 +985,7 @@ fn build_edge_summary(
             .then_with(|| a.id.cmp(&b.id))
     });
 
-    let has_conflict = meta.relationship_type == RelationshipType::Contradicts
+    let has_conflict = meta.relationship_type == RelationshipType::Contradicts.as_str()
         || contradiction_pairs.contains(&ordered_pair(
             &meta.source_concept_id,
             &meta.target_concept_id,
@@ -977,7 +997,7 @@ fn build_edge_summary(
         relationship_id: meta.relationship_id.clone(),
         source_concept_id: meta.source_concept_id.clone(),
         target_concept_id: meta.target_concept_id.clone(),
-        relationship_type: meta.relationship_type.as_str().to_string(),
+        relationship_type: meta.relationship_type.clone(),
         assertion_count: assertions.len() as u32,
         evidence_count,
         has_conflict,

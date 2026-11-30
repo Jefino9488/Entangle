@@ -1,6 +1,6 @@
 # Persistent source and knowledge data model
 
-The Rust-owned SQLite schema has transactional migrations through v6. The library starts empty.
+The Rust-owned SQLite schema has transactional migrations through v8. The library starts empty.
 
 | Entity | Persistent responsibility |
 | --- | --- |
@@ -14,12 +14,13 @@ The Rust-owned SQLite schema has transactional migrations through v6. The librar
 | ConceptAlias | Actual alternative spelling observed in source text |
 | ConceptMention | Concept occurrence with exact original extracted-passage UTF-8 byte offsets |
 | Relationship | Domain-independent typed concept pair |
-| Assertion | Source-edition-specific claim, provenance, verification status, confidence and processing version |
+| Assertion | Source-edition-specific subject, predicate and object with modality, negation, provenance, review status, confidence and processing version |
 | Evidence | Exact passage and available quote offsets supporting an assertion |
+| ConnectionFeedback | One reversible helpful or unhelpful vote per unordered passage pair, with an update timestamp and foreign keys to both passages |
 | Annotation | Highlight/note/bookmark, original document/passage/reader page, exact quote, note, color and creation time |
 | PassagesFTS | FTS5 external-content index maintained by source insert/update/delete triggers |
 
-Each source import currently creates one initial edition and a distinct UUID. Multiple-edition reconciliation/content-hash deduplication is not implemented; separate imports remain separate sources. Removing/retrying source data cascades/prunes related mentions, evidence and graph rows while preserving unrelated documents.
+Each import creates one initial edition and a distinct UUID. Separate imports remain separate sources. Removing or retrying source data prunes related mentions, evidence, graph rows and passage ratings. The v8 assertion backfill updates derived records in place and retains the original passage, reading position and annotation identities.
 
 ## Source conventions
 
@@ -31,7 +32,7 @@ Annotations retain exact selected quotes and passage identity. Highlight present
 
 ## Evidence and verification
 
-Observed concept mentions produce `SAME_CONCEPT` references to other documents. The reader uses `CONTEXTUAL_TEXT_MATCH` retrieval across indexed books and other passages in the same book. FTS5/BM25 shortlists are ranked by full-paragraph weighted term coverage; a match needs at least three distinct terms and adequate coverage. Self-links and isolated word/alias matches are rejected. These candidates are labelled `contextual-match-unreviewed`. Short standalone headings do not provide paragraph context and are not indexed as concepts. Observed concept pairs produce `CO_OCCURS_WITH` graph relationships, with separate assertions and evidence. Verification states explicitly identify observed text/co-occurrence. No model inference is promoted into an accepted graph fact.
+Observed concept mentions produce `SAME_CONCEPT` references to other documents. Passage connections first collect typed assertions that share a concept and carry exact evidence in two passages. They also include `CONTEXTUAL_TEXT_MATCH` or `SHARED_PHRASE` candidates from the wording index. Co-occurring concept pairs retain separate `CO_OCCURS_WITH` assertions and evidence. Ratings affect passage ranking and record usefulness independently of assertion review.
 
 Different source explanations retain their own passages and assertions. Reader-saved claims use the `reader` provenance and `reader-interpreted` status. Saving requires two concepts that occur in the cited passage and a verbatim excerpt. Legacy evidence without stored quote spans displays the indexed passage text.
 

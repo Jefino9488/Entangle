@@ -35,7 +35,12 @@ class ConnectedPhoneRetrievalTest {
             val first = fixture.engine.passageRelations(source.id, 12u)
             val firstMillis = SystemClock.elapsedRealtime() - started
             assertTrue(first.isNotEmpty())
-            assertTrue(first.all { it.verificationStatus == "contextual-match-unreviewed" })
+            assertTrue(
+                first.all {
+                    it.verificationStatus == "contextual-match-unreviewed" ||
+                        (it.verificationStatus == "source-assertions-quotes-checked" && it.evidence.size == 2)
+                },
+            )
             assertTrue(first.all { it.context.isNotEmpty() })
             val warm = SystemClock.elapsedRealtime()
             val second = fixture.engine.passageRelations(source.id, 12u)

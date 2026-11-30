@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -24,6 +25,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -35,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -44,6 +47,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.entangle.app.domain.ConnectionFeedback
 import dev.entangle.app.domain.ContextualReference
 import dev.entangle.app.domain.KnowledgeConcept
 import dev.entangle.app.domain.ReaderRelationship
@@ -67,6 +71,7 @@ fun ReferencePanel(
     onToggleOtherBooks: () -> Unit = {},
     onStopReview: () -> Unit = {},
     onRetryReview: () -> Unit = {},
+    onFeedback: ((String, ConnectionFeedback?) -> Unit)? = null,
 ) {
     val selected = state.references.find { it.id == state.selectedReferenceId }
     val sourcePassage = state.sourcePassage
@@ -164,6 +169,9 @@ fun ReferencePanel(
                 if (state.reviewRetryable) TextButton(onClick = onRetryReview) { Text("Retry") }
             }
         }
+        state.feedbackNotice?.let {
+            Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error)
+        }
         LazyColumn(
             Modifier.weight(1f, fill = false).testTag(if (selected == null) "referenceList" else "referencePreview"),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp),
@@ -188,7 +196,18 @@ fun ReferencePanel(
                         Text("No supported matches in $scope.", Modifier.padding(vertical = 12.dp))
                     }
                 selected != null ->
-                    item { RelatedPassage(selected, onOpenSource, onRelatedRelations, null, onOpenCitation, sourcePassage?.documentId) }
+                    item {
+                        RelatedPassage(
+                            selected,
+                            onOpenSource,
+                            onRelatedRelations,
+                            null,
+                            onOpenCitation,
+                            sourcePassage?.documentId,
+                            onFeedback = onFeedback,
+                            feedbackSaving = selected.id in state.feedbackSaving,
+                        )
+                    }
                 else ->
                     items(state.references, key = { it.id }) { reference ->
                         Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.medium) {
@@ -200,6 +219,8 @@ fun ReferencePanel(
                                 onOpenCitation,
                                 sourcePassage?.documentId,
                                 modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp),
+                                onFeedback = onFeedback,
+                                feedbackSaving = reference.id in state.feedbackSaving,
                             )
                         }
                     }
@@ -235,13 +256,17 @@ private fun RelatedPassage(
     onOpenCitation: (SourcePassage) -> Unit,
     currentBook: String? = null,
     modifier: Modifier = Modifier,
+    onFeedback: ((String, ConnectionFeedback?) -> Unit)? = null,
+    feedbackSaving: Boolean = false,
 ) {
     val ai = reference.reviewModel != null
+    val typed = reference.relationshipType == "TYPED_ASSERTION_CONNECTION"
     val location = reference.location.pageNumber?.let { "Page $it" } ?: "Passage ${reference.location.passageOrdinal + 1}"
     val origin = if (currentBook == reference.location.documentId) "This book" else "Other book"
     val status =
         when {
             ai -> "AI reviewed · quotes checked"
+            typed -> "$origin · Source relationships"
             currentBook != null -> "$origin · Local match"
             else -> "Local match"
         }
@@ -257,7 +282,7 @@ private fun RelatedPassage(
             Text(location, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Text(status, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-        if (ai) {
+        if (ai || typed) {
             Text(reference.explanation, Modifier.testTag("explanation-${reference.id}"), style = MaterialTheme.typography.bodyMedium)
         }
         SelectionContainer {
@@ -272,7 +297,7 @@ private fun RelatedPassage(
                     },
             )
         }
-        if (!ai && reference.explanation.isNotBlank()) {
+        if (!ai && !typed && reference.explanation.isNotBlank()) {
             val prefix = if (reference.relationshipType == "SHARED_PHRASE") "Shared phrase" else "Shared wording"
             Text(
                 "$prefix · ${reference.explanation}",
@@ -298,6 +323,27 @@ private fun RelatedPassage(
                     TextButton(onClick = {
                         onOpenCitation(citation.passage)
                     }, modifier = Modifier.testTag("openCitation-${reference.id}-$index")) { Text("Open citation [${index + 1}]") }
+                }
+            }
+        }
+        if (currentBook != null && onFeedback != null) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Useful connection?", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+                IconToggleButton(
+                    checked = reference.feedback == ConnectionFeedback.HELPFUL,
+                    onCheckedChange = { onFeedback(reference.id, if (it) ConnectionFeedback.HELPFUL else null) },
+                    enabled = !feedbackSaving,
+                    modifier = Modifier.testTag("helpful-${reference.id}"),
+                ) {
+                    Icon(Icons.Default.ThumbUp, contentDescription = "Helpful connection")
+                }
+                IconToggleButton(
+                    checked = reference.feedback == ConnectionFeedback.UNHELPFUL,
+                    onCheckedChange = { onFeedback(reference.id, if (it) ConnectionFeedback.UNHELPFUL else null) },
+                    enabled = !feedbackSaving,
+                    modifier = Modifier.testTag("unhelpful-${reference.id}"),
+                ) {
+                    Icon(Icons.Default.ThumbUp, contentDescription = "Unhelpful connection", modifier = Modifier.rotate(180f))
                 }
             }
         }

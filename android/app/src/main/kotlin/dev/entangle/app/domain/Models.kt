@@ -114,7 +114,10 @@ data class ContextualReference(
     val score: Double = 0.0,
     val citations: List<CitationEvidence> = emptyList(),
     val reviewModel: String? = null,
+    val feedback: ConnectionFeedback? = null,
 )
+
+enum class ConnectionFeedback { HELPFUL, UNHELPFUL }
 
 data class CitationEvidence(
     val passage: SourcePassage,
@@ -155,6 +158,8 @@ data class ReferencePanelState(
     val cacheHit: Boolean = false,
     val otherBooksOnly: Boolean = false,
     val reviewRetryable: Boolean = false,
+    val feedbackSaving: Set<String> = emptySet(),
+    val feedbackNotice: String? = null,
 )
 
 data class WordDefinition(
@@ -180,6 +185,21 @@ interface ReferenceRepository {
     ): List<ContextualReference>
 }
 
+interface PassageConnectionRepository {
+    suspend fun passageRelations(
+        id: String,
+        otherBooksOnly: Boolean,
+    ): List<ContextualReference>
+
+    suspend fun passageContext(id: String): List<SourcePassage>
+
+    suspend fun setConnectionFeedback(
+        source: String,
+        target: String,
+        feedback: ConnectionFeedback?,
+    )
+}
+
 interface DocumentRepository {
     suspend fun documents(): List<LibraryDocument>
 
@@ -189,6 +209,17 @@ interface DocumentRepository {
         scrollOffset: Int,
     )
 }
+
+interface DocumentIngestionProcessor {
+    suspend fun processDocument(id: String): DocumentIngestionProgress
+}
+
+data class DocumentIngestionProgress(
+    val state: String,
+    val processed: Int,
+    val total: Int,
+    val error: String?,
+)
 
 enum class SearchLens(
     val key: String,

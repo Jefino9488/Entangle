@@ -229,6 +229,7 @@ fun EntangleApp(
                                 onToggleOtherBooks = viewModel::toggleOtherBooks,
                                 onStopReview = viewModel::stopPassageReview,
                                 onRetryReview = viewModel::retryPassageReview,
+                                onConnectionFeedback = viewModel::setConnectionFeedback,
                                 onOpenSettings = { navigate(Destination.Settings) },
                                 onOpenKnowledge = openKnowledge,
                                 onSaveRelationship = viewModel::saveReaderRelationship,

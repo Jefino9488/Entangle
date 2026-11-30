@@ -100,8 +100,12 @@ fn concepts_cross_document_references_graph_and_annotations_have_real_evidence()
     assert!(references[0].passage.page_number.is_none());
     let graph = store.graph(&concept.id).unwrap();
     assert!(!graph.is_empty());
-    assert!(graph.iter().all(|e| e.relationship_type == "CO_OCCURS_WITH"
-        && e.evidence.text.to_lowercase().contains("radial nerve")));
+    assert!(graph
+        .iter()
+        .any(|e| e.relationship_type == "CO_OCCURS_WITH"));
+    assert!(graph
+        .iter()
+        .all(|e| e.evidence.text.to_lowercase().contains("radial nerve")));
     assert!(
         store
             .search("What is the radial nerve OR 'MATCH'?", None, 10)
@@ -209,7 +213,7 @@ fn migration_preserves_foundation_documents_and_unknown_schema_is_rejected() {
     old.execute_batch("INSERT INTO documents(id,title,local_path,media_type) VALUES ('d','Original','/original','text/plain'); INSERT INTO document_editions(id,document_id) VALUES ('d:initial','d'); INSERT INTO reading_positions(document_id,page_index,scroll_offset) VALUES ('d',8,321);").unwrap();
     drop(old);
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, 7);
+    assert_eq!(store.status().unwrap().schema_version, 8);
     assert_eq!(store.documents().unwrap()[0].scroll_offset, 321);
     let future = Connection::open(dir.path().join("future.sqlite")).unwrap();
     future.execute_batch("PRAGMA user_version=99;").unwrap();
@@ -230,7 +234,7 @@ fn concurrent_first_opens_migrate_the_same_database_once() {
                 scope.spawn(|| {
                     barrier.wait();
                     let store = Store::open(&path).unwrap();
-                    assert_eq!(store.status().unwrap().schema_version, 7);
+                    assert_eq!(store.status().unwrap().schema_version, 8);
                 })
             })
             .collect();
@@ -582,12 +586,231 @@ fn single_word_matches_are_rejected_and_cache_tracks_external_index_changes() {
     assert_eq!(results[0].passage.document_id, "relevant");
     assert_eq!(
         results[0].verification_status,
-        "contextual-match-unreviewed"
+        "source-assertions-quotes-checked"
     );
     assert!(!results[0].context.is_empty());
     assert!(results.iter().all(|r| r.passage.document_id != "wrong"));
     external.remove_document("relevant").unwrap();
     assert!(store.passage_relations(&source, 12).unwrap().is_empty());
+}
+
+#[test]
+fn typed_connections_join_distinct_topics_and_remember_feedback_across_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("connections.sqlite");
+    let mut store = Store::open(&db).unwrap();
+    for (id, text) in [
+        (
+            "physiology",
+            "The cerebellum coordinates voluntary movement during skilled tasks.",
+        ),
+        (
+            "research",
+            "The cerebellum regulates postural reflexes during standing.",
+        ),
+        (
+            "notes",
+            "The cerebellum controls balance throughout complex exercises.",
+        ),
+        (
+            "anatomy",
+            "A diagram depicts the cerebellum beside the brainstem.",
+        ),
+    ] {
+        register(&mut store, dir.path(), id, text);
+        finish(&mut store, id);
+    }
+    let source = store.passages("physiology", None).unwrap().remove(0);
+    let target = store.passages("research", None).unwrap().remove(0);
+    let initial = store
+        .scoped_passage_relations(&source.id, true, 10)
+        .unwrap();
+    let related = initial
+        .iter()
+        .find(|r| r.passage.id == target.id)
+        .unwrap_or_else(|| panic!("Expected a cross-source assertion connection, got {initial:?}"));
+    assert_eq!(related.relationship_type, "TYPED_ASSERTION_CONNECTION");
+    assert_eq!(related.concept_id, "c:cerebellum");
+    assert!(
+        related.explanation.contains("coordinates") && related.explanation.contains("regulates")
+    );
+    assert!(initial.iter().all(|r| r.passage.document_id != "anatomy"));
+    assert_eq!(related.evidence.len(), 2);
+    for evidence in &related.evidence {
+        assert_eq!(
+            &evidence.passage.text[evidence.start_offset as usize..evidence.end_offset as usize],
+            evidence.quote
+        );
+    }
+    let graph = store
+        .graph_overview("c:cerebellum", 1, &["REGULATES".into()], None, 16)
+        .unwrap();
+    assert_eq!(graph.edges[0].relationship_type, "REGULATES");
+
+    let mut external = Store::open(&db).unwrap();
+    external
+        .set_connection_feedback(&target.id, &source.id, Some(ConnectionFeedback::Unhelpful))
+        .unwrap();
+    let demoted = store
+        .scoped_passage_relations(&source.id, true, 10)
+        .unwrap();
+    assert_eq!(demoted.last().unwrap().passage.id, target.id);
+    assert_eq!(
+        demoted.last().unwrap().feedback,
+        Some(ConnectionFeedback::Unhelpful)
+    );
+    external
+        .set_connection_feedback(&source.id, &target.id, Some(ConnectionFeedback::Helpful))
+        .unwrap();
+    drop(store);
+    let mut reopened = Store::open(&db).unwrap();
+    assert_eq!(
+        reopened.passage_relations(&source.id, 1).unwrap()[0]
+            .passage
+            .id,
+        target.id
+    );
+    assert_eq!(
+        reopened.passage_relations(&target.id, 1).unwrap()[0].feedback,
+        Some(ConnectionFeedback::Helpful)
+    );
+    reopened
+        .set_connection_feedback(&target.id, &source.id, None)
+        .unwrap();
+    assert!(reopened
+        .passage_relations(&source.id, 10)
+        .unwrap()
+        .iter()
+        .all(|r| r.feedback.is_none()));
+
+    reopened
+        .set_connection_feedback(&target.id, &source.id, Some(ConnectionFeedback::Helpful))
+        .unwrap();
+    reopened.remove_document("research").unwrap();
+    assert_eq!(
+        reopened
+            .connection
+            .query_row("SELECT count(*) FROM connection_feedback", [], |row| row
+                .get::<_, u32>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn upgrading_and_backfilling_assertions_preserves_passages_and_annotations() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("pre-feedback.sqlite");
+    let mut store = Store::open(&db).unwrap();
+    register(
+        &mut store,
+        dir.path(),
+        "physiology",
+        "The cerebellum coordinates voluntary movement during skilled tasks.",
+    );
+    finish(&mut store, "physiology");
+    let passage = store.passages("physiology", None).unwrap().remove(0);
+    store
+        .connection
+        .execute_batch(
+            "DELETE FROM assertions WHERE provenance='deterministic-linguistic';
+         UPDATE relationships SET id='existing-relation' WHERE relationship_type='COORDINATES';
+         DROP TABLE connection_feedback;
+         DROP INDEX passages_needing_assertions;
+         ALTER TABLE passages DROP COLUMN assertions_indexed;
+         PRAGMA user_version=7;",
+        )
+        .unwrap();
+    store.connection.execute(
+        "INSERT INTO annotations(id,document_id,passage_id,page_index,kind,quote,note,color,created_at)
+         VALUES ('note','physiology',?1,0,'note','cerebellum','Keep this note','#ffffff','2026-11-30')",
+        [&passage.id],
+    ).unwrap();
+    drop(store);
+
+    let mut upgraded = Store::open(&db).unwrap();
+    assert_eq!(upgraded.status().unwrap().schema_version, 8);
+    assert_eq!(upgraded.backfill_passage_assertions(1).unwrap(), 1);
+    assert_eq!(upgraded.backfill_passage_assertions(1).unwrap(), 0);
+    assert_eq!(
+        upgraded.passages("physiology", None).unwrap()[0].id,
+        passage.id
+    );
+    assert_eq!(
+        upgraded.annotations("physiology").unwrap()[0].passage_id,
+        Some(passage.id)
+    );
+    assert!(upgraded
+        .graph("c:cerebellum")
+        .unwrap()
+        .iter()
+        .any(|edge| edge.relationship_type == "COORDINATES"));
+}
+
+#[test]
+fn repeated_votes_rerank_unrated_connections_between_those_books() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(":memory:").unwrap();
+    let text = "The cerebellum coordinates voluntary movement during skilled tasks.";
+    for id in ["source", "research", "control"] {
+        register(
+            &mut store,
+            dir.path(),
+            id,
+            &format!("{text}\n\n{text}\n\n{text}"),
+        );
+        finish(&mut store, id);
+    }
+    let origin = store.passages("source", None).unwrap();
+    let research = store.passages("research", None).unwrap();
+    let scores = |store: &Store| {
+        let results = store
+            .scoped_passage_relations(&origin[2].id, true, 16)
+            .unwrap();
+        let novel = results
+            .iter()
+            .find(|r| r.passage.id == research[2].id)
+            .unwrap();
+        assert!(novel.feedback.is_none());
+        let control = results
+            .iter()
+            .find(|r| r.passage.document_id == "control")
+            .unwrap();
+        (novel.score, control.score)
+    };
+    let baseline = scores(&store);
+    store
+        .set_connection_feedback(
+            &origin[0].id,
+            &research[0].id,
+            Some(ConnectionFeedback::Helpful),
+        )
+        .unwrap();
+    assert_eq!(scores(&store), baseline);
+    store
+        .set_connection_feedback(
+            &research[1].id,
+            &origin[1].id,
+            Some(ConnectionFeedback::Helpful),
+        )
+        .unwrap();
+    let promoted = scores(&store);
+    assert!(promoted.0 > baseline.0 && promoted.0 < baseline.0 + 0.1);
+    assert_eq!(promoted.1, baseline.1);
+    store
+        .set_connection_feedback(&origin[1].id, &research[1].id, None)
+        .unwrap();
+    assert_eq!(scores(&store), baseline);
+    for index in 0..2 {
+        store
+            .set_connection_feedback(
+                &origin[index].id,
+                &research[index].id,
+                Some(ConnectionFeedback::Unhelpful),
+            )
+            .unwrap();
+    }
+    assert!(scores(&store).0 < baseline.0);
 }
 
 #[test]
@@ -617,7 +840,7 @@ fn migration_v5_to_v6_preserves_existing_graph_and_populates_defaults() {
     drop(old);
 
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, 7);
+    assert_eq!(store.status().unwrap().schema_version, 8);
     assert_eq!(store.graph("c:solar flares").unwrap().len(), 1);
 
     let assertions = store

@@ -122,11 +122,18 @@ internal fun AssistantScreen(
                         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
-                                    "${assertion.subjectLabel} → ${assertion.predicate.lowercase().replace('_', ' ')} → ${assertion.objectLabel}",
+                                    "${assertion.subjectLabel} → ${assertion.predicate.lowercase().replace(
+                                        '_',
+                                        ' ',
+                                    )} → ${assertion.objectLabel}",
                                     style = MaterialTheme.typography.titleSmall,
                                 )
                                 if (assertion.negated) {
-                                    Text("Negated claim", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                                    Text(
+                                        "Negated claim",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
                                 }
                                 Text(
                                     "\"${assertion.excerptQuote}\"",
@@ -224,11 +231,25 @@ internal fun AssistantScreen(
                         onClick = {
                             focus.clearFocus()
                             viewModel.searchWithLens(question.trim(), state.searchLens)
-                            viewModel.askQuestion(question.trim(), useModel && state.readingSettings.aiOptInEnabled, selectedBooks.map { it.id })
+                            viewModel.askQuestion(
+                                question.trim(),
+                                useModel && state.readingSettings.aiOptInEnabled,
+                                selectedBooks.map { it.id },
+                            )
                         },
                         enabled = question.isNotBlank() && !state.assistantLoading && !state.modelImporting,
                         modifier = Modifier.testTag("assistantAsk"),
-                    ) { Text(if (useModel && state.readingSettings.aiOptInEnabled) "Ask local model" else "Explore ${state.searchLens.label}") }
+                    ) {
+                        Text(
+                            if (useModel &&
+                                state.readingSettings.aiOptInEnabled
+                            ) {
+                                "Ask local model"
+                            } else {
+                                "Explore ${state.searchLens.label}"
+                            },
+                        )
+                    }
                     if (state.assistantLoading) {
                         TextButton(onClick = viewModel::cancelAnswer) { Text("Cancel") }
                     }
@@ -245,7 +266,10 @@ internal fun AssistantScreen(
                             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                     Text(
-                                        "${assertion.subjectLabel} → ${assertion.predicate.lowercase().replace('_', ' ')} → ${assertion.objectLabel}",
+                                        "${assertion.subjectLabel} → ${assertion.predicate.lowercase().replace(
+                                            '_',
+                                            ' ',
+                                        )} → ${assertion.objectLabel}",
                                         style = MaterialTheme.typography.titleSmall,
                                         modifier = Modifier.weight(1f),
                                     )

@@ -230,6 +230,13 @@ private fun ConceptGraph(
                     item { FilterChip(depth == 2, { depth = 2 }, { Text("2 hops") }) }
                     item { FilterChip(origin == null, { origin = null }, { Text("All origins") }) }
                     item { FilterChip(origin == "deterministic", { origin = "deterministic" }, { Text("Indexed") }) }
+                    item {
+                        FilterChip(
+                            origin == "deterministic-linguistic",
+                            { origin = "deterministic-linguistic" },
+                            { Text("Source relationships") },
+                        )
+                    }
                     item { FilterChip(origin == "reader", { origin = "reader" }, { Text("Reader saved") }) }
                 }
             }
@@ -239,8 +246,9 @@ private fun ConceptGraph(
                     item { Text("No connections match these filters.") }
                 }
                 if (neighborhood.truncated) item { Text("Showing the strongest nearby connections.") }
+                val relationships = neighborhood.relationships.sortedBy { it.type == KnowledgeRelation.CO_OCCURS_WITH.name }
                 val neighbors =
-                    neighborhood.relationships
+                    relationships
                         .mapNotNull { edge ->
                             when (center.id) {
                                 edge.source.id -> edge.target
@@ -252,7 +260,7 @@ private fun ConceptGraph(
                 if (neighbors.isNotEmpty()) {
                     item { NeighborhoodMap(center, neighbors, viewModel::selectGraphConcept) }
                 }
-                items(neighborhood.relationships, key = { it.id }) { edge ->
+                items(relationships, key = { it.id }) { edge ->
                     RelationshipRow(edge, { selectedId = edge.id }, viewModel::selectGraphConcept)
                 }
             }
@@ -397,7 +405,7 @@ private fun RelationshipSources(
             items(result.items, key = { it.id }) { evidence ->
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(evidence.status.replace('-', ' ').replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.labelLarge)
-                    if (evidence.provenance !in setOf("deterministic", "reader")) {
+                    if (evidence.provenance !in setOf("deterministic", "deterministic-linguistic", "reader")) {
                         Text("Source of interpretation · ${evidence.provenance}", style = MaterialTheme.typography.labelSmall)
                     }
                     if (evidence.claim.isNotBlank() && evidence.provenance != "deterministic") Text(evidence.claim)
@@ -521,4 +529,4 @@ private fun <T> LazyListScope.loadItems(
     }
 }
 
-private val KnowledgeRelationship.title get() = "${source.label} ${type.label} ${target.label}"
+private val KnowledgeRelationship.title get() = "${source.label} $label ${target.label}"

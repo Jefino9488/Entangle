@@ -32,10 +32,13 @@ data class KnowledgeRelationship(
     val id: String,
     val source: KnowledgeConcept,
     val target: KnowledgeConcept,
-    val type: KnowledgeRelation,
+    val type: String,
     val evidenceCount: Int,
     val hasConflict: Boolean,
-)
+) {
+    val label: String
+        get() = KnowledgeRelation.entries.find { it.name == type }?.label ?: type.lowercase().replace('_', ' ')
+}
 
 data class KnowledgeNeighborhood(
     val concepts: List<KnowledgeConcept>,

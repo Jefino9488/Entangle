@@ -1,6 +1,8 @@
 package dev.entangle.app
 
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.doubleClick
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -9,6 +11,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToKey
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.platform.app.InstrumentationRegistry
@@ -17,6 +20,7 @@ import dev.entangle.app.data.IngestionWorker
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import uniffi.entangle_android.ConnectionFeedback
 import uniffi.entangle_android.Engine
 import java.io.File
 import java.util.UUID
@@ -86,7 +90,7 @@ class KnowledgeAssistantTest {
                 compose.onNodeWithTag("read-source-${expected.id}").performClick()
                 waitForTag("passage-${expected.id}")
             } finally {
-                ids.forEach { engine.removeDocument(it) }
+                engine.documents().filter { it.id in ids }.forEach { engine.removeDocument(it.id) }
                 directory.deleteRecursively()
             }
         }
@@ -136,13 +140,26 @@ class KnowledgeAssistantTest {
                 val related = engine.passageRelations(passage.id, 40u).first { it.passage.documentId == ids.last() }
                 compose.onNodeWithTag("referenceList").performScrollToKey(related.passage.id)
                 compose.onNodeWithText(titles.last()).assertExists()
+                val helpful = "helpful-${related.passage.id}"
+                compose.onNodeWithTag("referenceList").performScrollToNode(hasTestTag(helpful))
+                compose.onNodeWithTag(helpful).performClick()
+                compose.waitUntil(10_000) {
+                    engine.passageRelations(passage.id, 40u).any {
+                        it.passage.id == related.passage.id && it.feedback == ConnectionFeedback.HELPFUL
+                    }
+                }
+                compose.onNodeWithText("Close").performClick()
+                compose.onNodeWithTag("passage-${passage.id}").performTouchInput { doubleClick() }
+                waitForTag("referenceResultsReady")
+                compose.onNodeWithTag("referenceList").performScrollToNode(hasTestTag(helpful))
+                compose.onNodeWithTag(helpful).assertIsOn()
                 compose.onNodeWithText("Close").performClick()
                 compose.onNodeWithTag("readerBookSearch").performClick()
                 compose.onNodeWithTag("bookSearchQuery").performTextInput("Clinical findings")
                 compose.onNodeWithTag("switchBook-${ids.last()}").performClick()
                 compose.onNodeWithTag("readerBookSearch").assertExists()
             } finally {
-                ids.forEach { engine.removeDocument(it) }
+                engine.documents().filter { it.id in ids }.forEach { engine.removeDocument(it.id) }
                 directory.deleteRecursively()
             }
         }

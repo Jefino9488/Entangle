@@ -170,6 +170,21 @@ pub struct ReferenceRecord {
     pub verification_status: String,
     pub context: Vec<PassageRecord>,
     pub score: f64,
+    pub evidence: Vec<ReferenceEvidenceRecord>,
+    pub feedback: Option<ConnectionFeedback>,
+}
+#[derive(uniffi::Record)]
+pub struct ReferenceEvidenceRecord {
+    pub passage: PassageRecord,
+    pub quote: String,
+    pub start_offset: u32,
+    pub end_offset: u32,
+    pub from_reading_passage: bool,
+}
+#[derive(uniffi::Enum)]
+pub enum ConnectionFeedback {
+    Helpful,
+    Unhelpful,
 }
 #[derive(uniffi::Record)]
 pub struct GraphEdgeRecord {
@@ -443,6 +458,21 @@ impl From<core::Reference> for ReferenceRecord {
             verification_status: r.verification_status,
             context: r.context.into_iter().map(Into::into).collect(),
             score: r.score,
+            evidence: r
+                .evidence
+                .into_iter()
+                .map(|e| ReferenceEvidenceRecord {
+                    passage: e.passage.into(),
+                    quote: e.quote,
+                    start_offset: e.start_offset,
+                    end_offset: e.end_offset,
+                    from_reading_passage: e.from_reading_passage,
+                })
+                .collect(),
+            feedback: r.feedback.map(|vote| match vote {
+                core::ConnectionFeedback::Helpful => ConnectionFeedback::Helpful,
+                core::ConnectionFeedback::Unhelpful => ConnectionFeedback::Unhelpful,
+            }),
         }
     }
 }
@@ -765,6 +795,23 @@ impl Engine {
             .into_iter()
             .map(Into::into)
             .collect())
+    }
+    pub fn set_connection_feedback(
+        &self,
+        source: String,
+        target: String,
+        feedback: Option<ConnectionFeedback>,
+    ) -> Result<(), EngineError> {
+        let vote = feedback.map(|feedback| match feedback {
+            ConnectionFeedback::Helpful => core::ConnectionFeedback::Helpful,
+            ConnectionFeedback::Unhelpful => core::ConnectionFeedback::Unhelpful,
+        });
+        Ok(self
+            .lock()?
+            .set_connection_feedback(&source, &target, vote)?)
+    }
+    pub fn backfill_passage_assertions(&self, limit: u32) -> Result<u32, EngineError> {
+        Ok(self.lock()?.backfill_passage_assertions(limit)?)
     }
     pub fn process_document(
         &self,
@@ -1170,7 +1217,7 @@ mod tests {
         .unwrap();
 
         let engine = Engine::open(db.to_string_lossy().into_owned()).unwrap();
-        assert_eq!(engine.status().unwrap().schema_version, 7);
+        assert_eq!(engine.status().unwrap().schema_version, 8);
 
         engine
             .register_document(

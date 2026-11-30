@@ -23,6 +23,7 @@ import dev.entangle.app.data.loadPdfPassageBounds
 import dev.entangle.app.data.loadPdfWord
 import dev.entangle.app.data.lookupWordPattern
 import dev.entangle.app.domain.AssistantAnswer
+import dev.entangle.app.domain.ConnectionFeedback
 import dev.entangle.app.domain.ContextualReference
 import dev.entangle.app.domain.DocumentSection
 import dev.entangle.app.domain.KnowledgeConcept
@@ -31,6 +32,7 @@ import dev.entangle.app.domain.LibraryCategory
 import dev.entangle.app.domain.LibraryDocument
 import dev.entangle.app.domain.OpenRouterModel
 import dev.entangle.app.domain.OpenRouterSettings
+import dev.entangle.app.domain.PassageConnectionRepository
 import dev.entangle.app.domain.PassageLink
 import dev.entangle.app.domain.ReaderAnnotation
 import dev.entangle.app.domain.ReaderRelationship
@@ -49,6 +51,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.yield
 import uniffi.entangle_android.cancelLocalGeneration
 
 // Domain state contains actual library records only; no fixture documents or concepts.
@@ -101,6 +104,7 @@ class EntangleViewModel(
     private val savedState: SavedStateHandle,
 ) : AndroidViewModel(application) {
     private val repository = LocalLibraryRepository(application)
+    private val passageConnections: PassageConnectionRepository = repository
     private val preferences = ReadingPreferences(application)
     private val dictionary = WordDictionary(application.assets)
     private val openRouterPreferences = OpenRouterPreferences(application)
@@ -123,8 +127,23 @@ class EntangleViewModel(
     private var linksJob: Job? = null
     private var openRouterJob: Job? = null
     private val positionMutex = Mutex()
+    private val connectionMutex = Mutex()
+    private val feedbackWrites = mutableSetOf<Set<String>>()
 
     init {
+        viewModelScope.launch {
+            handleErrors {
+                val firstBatch = repository.backfillPassageAssertions()
+                var processed = firstBatch
+                while (processed == 32) {
+                    yield()
+                    processed = repository.backfillPassageAssertions()
+                }
+                if (firstBatch > 0) {
+                    mutableState.update { it.copy(knowledgeRevision = it.knowledgeRevision + 1) }
+                }
+            }
+        }
         viewModelScope.launch {
             handleErrors {
                 val status = repository.status()
@@ -381,6 +400,7 @@ class EntangleViewModel(
                         isLoading = true,
                         sourcePassage = passage,
                         otherBooksOnly = otherBooksOnly,
+                        feedbackSaving = feedbackWrites.filter { passage.id in it }.map { (it - passage.id).single() }.toSet(),
                     ),
             )
         }
@@ -388,21 +408,79 @@ class EntangleViewModel(
             viewModelScope.launch {
                 try {
                     val started = android.os.SystemClock.elapsedRealtime()
-                    val references = repository.passageRelations(passage.id, otherBooksOnly)
-                    val elapsed = android.os.SystemClock.elapsedRealtime() - started
-                    val configuration = mutableState.value.openRouter
-                    val reviewing =
-                        configuration.enabled && configuration.hasKey && configuration.modelId.isNotBlank() && references.isNotEmpty()
-                    updateReferencePanel {
-                        it.copy(references = references, isLoading = false, reviewLoading = reviewing, retrievalMillis = elapsed)
-                    }
-                    if (reviewing) reviewReferences(passage, references)
+                    val reviewCandidates =
+                        connectionMutex.withLock {
+                            val references = passageConnections.passageRelations(passage.id, otherBooksOnly)
+                            val elapsed = android.os.SystemClock.elapsedRealtime() - started
+                            val configuration = mutableState.value.openRouter
+                            val candidates =
+                                if (configuration.enabled && configuration.hasKey && configuration.modelId.isNotBlank()) {
+                                    references.filter {
+                                        it.citations.isEmpty() && it.feedback != ConnectionFeedback.UNHELPFUL
+                                    }
+                                } else {
+                                    emptyList()
+                                }
+                            updateReferencePanel {
+                                it.copy(
+                                    references = references,
+                                    isLoading = false,
+                                    reviewLoading = candidates.isNotEmpty(),
+                                    retrievalMillis = elapsed,
+                                )
+                            }
+                            candidates
+                        }
+                    if (reviewCandidates.isNotEmpty()) reviewReferences(passage, reviewCandidates)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
                     updateReferencePanel { it.copy(isLoading = false, error = "Could not retrieve passage connections.") }
                 }
             }
+    }
+
+    fun setConnectionFeedback(
+        target: String,
+        feedback: ConnectionFeedback?,
+    ) {
+        val panel = mutableState.value.referencePanel ?: return
+        val source = panel.sourcePassage?.id ?: return
+        if (source == target || panel.references.none { it.id == target }) return
+        val pair = setOf(source, target)
+        if (!feedbackWrites.add(pair)) return
+        mutableState.update {
+            it.copy(referencePanel = panel.copy(feedbackSaving = panel.feedbackSaving + target, feedbackNotice = null))
+        }
+        viewModelScope.launch {
+            try {
+                connectionMutex.withLock {
+                    passageConnections.setConnectionFeedback(source, target, feedback)
+                    updateFeedbackPanel(pair) { current, related ->
+                        current.copy(references = current.references.map { if (it.id == related) it.copy(feedback = feedback) else it })
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                updateFeedbackPanel(pair) { current, _ -> current.copy(feedbackNotice = "Could not save connection feedback.") }
+            } finally {
+                feedbackWrites.remove(pair)
+                updateFeedbackPanel(pair) { current, related -> current.copy(feedbackSaving = current.feedbackSaving - related) }
+            }
+        }
+    }
+
+    private fun updateFeedbackPanel(
+        pair: Set<String>,
+        update: (ReferencePanelState, String) -> ReferencePanelState,
+    ) {
+        mutableState.update { state ->
+            val panel = state.referencePanel ?: return@update state
+            val source = panel.sourcePassage?.id ?: return@update state
+            if (source !in pair) return@update state
+            state.copy(referencePanel = update(panel, (pair - source).single()))
+        }
     }
 
     fun stopPassageReview() {
@@ -423,12 +501,13 @@ class EntangleViewModel(
     fun retryPassageReview() {
         val panel = mutableState.value.referencePanel ?: return
         val source = panel.sourcePassage ?: return
-        if (!panel.reviewRetryable || panel.reviewLoading || panel.references.isEmpty()) return
+        val candidates = panel.references.filter { it.citations.isEmpty() && it.feedback != ConnectionFeedback.UNHELPFUL }
+        if (!panel.reviewRetryable || panel.reviewLoading || candidates.isEmpty()) return
         referenceJob?.cancel()
         mutableState.update {
             it.copy(referencePanel = panel.copy(reviewLoading = true, reviewNotice = null, reviewRetryable = false))
         }
-        referenceJob = viewModelScope.launch { reviewReferences(source, panel.references) }
+        referenceJob = viewModelScope.launch { reviewReferences(source, candidates) }
     }
 
     private suspend fun reviewReferences(
@@ -436,11 +515,11 @@ class EntangleViewModel(
         references: List<ContextualReference>,
     ) {
         try {
-            val review = openRouterConnector.review(passage, repository.passageContext(passage.id), references)
+            val review = openRouterConnector.review(passage, passageConnections.passageContext(passage.id), references)
             val reviewedById = review.references.associateBy { it.id }
             updateReferencePanel {
                 it.copy(
-                    references = references.map { local -> reviewedById[local.id] ?: local },
+                    references = it.references.map { local -> reviewedById[local.id]?.copy(feedback = local.feedback) ?: local },
                     reviewLoading = false,
                     cacheHit = review.cached,
                     reviewNotice = if (reviewedById.isEmpty()) "AI found no supported explanation." else null,

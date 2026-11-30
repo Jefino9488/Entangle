@@ -7,6 +7,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -66,6 +68,35 @@ class ReferenceLayoutTest {
     @Test fun compactSheetPreviewAndDismissPreserveReaderScroll() = verifyLayout(WindowWidthSizeClass.Compact)
 
     @Test fun expandedSheetPreviewAndDismissPreserveReaderScroll() = verifyLayout(WindowWidthSizeClass.Expanded)
+
+    @Test fun connectionThumbsAreMutuallyExclusiveAndCanBeCleared() {
+        NativeSourceFixture().use { fixture ->
+            val source = fixture.passages(fixture.primaryId).first()
+            val reference = fixture.references().first()
+            val state = mutableStateOf(ReferencePanelState("Connections", listOf(reference), null, sourcePassage = source))
+            compose.setContent {
+                MaterialTheme {
+                    ReferencePanel(
+                        state.value,
+                        {},
+                        {},
+                        {},
+                        Modifier.heightIn(max = 450.dp),
+                        onFeedback = { id, vote ->
+                            state.value = state.value.copy(references = listOf(reference.copy(feedback = vote)))
+                            assertEquals(reference.id, id)
+                        },
+                    )
+                }
+            }
+            val helpful = compose.onNodeWithTag("helpful-${reference.id}")
+            val unhelpful = compose.onNodeWithTag("unhelpful-${reference.id}")
+            helpful.assertIsOff().performClick().assertIsOn()
+            unhelpful.assertIsOff().performClick().assertIsOn()
+            helpful.assertIsOff()
+            unhelpful.performClick().assertIsOff()
+        }
+    }
 
     private fun verifyLayout(width: WindowWidthSizeClass) {
         NativeSourceFixture().use { fixture ->
