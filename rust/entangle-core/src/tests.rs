@@ -21,6 +21,8 @@ fn register_file(store: &mut Store, path: &Path, id: &str, media: &str) {
             error: None,
             category_id: None,
             last_read_at: None,
+            suggested_category_id: None,
+            classification_confidence: 0.0,
         })
         .unwrap();
 }
@@ -207,7 +209,7 @@ fn migration_preserves_foundation_documents_and_unknown_schema_is_rejected() {
     old.execute_batch("INSERT INTO documents(id,title,local_path,media_type) VALUES ('d','Original','/original','text/plain'); INSERT INTO document_editions(id,document_id) VALUES ('d:initial','d'); INSERT INTO reading_positions(document_id,page_index,scroll_offset) VALUES ('d',8,321);").unwrap();
     drop(old);
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, 6);
+    assert_eq!(store.status().unwrap().schema_version, 7);
     assert_eq!(store.documents().unwrap()[0].scroll_offset, 321);
     let future = Connection::open(dir.path().join("future.sqlite")).unwrap();
     future.execute_batch("PRAGMA user_version=99;").unwrap();
@@ -228,7 +230,7 @@ fn concurrent_first_opens_migrate_the_same_database_once() {
                 scope.spawn(|| {
                     barrier.wait();
                     let store = Store::open(&path).unwrap();
-                    assert_eq!(store.status().unwrap().schema_version, 6);
+                    assert_eq!(store.status().unwrap().schema_version, 7);
                 })
             })
             .collect();
@@ -615,7 +617,7 @@ fn migration_v5_to_v6_preserves_existing_graph_and_populates_defaults() {
     drop(old);
 
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, 6);
+    assert_eq!(store.status().unwrap().schema_version, 7);
     assert_eq!(store.graph("c:solar flares").unwrap().len(), 1);
 
     let assertions = store
@@ -1481,4 +1483,107 @@ fn shortest_path_respects_asymmetric_direction_colliders_and_symmetric_reversals
         reverse_unfiltered.edges[0].relationship_type,
         "CO_OCCURS_WITH"
     );
+}
+
+#[test]
+fn knowledge_engine_v1_domains_autoclassification_acronyms_and_lenses() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path().join("ke_v1.sqlite")).unwrap();
+
+    // 1. Data-driven domain profiles (built-in + custom)
+    let profiles = store.domain_profiles().unwrap();
+    assert!(profiles.iter().any(|p| p.id == "medical"));
+    assert!(profiles.iter().any(|p| p.id == "engineering"));
+
+    store
+        .create_domain_profile(
+            "physics",
+            "Physics",
+            "Quantum mechanics and thermodynamics",
+            &[DomainCategoryTemplate {
+                name: "Quantum Mechanics".into(),
+                keywords: vec![
+                    "wavefunction".into(),
+                    "hamiltonian".into(),
+                    "eigenstate".into(),
+                ],
+            }],
+            &DomainHints {
+                relationship_vocab: vec!["governs".into(), "commutes_with".into()],
+                search_lens_default: Some("ConceptualClarity".into()),
+            },
+        )
+        .unwrap();
+    store.apply_domain_profile("medical").unwrap();
+    assert!(store
+        .categories()
+        .unwrap()
+        .iter()
+        .any(|c| c.name == "Physiology"));
+
+    // 2. Document ingestion + acronym resolution + semantic assertion extraction + auto-classification
+    let path = dir.path().join("physiology.txt");
+    std::fs::write(
+        &path,
+        "Motor Physiology and Homeostasis. The Central Nervous System (CNS) coordinates voluntary movement. The cerebellum regulates balance and motor coordination. Damage to the cerebellum may cause ataxia.",
+    )
+    .unwrap();
+    store
+        .register(&Document {
+            id: "doc-phys".into(),
+            title: "Physiology of Homeostasis and Motor Regulation".into(),
+            local_path: path.to_string_lossy().into(),
+            media_type: "text/plain".into(),
+            page_index: 0,
+            scroll_offset: 0,
+            ingestion_state: "pending".into(),
+            indexed_passages: 0,
+            error: None,
+            category_id: None,
+            last_read_at: None,
+            suggested_category_id: None,
+            classification_confidence: 0.0,
+        })
+        .unwrap();
+    finish(&mut store, "doc-phys");
+
+    let doc = store.document("doc-phys").unwrap();
+    // Should auto-classify into Physiology or suggest it with high confidence
+    assert!(doc.category_id.is_some() || doc.suggested_category_id.is_some());
+
+    // 3. Multi-lens search
+    let occurrences = store
+        .search_with_lens("cerebellum", SearchLens::Occurrences, None, 10)
+        .unwrap();
+    assert!(!occurrences.occurrences.is_empty());
+
+    let conceptual = store
+        .search_with_lens("cerebellum", SearchLens::ConceptualClarity, None, 10)
+        .unwrap();
+    assert!(
+        !conceptual.concept_matches.is_empty(),
+        "concepts: {:?}",
+        store.concepts("", 50).unwrap()
+    );
+    assert!(!conceptual.semantic_assertions.is_empty());
+    assert!(conceptual
+        .semantic_assertions
+        .iter()
+        .any(|a| a.predicate != "CO_OCCURS_WITH"));
+
+    // 4. Review lifecycle for AI-proposed assertions
+    let p_id = "doc-phys:p:0".to_string();
+    store
+        .save_inferred_assertion(&InferredAssertionInput {
+            source_concept_name: "cerebellum".into(),
+            target_concept_name: "voluntary movement".into(),
+            relationship_type: "SUPPORTS".into(),
+            passage_id: p_id,
+            excerpt_quote: "The cerebellum regulates balance and motor coordination.".into(),
+            claim_summary: "Cerebellum supports motor coordination.".into(),
+            provenance: "ai-openrouter".into(),
+            verification_status: "ai-proposed".into(),
+            confidence: 0.9,
+        })
+        .unwrap();
 }

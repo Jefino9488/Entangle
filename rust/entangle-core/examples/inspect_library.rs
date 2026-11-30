@@ -17,6 +17,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             error: None,
             category_id: None,
             last_read_at: None,
+            suggested_category_id: None,
+            classification_confidence: 0.0,
         })?;
         let start = Instant::now();
         loop {

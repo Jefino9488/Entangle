@@ -87,6 +87,13 @@ data class AppState(
     val openRouterLoading: Boolean = false,
     val openRouterKeySaving: Boolean = false,
     val openRouterNotice: String? = null,
+    val domainProfiles: List<dev.entangle.app.domain.DomainProfile> = emptyList(),
+    val knowledgeScopes: List<dev.entangle.app.domain.KnowledgeScope> = emptyList(),
+    val activeScopeId: String? = null,
+    val searchLens: dev.entangle.app.domain.SearchLens = dev.entangle.app.domain.SearchLens.ConceptualClarity,
+    val multiLensResult: dev.entangle.app.domain.MultiLensSearchResult? = null,
+    val multiLensLoading: Boolean = false,
+    val pendingReviews: List<dev.entangle.app.domain.SemanticAssertion> = emptyList(),
 )
 
 class EntangleViewModel(
@@ -124,10 +131,16 @@ class EntangleViewModel(
                 val documents = repository.documents()
                 val model = repository.modelInfo()
                 val categories = repository.categories()
+                val profiles = repository.domainProfiles()
+                val scopes = repository.knowledgeScopes()
+                val reviews = repository.pendingReviewAssertions()
                 mutableState.update {
                     it.copy(
                         documents = documents,
                         categories = categories,
+                        domainProfiles = profiles,
+                        knowledgeScopes = scopes,
+                        pendingReviews = reviews,
                         model = model,
                         loading = false,
                         engineSummary =
@@ -891,6 +904,160 @@ class EntangleViewModel(
     }
 
     fun dismissError() = mutableState.update { it.copy(error = null) }
+
+    fun completeOnboarding(
+        domainId: String,
+        aiOptIn: Boolean,
+    ) {
+        viewModelScope.launch {
+            handleErrors {
+                repository.applyDomainProfile(domainId)
+                val profiles = repository.domainProfiles()
+                val categories = repository.categories()
+                val scopes = repository.knowledgeScopes()
+                val updatedSettings =
+                    mutableState.value.readingSettings.copy(
+                        onboardingCompleted = true,
+                        activeDomainId = domainId,
+                        aiOptInEnabled = aiOptIn,
+                    )
+                preferences.save(updatedSettings)
+                mutableState.update {
+                    it.copy(
+                        readingSettings = updatedSettings,
+                        domainProfiles = profiles,
+                        categories = categories,
+                        knowledgeScopes = scopes,
+                    )
+                }
+            }
+        }
+    }
+
+    fun applyDomainProfile(domainId: String) {
+        viewModelScope.launch {
+            handleErrors {
+                repository.applyDomainProfile(domainId)
+                val profiles = repository.domainProfiles()
+                val categories = repository.categories()
+                val scopes = repository.knowledgeScopes()
+                val updatedSettings = mutableState.value.readingSettings.copy(activeDomainId = domainId)
+                preferences.save(updatedSettings)
+                mutableState.update {
+                    it.copy(
+                        readingSettings = updatedSettings,
+                        domainProfiles = profiles,
+                        categories = categories,
+                        knowledgeScopes = scopes,
+                    )
+                }
+            }
+        }
+    }
+
+    fun setAiOptIn(enabled: Boolean) {
+        val updated = mutableState.value.readingSettings.copy(aiOptInEnabled = enabled)
+        preferences.save(updated)
+        mutableState.update { it.copy(readingSettings = updated) }
+    }
+
+    fun createCustomDomainProfile(
+        name: String,
+        description: String,
+        categoriesCsv: String,
+        vocabCsv: String,
+    ) {
+        val trimmedName = name.trim()
+        if (trimmedName.isBlank()) return
+        val id = "custom:${trimmedName.lowercase().replace(Regex("[^a-z0-9]+"), "-")}"
+        val categories =
+            categoriesCsv
+                .split(',')
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .map { cat ->
+                    dev.entangle.app.domain.DomainCategoryTemplate(
+                        name = cat,
+                        keywords = cat.lowercase().split(Regex("\\s+")).filter { it.length >= 3 },
+                    )
+                }
+        val vocab =
+            vocabCsv
+                .split(',')
+                .map { it.trim().lowercase().replace(' ', '_') }
+                .filter { it.isNotBlank() }
+        viewModelScope.launch {
+            handleErrors {
+                repository.createDomainProfile(id, trimmedName, description.trim(), categories, vocab)
+                repository.applyDomainProfile(id)
+                val profiles = repository.domainProfiles()
+                val cats = repository.categories()
+                val scopes = repository.knowledgeScopes()
+                val updated = mutableState.value.readingSettings.copy(activeDomainId = id)
+                preferences.save(updated)
+                mutableState.update {
+                    it.copy(
+                        readingSettings = updated,
+                        domainProfiles = profiles,
+                        categories = cats,
+                        knowledgeScopes = scopes,
+                    )
+                }
+            }
+        }
+    }
+
+    fun setSearchLens(lens: dev.entangle.app.domain.SearchLens) {
+        mutableState.update { it.copy(searchLens = lens) }
+        val currentQuery = mutableState.value.multiLensResult?.query
+        if (!currentQuery.isNullOrBlank()) {
+            searchWithLens(currentQuery, lens)
+        }
+    }
+
+    fun setActiveScope(scopeId: String?) {
+        mutableState.update { it.copy(activeScopeId = scopeId) }
+    }
+
+    fun searchWithLens(
+        query: String,
+        lens: dev.entangle.app.domain.SearchLens = mutableState.value.searchLens,
+    ) {
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) {
+            mutableState.update { it.copy(multiLensResult = null, multiLensLoading = false) }
+            return
+        }
+        searchJob?.cancel()
+        mutableState.update { it.copy(multiLensLoading = true, searchLens = lens) }
+        searchJob =
+            viewModelScope.launch {
+                handleErrors {
+                    val res = repository.searchWithLens(trimmed, lens, mutableState.value.activeScopeId)
+                    mutableState.update { it.copy(multiLensResult = res) }
+                }
+                mutableState.update { it.copy(multiLensLoading = false) }
+            }
+    }
+
+    fun reviewAssertion(
+        assertionId: String,
+        decision: String,
+        notes: String = "",
+    ) {
+        viewModelScope.launch {
+            handleErrors {
+                repository.reviewAssertion(assertionId, decision, notes)
+                val reviews = repository.pendingReviewAssertions()
+                mutableState.update {
+                    it.copy(
+                        pendingReviews = reviews,
+                        knowledgeRevision = it.knowledgeRevision + 1,
+                    )
+                }
+            }
+        }
+    }
 
     private suspend fun handleErrors(block: suspend () -> Unit) {
         try {

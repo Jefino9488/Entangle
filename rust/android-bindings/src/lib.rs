@@ -43,6 +43,75 @@ pub struct DocumentRecord {
     pub error: Option<String>,
     pub category_id: Option<String>,
     pub last_read_at: Option<String>,
+    pub suggested_category_id: Option<String>,
+    pub classification_confidence: f64,
+}
+
+#[derive(uniffi::Record)]
+pub struct DomainCategoryTemplateRecord {
+    pub name: String,
+    pub keywords: Vec<String>,
+}
+
+#[derive(uniffi::Record)]
+pub struct DomainProfileRecord {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub default_categories: Vec<DomainCategoryTemplateRecord>,
+    pub relationship_vocab: Vec<String>,
+    pub search_lens_default: Option<String>,
+    pub is_active: bool,
+    pub is_builtin: bool,
+}
+
+#[derive(uniffi::Record)]
+pub struct KnowledgeScopeRecord {
+    pub id: String,
+    pub domain_id: Option<String>,
+    pub name: String,
+    pub scope_type: String,
+    pub parent_id: Option<String>,
+}
+
+#[derive(uniffi::Record)]
+pub struct ClassificationResultRecord {
+    pub document_id: String,
+    pub assigned_category_id: Option<String>,
+    pub suggested_category_id: Option<String>,
+    pub suggested_category_name: Option<String>,
+    pub confidence: f64,
+    pub reason: String,
+}
+
+#[derive(uniffi::Record)]
+pub struct SemanticAssertionRecord {
+    pub id: String,
+    pub subject_id: String,
+    pub subject_label: String,
+    pub predicate: String,
+    pub object_id: String,
+    pub object_label: String,
+    pub modality: String,
+    pub negated: bool,
+    pub review_status: String,
+    pub provenance: String,
+    pub confidence: f64,
+    pub claim_summary: String,
+    pub document_id: String,
+    pub document_title: String,
+    pub passage_id: String,
+    pub page_number: Option<u32>,
+    pub excerpt_quote: String,
+}
+
+#[derive(uniffi::Record)]
+pub struct MultiLensSearchRecord {
+    pub lens: String,
+    pub query: String,
+    pub occurrences: Vec<PassageRecord>,
+    pub concept_matches: Vec<ConceptRecord>,
+    pub semantic_assertions: Vec<SemanticAssertionRecord>,
 }
 #[derive(uniffi::Record)]
 pub struct CategoryRecord {
@@ -245,6 +314,75 @@ impl From<core::Document> for DocumentRecord {
             error: d.error,
             category_id: d.category_id,
             last_read_at: d.last_read_at,
+            suggested_category_id: d.suggested_category_id,
+            classification_confidence: d.classification_confidence,
+        }
+    }
+}
+impl From<core::DomainProfile> for DomainProfileRecord {
+    fn from(p: core::DomainProfile) -> Self {
+        Self {
+            id: p.id,
+            name: p.name,
+            description: p.description,
+            default_categories: p
+                .default_categories
+                .into_iter()
+                .map(|c| DomainCategoryTemplateRecord {
+                    name: c.name,
+                    keywords: c.keywords,
+                })
+                .collect(),
+            relationship_vocab: p.hints.relationship_vocab,
+            search_lens_default: p.hints.search_lens_default,
+            is_active: p.is_active,
+            is_builtin: p.is_builtin,
+        }
+    }
+}
+impl From<core::KnowledgeScope> for KnowledgeScopeRecord {
+    fn from(s: core::KnowledgeScope) -> Self {
+        Self {
+            id: s.id,
+            domain_id: s.domain_id,
+            name: s.name,
+            scope_type: s.scope_type,
+            parent_id: s.parent_id,
+        }
+    }
+}
+impl From<core::ClassificationResult> for ClassificationResultRecord {
+    fn from(c: core::ClassificationResult) -> Self {
+        Self {
+            document_id: c.document_id,
+            assigned_category_id: c.assigned_category_id,
+            suggested_category_id: c.suggested_category_id,
+            suggested_category_name: c.suggested_category_name,
+            confidence: c.confidence,
+            reason: c.reason,
+        }
+    }
+}
+impl From<core::SemanticAssertionItem> for SemanticAssertionRecord {
+    fn from(a: core::SemanticAssertionItem) -> Self {
+        Self {
+            id: a.id,
+            subject_id: a.subject_id,
+            subject_label: a.subject_label,
+            predicate: a.predicate,
+            object_id: a.object_id,
+            object_label: a.object_label,
+            modality: a.modality,
+            negated: a.negated,
+            review_status: a.review_status,
+            provenance: a.provenance,
+            confidence: a.confidence,
+            claim_summary: a.claim_summary,
+            document_id: a.document_id,
+            document_title: a.document_title,
+            passage_id: a.passage_id,
+            page_number: a.page_number,
+            excerpt_quote: a.excerpt_quote,
         }
     }
 }
@@ -505,6 +643,8 @@ impl Engine {
             error: None,
             category_id: None,
             last_read_at: None,
+            suggested_category_id: None,
+            classification_confidence: 0.0,
         })?;
         Ok(())
     }
@@ -901,6 +1041,100 @@ impl Engine {
         self.lock()?.remove_document(&document_id)?;
         Ok(())
     }
+    pub fn domain_profiles(&self) -> Result<Vec<DomainProfileRecord>, EngineError> {
+        Ok(self
+            .lock()?
+            .domain_profiles()?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+    pub fn apply_domain_profile(&self, profile_id: String) -> Result<(), EngineError> {
+        self.lock()?.apply_domain_profile(&profile_id)?;
+        Ok(())
+    }
+    pub fn create_domain_profile(
+        &self,
+        id: String,
+        name: String,
+        description: String,
+        categories: Vec<DomainCategoryTemplateRecord>,
+        relationship_vocab: Vec<String>,
+    ) -> Result<DomainProfileRecord, EngineError> {
+        let templates: Vec<core::DomainCategoryTemplate> = categories
+            .into_iter()
+            .map(|c| core::DomainCategoryTemplate {
+                name: c.name,
+                keywords: c.keywords,
+            })
+            .collect();
+        let hints = core::DomainHints {
+            relationship_vocab,
+            search_lens_default: Some("ConceptualClarity".into()),
+        };
+        Ok(self
+            .lock()?
+            .create_domain_profile(&id, &name, &description, &templates, &hints)?
+            .into())
+    }
+    pub fn knowledge_scopes(&self) -> Result<Vec<KnowledgeScopeRecord>, EngineError> {
+        Ok(self
+            .lock()?
+            .knowledge_scopes()?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+    pub fn classify_document(
+        &self,
+        document_id: String,
+    ) -> Result<ClassificationResultRecord, EngineError> {
+        Ok(self.lock()?.classify_document(&document_id)?.into())
+    }
+    pub fn search_with_lens(
+        &self,
+        query: String,
+        lens: String,
+        scope_id: Option<String>,
+        limit: u32,
+    ) -> Result<MultiLensSearchRecord, EngineError> {
+        let parsed_lens = core::SearchLens::parse(&lens);
+        let result =
+            self.lock()?
+                .search_with_lens(&query, parsed_lens, scope_id.as_deref(), limit)?;
+        Ok(MultiLensSearchRecord {
+            lens: result.lens.as_str().into(),
+            query: result.query,
+            occurrences: result.occurrences.into_iter().map(Into::into).collect(),
+            concept_matches: result.concept_matches.into_iter().map(Into::into).collect(),
+            semantic_assertions: result
+                .semantic_assertions
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+        })
+    }
+    pub fn pending_review_assertions(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<SemanticAssertionRecord>, EngineError> {
+        Ok(self
+            .lock()?
+            .pending_review_assertions(limit)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+    pub fn review_assertion(
+        &self,
+        assertion_id: String,
+        decision: String,
+        notes: String,
+    ) -> Result<(), EngineError> {
+        self.lock()?
+            .review_assertion(&assertion_id, &decision, &notes)?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -936,7 +1170,7 @@ mod tests {
         .unwrap();
 
         let engine = Engine::open(db.to_string_lossy().into_owned()).unwrap();
-        assert_eq!(engine.status().unwrap().schema_version, 6);
+        assert_eq!(engine.status().unwrap().schema_version, 7);
 
         engine
             .register_document(

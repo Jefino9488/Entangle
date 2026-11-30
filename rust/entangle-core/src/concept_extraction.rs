@@ -105,11 +105,86 @@ pub fn extract_keyphrases_upgraded_n(text: &str, limit: usize) -> Vec<BenchmarkK
             mentions,
             score: item.score,
         });
-        if results.len() >= limit {
+        if results.len() >= limit.saturating_mul(3) {
             break;
         }
     }
 
+    // Structural acronym/abbreviation pairing (domain-agnostic)
+    let acronym_pairs = extract_acronym_pairs(text, &passage_tokens);
+    let mut paired_acronyms = BTreeSet::new();
+    for (full_canonical, full_label, acronym_lower, acronym_mentions) in acronym_pairs {
+        paired_acronyms.insert(acronym_lower.clone());
+        if let Some(existing) = results
+            .iter_mut()
+            .find(|item| item.canonical == full_canonical)
+        {
+            if !existing
+                .aliases
+                .iter()
+                .any(|a| a.eq_ignore_ascii_case(&acronym_lower))
+            {
+                existing.aliases.push(acronym_lower);
+            }
+            for span in acronym_mentions {
+                if !existing.mentions.contains(&span) {
+                    existing.mentions.push(span);
+                }
+            }
+            existing.mentions.sort_unstable();
+        } else if !seen_canonicals.contains(&full_canonical) {
+            let full_tokens: Vec<String> = full_canonical
+                .split_whitespace()
+                .map(str::to_string)
+                .collect();
+            let (mut mentions, mut aliases) =
+                resolve_phrase_spans(text, &passage_tokens, &full_tokens);
+            for span in acronym_mentions {
+                if !mentions.contains(&span) {
+                    mentions.push(span);
+                }
+            }
+            mentions.sort_unstable();
+            if !aliases
+                .iter()
+                .any(|a| a.eq_ignore_ascii_case(&acronym_lower))
+            {
+                aliases.push(acronym_lower);
+            }
+            if !mentions.is_empty() {
+                seen_canonicals.insert(full_canonical.clone());
+                results.push(BenchmarkKeyphrase {
+                    canonical: full_canonical,
+                    label: full_label,
+                    aliases,
+                    mentions,
+                    score: 0.05,
+                });
+            }
+        }
+    }
+
+    // Remove standalone acronym concepts that were paired with their expanded full phrase
+    results.retain(|item| !paired_acronyms.contains(&item.canonical));
+
+    // Sub-phrase subsumption: drop shorter fragments whose mentions are all contained in a longer phrase
+    let snapshot: Vec<(String, Vec<(u32, u32)>)> = results
+        .iter()
+        .map(|item| (item.canonical.clone(), item.mentions.clone()))
+        .collect();
+    results.retain(|item| {
+        let word_len = item.canonical.split_whitespace().count();
+        let all_contained = item.mentions.iter().all(|(s, e)| {
+            snapshot.iter().any(|(other_canon, other_mentions)| {
+                other_canon != &item.canonical
+                    && other_canon.split_whitespace().count() > word_len
+                    && other_mentions.iter().any(|(os, oe)| *os <= *s && *e <= *oe)
+            })
+        });
+        !all_contained
+    });
+
+    results.truncate(limit);
     results
 }
 
@@ -304,7 +379,235 @@ fn stopwords() -> &'static BTreeSet<&'static str> {
     WORDS.get_or_init(|| STOPWORDS.split_whitespace().collect())
 }
 
-const STOPWORDS: &str = "note notes term terms example examples figure figures table tables page chapter due occur occurs common a about above across after again against all also am an and any are around as at be because been before being below between both but by can cannot could did do does doing down during each either else enough especially even ever every few first for from further generally get give given had has have having here how however i if in into is it its itself just keep last least less like made make many may might more most much must my near need neither never next no nor not now of off often on once one only or other our out over own part per perhaps provide provides rather really said same second see several should since so some such than that the their them themselves then there these they thing this those through thus to too under until up upon use used using usually very was we well were what when where whether which while who whom whose why will with within without would yet you your yours arises supplies describes explained explains describe located contains include includes including refers called known causes associated";
+const STOPWORDS: &str = "note notes term terms example examples figure figures table tables page chapter due occur occurs common a about above across after again against all also am an and any are around as at be because been before being below between both but by can cannot could did do does doing down during each either else enough especially even ever every few first for from further generally get give given had has have having here how however i if in into is it its itself just keep last least less like made make many may might more most much must my near need neither never next no nor not now of off often on once one only or other our out over own part per perhaps provide provides rather really said same second see several should since so some such than that the their them themselves then there these they thing this those through thus to too under until up upon use used using usually very was we well were what when where whether which while who whom whose why will with within without would yet you your yours arises supplies describes explained explains describe located contains include includes including refers called known causes associated regulates coordinates inhibits treats implements supports contradicts affects controls produces requires influences depends";
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SemanticCandidate {
+    pub subject_canonical: String,
+    pub predicate: String,
+    pub object_canonical: String,
+    pub negated: bool,
+    pub modality: String,
+    pub sentence_quote: String,
+}
+
+type AcronymPair = (String, String, String, Vec<(u32, u32)>);
+
+/// Detects structural `<Full Phrase> (<ACRONYM>)` pairs in text without hardcoded domain dictionaries.
+fn extract_acronym_pairs(
+    text: &str,
+    passage_tokens: &[(usize, usize, &str, String)],
+) -> Vec<AcronymPair> {
+    let mut pairs = Vec::new();
+    let mut idx = 0;
+    let bytes = text.as_bytes();
+    while idx < bytes.len() {
+        if bytes[idx] == b'(' {
+            if let Some(close_rel) = text[idx + 1..].find(')') {
+                if (2..=8).contains(&close_rel) {
+                    let inner = text[idx + 1..idx + 1 + close_rel].trim();
+                    if inner.len() >= 2
+                        && inner.len() <= 6
+                        && inner
+                            .chars()
+                            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+                        && inner.chars().any(|c| c.is_ascii_uppercase())
+                    {
+                        let acronym_chars: Vec<char> =
+                            inner.chars().filter(|c| c.is_ascii_uppercase()).collect();
+                        let preceding: Vec<_> = passage_tokens
+                            .iter()
+                            .filter(|(_, end, _, _)| *end <= idx)
+                            .collect();
+                        if preceding.len() >= acronym_chars.len() {
+                            let window_len = acronym_chars.len().min(6);
+                            // Check exact tail match or skipping minor connector words
+                            let mut matched_words = Vec::new();
+                            let mut char_idx = acronym_chars.len();
+                            for tok in preceding.iter().rev().take(window_len + 2) {
+                                if char_idx == 0 {
+                                    break;
+                                }
+                                let lower = tok.3.as_str();
+                                if matches!(lower, "of" | "and" | "the" | "in" | "for" | "to") {
+                                    matched_words.push(*tok);
+                                    continue;
+                                }
+                                let first_ch = tok.2.chars().next().map(|c| c.to_ascii_uppercase());
+                                if first_ch == Some(acronym_chars[char_idx - 1]) {
+                                    matched_words.push(*tok);
+                                    char_idx -= 1;
+                                } else {
+                                    break;
+                                }
+                            }
+                            if char_idx == 0 && matched_words.len() >= 2 {
+                                matched_words.reverse();
+                                // Trim leading connector words
+                                while let Some(first) = matched_words.first() {
+                                    if matches!(
+                                        first.3.as_str(),
+                                        "of" | "and" | "the" | "in" | "for" | "to"
+                                    ) {
+                                        matched_words.remove(0);
+                                    } else {
+                                        break;
+                                    }
+                                }
+                                if matched_words.len() >= 2 {
+                                    let start = matched_words.first().unwrap().0;
+                                    let end = matched_words.last().unwrap().1;
+                                    let full_label = text[start..end]
+                                        .split_whitespace()
+                                        .collect::<Vec<_>>()
+                                        .join(" ");
+                                    let full_canonical = full_label.to_lowercase();
+                                    let acronym_lower = inner.to_lowercase();
+                                    let acronym_mentions: Vec<(u32, u32)> = passage_tokens
+                                        .iter()
+                                        .filter(|(_, _, word, _)| *word == inner)
+                                        .map(|(s, e, _, _)| (*s as u32, *e as u32))
+                                        .collect();
+                                    pairs.push((
+                                        full_canonical,
+                                        full_label,
+                                        acronym_lower,
+                                        acronym_mentions,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        idx += 1;
+    }
+    pairs
+}
+
+/// Extracts deterministic semantic assertion candidates from sentences using configurable relation vocab.
+pub(crate) fn extract_semantic_candidates(
+    text: &str,
+    concepts: &[Keyphrase],
+    relation_vocab: &[String],
+) -> Vec<SemanticCandidate> {
+    if concepts.len() < 2 {
+        return Vec::new();
+    }
+    let mut predicates: Vec<String> = relation_vocab
+        .iter()
+        .map(|p| p.replace('_', " ").to_lowercase())
+        .collect();
+    for fallback in [
+        "causes",
+        "cause",
+        "regulates",
+        "regulate",
+        "coordinates",
+        "coordinate",
+        "inhibits",
+        "inhibit",
+        "treats",
+        "treat",
+        "produces",
+        "produce",
+        "implements",
+        "depends on",
+        "supports",
+        "contradicts",
+        "part of",
+        "affects",
+        "controls",
+        "influences",
+    ] {
+        if !predicates.iter().any(|p| p == fallback) {
+            predicates.push(fallback.to_string());
+        }
+    }
+
+    let mut out = Vec::new();
+    for sentence in text.unicode_sentences() {
+        let trimmed = sentence.trim();
+        if trimmed.split_whitespace().count() < 5 {
+            continue;
+        }
+        let lower = trimmed.to_lowercase();
+        let negated = [
+            " not ",
+            " no ",
+            " never ",
+            " without ",
+            " cannot ",
+            " fails to ",
+            " does not ",
+            " do not ",
+        ]
+        .iter()
+        .any(|m| lower.contains(m));
+        let modality = if [" may ", " might ", " could ", " possibly ", " sometimes "]
+            .iter()
+            .any(|m| lower.contains(m))
+        {
+            "possible"
+        } else if [" likely ", " often ", " usually "]
+            .iter()
+            .any(|m| lower.contains(m))
+        {
+            "probable"
+        } else {
+            "asserted"
+        };
+
+        // Find concepts occurring in this sentence along with their positions
+        let mut present: Vec<(usize, &Keyphrase)> = Vec::new();
+        for c in concepts {
+            if let Some(pos) = lower.find(&c.canonical) {
+                present.push((pos, c));
+            } else {
+                for alias in &c.aliases {
+                    let alias_l = alias.to_lowercase();
+                    if alias_l.len() >= 2 {
+                        if let Some(pos) = lower.find(&alias_l) {
+                            present.push((pos, c));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        present.sort_by_key(|(pos, _)| *pos);
+        present.dedup_by(|a, b| a.1.canonical == b.1.canonical);
+        if present.len() < 2 {
+            continue;
+        }
+
+        for pair in present.windows(2) {
+            let (pos_a, subj) = pair[0];
+            let (pos_b, obj) = pair[1];
+            let start_between = (pos_a + subj.canonical.len()).min(lower.len());
+            let end_between = pos_b.min(lower.len());
+            if start_between >= end_between {
+                continue;
+            }
+            let between = &lower[start_between..end_between];
+            for pred in &predicates {
+                if between.contains(pred.as_str()) {
+                    out.push(SemanticCandidate {
+                        subject_canonical: subj.canonical.clone(),
+                        predicate: pred.replace(' ', "_").to_uppercase(),
+                        object_canonical: obj.canonical.clone(),
+                        negated,
+                        modality: modality.to_string(),
+                        sentence_quote: trimmed.to_string(),
+                    });
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
 
 #[cfg(test)]
 mod tests {

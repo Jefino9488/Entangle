@@ -1,4 +1,4 @@
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Document {
     pub id: String,
     pub title: String,
@@ -11,12 +11,15 @@ pub struct Document {
     pub error: Option<String>,
     pub category_id: Option<String>,
     pub last_read_at: Option<String>,
+    pub suggested_category_id: Option<String>,
+    pub classification_confidence: f64,
 }
 
 #[derive(Debug, Clone)]
 pub struct Category {
     pub id: String,
     pub name: String,
+    pub keywords: Vec<String>,
 }
 
 /// Original UTF-8 mention offsets. An anchor exists only when another passage shares its concept.
@@ -281,4 +284,103 @@ pub struct ReaderAssertionInput {
     pub passage_id: String,
     pub excerpt_quote: String,
     pub interpretation: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct DomainCategoryTemplate {
+    pub name: String,
+    pub keywords: Vec<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct DomainHints {
+    #[serde(default)]
+    pub relationship_vocab: Vec<String>,
+    #[serde(default)]
+    pub search_lens_default: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DomainProfile {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub default_categories: Vec<DomainCategoryTemplate>,
+    pub hints: DomainHints,
+    pub is_active: bool,
+    pub is_builtin: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnowledgeScope {
+    pub id: String,
+    pub domain_id: Option<String>,
+    pub name: String,
+    pub scope_type: String,
+    pub parent_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchLens {
+    Occurrences,
+    PassageMeaning,
+    ConceptualClarity,
+}
+
+impl SearchLens {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Occurrences => "Occurrences",
+            Self::PassageMeaning => "PassageMeaning",
+            Self::ConceptualClarity => "ConceptualClarity",
+        }
+    }
+
+    pub fn parse(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "passagemeaning" | "passage_meaning" | "meaning" => Self::PassageMeaning,
+            "conceptualclarity" | "conceptual_clarity" | "conceptual" => Self::ConceptualClarity,
+            _ => Self::Occurrences,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClassificationResult {
+    pub document_id: String,
+    pub assigned_category_id: Option<String>,
+    pub suggested_category_id: Option<String>,
+    pub suggested_category_name: Option<String>,
+    pub confidence: f64,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SemanticAssertionItem {
+    pub id: String,
+    pub subject_id: String,
+    pub subject_label: String,
+    pub predicate: String,
+    pub object_id: String,
+    pub object_label: String,
+    pub modality: String,
+    pub negated: bool,
+    pub review_status: String,
+    pub provenance: String,
+    pub confidence: f64,
+    pub claim_summary: String,
+    pub document_id: String,
+    pub document_title: String,
+    pub passage_id: String,
+    pub page_number: Option<u32>,
+    pub excerpt_quote: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct MultiLensSearchResult {
+    pub lens: SearchLens,
+    pub query: String,
+    pub occurrences: Vec<Passage>,
+    pub concept_matches: Vec<Concept>,
+    pub semantic_assertions: Vec<SemanticAssertionItem>,
 }

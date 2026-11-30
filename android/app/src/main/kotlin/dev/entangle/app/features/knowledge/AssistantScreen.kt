@@ -10,17 +10,22 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -48,6 +53,7 @@ internal fun AssistantScreen(
     var localModel by rememberSaveable { mutableStateOf(false) }
     var confirmRemove by rememberSaveable { mutableStateOf(false) }
     var choosingBooks by rememberSaveable { mutableStateOf(false) }
+    var showReviewInbox by rememberSaveable { mutableStateOf(false) }
     var bookIds by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     val indexedBooks = state.documents.filter { it.indexedPassages > 0 }
     val selectedBooks = indexedBooks.filter { it.id in bookIds }
@@ -103,22 +109,94 @@ internal fun AssistantScreen(
             dismissButton = { TextButton(onClick = { bookIds = arrayListOf() }) { Text("Clear") } },
         )
     }
+    if (showReviewInbox) {
+        AlertDialog(
+            onDismissRequest = { showReviewInbox = false },
+            title = { Text("Review AI-Proposed Connections (${state.pendingReviews.size})") },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (state.pendingReviews.isEmpty()) {
+                        item { Text("No pending AI proposals to review.") }
+                    }
+                    items(state.pendingReviews, key = { it.id }) { assertion ->
+                        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    "${assertion.subjectLabel} → ${assertion.predicate.lowercase().replace('_', ' ')} → ${assertion.objectLabel}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                                if (assertion.negated) {
+                                    Text("Negated claim", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                                }
+                                Text(
+                                    "\"${assertion.excerptQuote}\"",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                Text(
+                                    "${assertion.documentTitle}${assertion.pageNumber?.let { " · p. $it" } ?: ""}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(onClick = { viewModel.reviewAssertion(assertion.id, "confirmed") }) {
+                                        Text("Confirm")
+                                    }
+                                    OutlinedButton(onClick = { viewModel.reviewAssertion(assertion.id, "rejected") }) {
+                                        Text("Dismiss")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showReviewInbox = false }) { Text("Close") } },
+        )
+    }
     Column(Modifier.fillMaxSize().testTag("assistantScreen")) {
-        ResearchHeader("Ask your library", onBack)
+        ResearchHeader("Ask & Explore", onBack)
         LazyColumn(
             Modifier.fillMaxSize().testTag("assistantResults"),
             contentPadding = PaddingValues(24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            if (state.pendingReviews.isNotEmpty()) {
+                item {
+                    OutlinedButton(
+                        onClick = { showReviewInbox = true },
+                        modifier = Modifier.fillMaxWidth().testTag("reviewInboxButton"),
+                    ) {
+                        Text("Review ${state.pendingReviews.size} AI-Proposed Connections")
+                    }
+                }
+            }
             item {
                 OutlinedTextField(
                     question,
                     { question = it.take(500) },
-                    label = { Text("Question or terms to compare") },
+                    label = { Text("Search concepts, exact words, or ask a question") },
                     minLines = 2,
                     maxLines = 4,
                     modifier = Modifier.fillMaxWidth().testTag("assistantQuestion"),
                 )
+            }
+            item {
+                Text("Search Perspective", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(dev.entangle.app.domain.SearchLens.entries, key = { it.key }) { lens ->
+                        FilterChip(
+                            selected = state.searchLens == lens,
+                            onClick = {
+                                viewModel.setSearchLens(lens)
+                                if (question.isNotBlank()) {
+                                    viewModel.searchWithLens(question.trim(), lens)
+                                }
+                            },
+                            label = { Text(lens.label) },
+                            modifier = Modifier.testTag("lens-${lens.key}"),
+                        )
+                    }
+                }
             }
             item {
                 TextButton(
@@ -127,15 +205,17 @@ internal fun AssistantScreen(
                     modifier = Modifier.testTag("assistantBooks"),
                 ) { Text(if (selectedBooks.isEmpty()) "All indexed books" else "${selectedBooks.size} books selected") }
             }
-            item {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(!useModel, { localModel = false }, { Text("Source evidence") }, enabled = !state.assistantLoading)
-                    FilterChip(
-                        useModel,
-                        { localModel = true },
-                        { Text("Local model") },
-                        enabled = model != null && !state.assistantLoading,
-                    )
+            if (state.readingSettings.aiOptInEnabled) {
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(!useModel, { localModel = false }, { Text("Source evidence") }, enabled = !state.assistantLoading)
+                        FilterChip(
+                            useModel,
+                            { localModel = true },
+                            { Text("Local model") },
+                            enabled = model != null && !state.assistantLoading,
+                        )
+                    }
                 }
             }
             item {
@@ -143,17 +223,59 @@ internal fun AssistantScreen(
                     Button(
                         onClick = {
                             focus.clearFocus()
-                            viewModel.askQuestion(question.trim(), useModel, selectedBooks.map { it.id })
+                            viewModel.searchWithLens(question.trim(), state.searchLens)
+                            viewModel.askQuestion(question.trim(), useModel && state.readingSettings.aiOptInEnabled, selectedBooks.map { it.id })
                         },
                         enabled = question.isNotBlank() && !state.assistantLoading && !state.modelImporting,
                         modifier = Modifier.testTag("assistantAsk"),
-                    ) { Text(if (useModel) "Ask local model" else "Find evidence") }
+                    ) { Text(if (useModel && state.readingSettings.aiOptInEnabled) "Ask local model" else "Explore ${state.searchLens.label}") }
                     if (state.assistantLoading) {
                         TextButton(onClick = viewModel::cancelAnswer) { Text("Cancel") }
                     }
                 }
             }
-            if (state.assistantLoading) item { CircularProgressIndicator() }
+            if (state.assistantLoading || state.multiLensLoading) item { CircularProgressIndicator() }
+            state.multiLensResult?.let { lensResult ->
+                if (lensResult.lens == dev.entangle.app.domain.SearchLens.ConceptualClarity && lensResult.semanticAssertions.isNotEmpty()) {
+                    item {
+                        Text("Conceptual Relationships", style = MaterialTheme.typography.titleMedium)
+                    }
+                    items(lensResult.semanticAssertions, key = { it.id }) { assertion ->
+                        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text(
+                                        "${assertion.subjectLabel} → ${assertion.predicate.lowercase().replace('_', ' ')} → ${assertion.objectLabel}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        assertion.reviewStatus,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                                if (assertion.negated || assertion.modality != "asserted") {
+                                    Text(
+                                        buildString {
+                                            if (assertion.negated) append("Negated · ")
+                                            append(assertion.modality)
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Text("\"${assertion.excerptQuote}\"", style = MaterialTheme.typography.bodySmall)
+                                Text(
+                                    "${assertion.documentTitle}${assertion.pageNumber?.let { " · p. $it" } ?: ""}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             state.assistantAnswer?.let { answer ->
                 item {
                     Text(answer.method, style = MaterialTheme.typography.labelLarge, modifier = Modifier.testTag("assistantAnswer"))

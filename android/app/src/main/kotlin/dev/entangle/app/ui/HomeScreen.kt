@@ -26,6 +26,8 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -255,6 +257,29 @@ internal fun HomeScreen(
                 }) { category -> FilterChip(filter == category.id, { filter = category.id }, label = { Text(category.name) }) }
             }
         }
+        if (filter == "none" && books.isNotEmpty()) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                    modifier = Modifier.fillMaxWidth().testTag("uncategorizedPrompt"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            "${books.size} uncategorized ${if (books.size == 1) "book" else "books"}",
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        Text(
+                            "Confirm a suggested category below or tap the menu on any book to organize your shelf.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
+                }
+            }
+        }
         if (books.isEmpty() && !state.loading) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -342,6 +367,29 @@ internal fun HomeScreen(
                                         menu = false
                                     })
                                 }
+                            }
+                        }
+                        if (book.categoryId == null) {
+                            val suggested = state.categories.find { it.id == book.suggestedCategoryId }
+                            TextButton(
+                                onClick = {
+                                    if (suggested != null) {
+                                        viewModel.assignCategory(book, suggested.id)
+                                    } else {
+                                        assigningId = book.id
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                                modifier = Modifier.testTag("classify-${book.id}"),
+                            ) {
+                                Text(
+                                    if (suggested != null) {
+                                        "Move to ${suggested.name}?"
+                                    } else {
+                                        "Classify book"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
                             }
                         }
                         book.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }

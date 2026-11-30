@@ -154,6 +154,8 @@ class LocalLibraryRepository(
                     it.error,
                     it.categoryId,
                     it.lastReadAt,
+                    it.suggestedCategoryId,
+                    it.classificationConfidence,
                 )
             }
         }
@@ -555,6 +557,107 @@ class LocalLibraryRepository(
                 "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             )
     }
+
+    suspend fun domainProfiles(): List<dev.entangle.app.domain.DomainProfile> =
+        withContext(Dispatchers.IO) {
+            engine.domainProfiles().map { p ->
+                dev.entangle.app.domain.DomainProfile(
+                    id = p.id,
+                    name = p.name,
+                    description = p.description,
+                    defaultCategories =
+                        p.defaultCategories.map { c ->
+                            dev.entangle.app.domain.DomainCategoryTemplate(c.name, c.keywords)
+                        },
+                    relationshipVocab = p.relationshipVocab,
+                    searchLensDefault = p.searchLensDefault,
+                    isActive = p.isActive,
+                    isBuiltin = p.isBuiltin,
+                )
+            }
+        }
+
+    suspend fun applyDomainProfile(profileId: String) =
+        withContext(Dispatchers.IO) {
+            engine.applyDomainProfile(profileId)
+        }
+
+    suspend fun createDomainProfile(
+        id: String,
+        name: String,
+        description: String,
+        categories: List<dev.entangle.app.domain.DomainCategoryTemplate>,
+        relationshipVocab: List<String>,
+    ): dev.entangle.app.domain.DomainProfile =
+        withContext(Dispatchers.IO) {
+            val created =
+                engine.createDomainProfile(
+                    id = id,
+                    name = name,
+                    description = description,
+                    categories =
+                        categories.map {
+                            uniffi.entangle_android.DomainCategoryTemplateRecord(it.name, it.keywords)
+                        },
+                    relationshipVocab = relationshipVocab,
+                )
+            dev.entangle.app.domain.DomainProfile(
+                id = created.id,
+                name = created.name,
+                description = created.description,
+                defaultCategories =
+                    created.defaultCategories.map { c ->
+                        dev.entangle.app.domain.DomainCategoryTemplate(c.name, c.keywords)
+                    },
+                relationshipVocab = created.relationshipVocab,
+                searchLensDefault = created.searchLensDefault,
+                isActive = created.isActive,
+                isBuiltin = created.isBuiltin,
+            )
+        }
+
+    suspend fun knowledgeScopes(): List<dev.entangle.app.domain.KnowledgeScope> =
+        withContext(Dispatchers.IO) {
+            engine.knowledgeScopes().map {
+                dev.entangle.app.domain.KnowledgeScope(
+                    id = it.id,
+                    domainId = it.domainId,
+                    name = it.name,
+                    scopeType = it.scopeType,
+                    parentId = it.parentId,
+                )
+            }
+        }
+
+    suspend fun searchWithLens(
+        query: String,
+        lens: dev.entangle.app.domain.SearchLens,
+        scopeId: String? = null,
+        limit: Int = 12,
+    ): dev.entangle.app.domain.MultiLensSearchResult =
+        withContext(Dispatchers.IO) {
+            val res = engine.searchWithLens(query, lens.key, scopeId, limit.toUInt())
+            dev.entangle.app.domain.MultiLensSearchResult(
+                lens = lens,
+                query = res.query,
+                occurrences = res.occurrences.map(PassageRecord::toDomain),
+                conceptMatches = res.conceptMatches.map(ConceptRecord::toDomain),
+                semanticAssertions = res.semanticAssertions.map(uniffi.entangle_android.SemanticAssertionRecord::toDomain),
+            )
+        }
+
+    suspend fun pendingReviewAssertions(limit: Int = 50): List<dev.entangle.app.domain.SemanticAssertion> =
+        withContext(Dispatchers.IO) {
+            engine.pendingReviewAssertions(limit.toUInt()).map(uniffi.entangle_android.SemanticAssertionRecord::toDomain)
+        }
+
+    suspend fun reviewAssertion(
+        assertionId: String,
+        decision: String,
+        notes: String = "",
+    ) = withContext(Dispatchers.IO) {
+        engine.reviewAssertion(assertionId, decision, notes)
+    }
 }
 
 data class LocalModelInfo(
@@ -570,9 +673,30 @@ private fun GraphEdgeSummaryRecord.toDomain(concepts: Map<String, KnowledgeConce
         relationshipId,
         concepts.getValue(sourceConceptId),
         concepts.getValue(targetConceptId),
-        KnowledgeRelation.valueOf(relationshipType),
+        runCatching { KnowledgeRelation.valueOf(relationshipType) }.getOrDefault(KnowledgeRelation.ASSOCIATED_WITH),
         evidenceCount.toInt(),
         hasConflict,
+    )
+
+private fun uniffi.entangle_android.SemanticAssertionRecord.toDomain() =
+    dev.entangle.app.domain.SemanticAssertion(
+        id = id,
+        subjectId = subjectId,
+        subjectLabel = subjectLabel,
+        predicate = predicate,
+        objectId = objectId,
+        objectLabel = objectLabel,
+        modality = modality,
+        negated = negated,
+        reviewStatus = reviewStatus,
+        provenance = provenance,
+        confidence = confidence,
+        claimSummary = claimSummary,
+        documentId = documentId,
+        documentTitle = documentTitle,
+        passageId = passageId,
+        pageNumber = pageNumber?.toInt(),
+        excerptQuote = excerptQuote,
     )
 
 private fun PassageRecord.toDomain() =

@@ -47,6 +47,7 @@ import dev.entangle.app.domain.KnowledgeConcept
 import dev.entangle.app.domain.SourcePassage
 import dev.entangle.app.features.knowledge.AssistantScreen
 import dev.entangle.app.features.knowledge.KnowledgeScreen
+import dev.entangle.app.features.onboarding.OnboardingScreen
 import dev.entangle.app.features.reader.ReaderWorkspace
 
 private const val KNOWLEDGE = "Knowledge"
@@ -129,6 +130,15 @@ fun EntangleApp(
             )
         }
     MaterialTheme(colorScheme = colorScheme) {
+        if (!state.loading && !state.readingSettings.onboardingCompleted && state.documents.isEmpty()) {
+            OnboardingScreen(
+                profiles = state.domainProfiles,
+                initialDomainId = state.readingSettings.activeDomainId,
+                onCreateCustomDomain = viewModel::createCustomDomainProfile,
+                onFinish = viewModel::completeOnboarding,
+            )
+            return@MaterialTheme
+        }
         Scaffold(
             bottomBar = {
                 if (!rail && !reading && !research) {

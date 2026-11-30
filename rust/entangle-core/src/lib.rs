@@ -1,4 +1,5 @@
 //! Android-independent local document indexing, retrieval and provenance storage.
+mod auto_classification;
 mod concept_extraction;
 mod extraction;
 mod graph;
@@ -18,7 +19,7 @@ use std::path::Path;
 use std::time::Duration;
 use thiserror::Error;
 
-const CURRENT_SCHEMA_VERSION: i32 = 6;
+const CURRENT_SCHEMA_VERSION: i32 = 7;
 const PROCESSING_VERSION: &str = "entangle-keyphrases-v3";
 const PASSAGE_COLUMNS: &str = "p.id,d.id,d.title,p.edition_id,p.section,p.page_number,p.ordinal,p.text,p.start_offset,p.end_offset,p.extraction_method,p.processing_version";
 const PASSAGE_JOIN: &str = "passages p JOIN document_editions e ON e.id=p.edition_id JOIN documents d ON d.id=e.document_id";
@@ -59,9 +60,19 @@ impl Store {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, CoreError> {
         let mut connection = Connection::open(path)?;
         connection.busy_timeout(Duration::from_secs(5))?;
-        connection.execute_batch(
-            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA cache_size=-2048;",
-        )?;
+        for attempt in 0..5 {
+            match connection.execute_batch(
+                "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA cache_size=-2048;",
+            ) {
+                Ok(()) => break,
+                Err(rusqlite::Error::SqliteFailure(err, _))
+                    if err.code == rusqlite::ErrorCode::DatabaseBusy && attempt < 4 =>
+                {
+                    std::thread::sleep(Duration::from_millis(25 * (attempt + 1)));
+                }
+                Err(err) => return Err(err.into()),
+            }
+        }
         if schema_version(&connection)? < CURRENT_SCHEMA_VERSION {
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             // Another app or worker connection may have migrated while this connection waited.
@@ -83,6 +94,9 @@ impl Store {
             }
             if version < 6 {
                 tx.execute_batch(include_str!("migration_v6.sql"))?;
+            }
+            if version < 7 {
+                tx.execute_batch(include_str!("migration_v7.sql"))?;
             }
             tx.commit()?;
         }
@@ -173,7 +187,7 @@ impl Store {
     }
 
     pub fn documents(&self) -> Result<Vec<Document>, CoreError> {
-        let mut statement = self.connection.prepare("SELECT d.id,d.title,d.local_path,d.media_type,r.page_index,r.scroll_offset,d.ingestion_state,d.indexed_passages,d.error,d.category_id,d.last_read_at FROM documents d JOIN reading_positions r ON d.id=r.document_id ORDER BY d.imported_at DESC,d.id")?;
+        let mut statement = self.connection.prepare("SELECT d.id,d.title,d.local_path,d.media_type,r.page_index,r.scroll_offset,d.ingestion_state,d.indexed_passages,d.error,d.category_id,d.last_read_at,d.suggested_category_id,d.classification_confidence FROM documents d JOIN reading_positions r ON d.id=r.document_id ORDER BY d.imported_at DESC,d.id")?;
         let items = statement
             .query_map([], document_row)?
             .collect::<Result<_, _>>()?;
@@ -181,18 +195,21 @@ impl Store {
     }
 
     fn document(&self, id: &str) -> Result<Document, CoreError> {
-        self.connection.query_row("SELECT d.id,d.title,d.local_path,d.media_type,r.page_index,r.scroll_offset,d.ingestion_state,d.indexed_passages,d.error,d.category_id,d.last_read_at FROM documents d JOIN reading_positions r ON d.id=r.document_id WHERE d.id=?1", [id], document_row).optional()?.ok_or(CoreError::InvalidDocument("document does not exist"))
+        self.connection.query_row("SELECT d.id,d.title,d.local_path,d.media_type,r.page_index,r.scroll_offset,d.ingestion_state,d.indexed_passages,d.error,d.category_id,d.last_read_at,d.suggested_category_id,d.classification_confidence FROM documents d JOIN reading_positions r ON d.id=r.document_id WHERE d.id=?1", [id], document_row).optional()?.ok_or(CoreError::InvalidDocument("document does not exist"))
     }
 
     pub fn categories(&self) -> Result<Vec<Category>, CoreError> {
         let mut query = self
             .connection
-            .prepare("SELECT id,name FROM categories ORDER BY name COLLATE NOCASE")?;
+            .prepare("SELECT id,name,keywords_json FROM categories ORDER BY name COLLATE NOCASE")?;
         let items = query
             .query_map([], |r| {
+                let raw_kw: String = r.get(2)?;
+                let keywords: Vec<String> = serde_json::from_str(&raw_kw).unwrap_or_default();
                 Ok(Category {
                     id: r.get(0)?,
                     name: r.get(1)?,
+                    keywords,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -328,12 +345,13 @@ impl Store {
             })?;
             rows.collect::<Result<Vec<_>, _>>()?
         };
+        let relation_vocab = self.active_relation_vocab();
         let tx = self.connection.transaction()?;
         let edition = format!("{id}:initial");
         for (ordinal, passage) in &batch {
             let passage_id = format!("{id}:p:{ordinal}");
             tx.execute("INSERT INTO passages(id,edition_id,section,page_number,text,start_offset,end_offset,extraction_method,processing_version,ordinal) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",params![passage_id,edition,passage.section,passage.page_number,passage.text,passage.start_offset,passage.end_offset,passage.extraction_method,PROCESSING_VERSION,ordinal])?;
-            index_concepts(&tx, &passage_id, &edition, &passage.text)?;
+            index_concepts(&tx, &passage_id, &edition, &passage.text, &relation_vocab)?;
             tx.execute(
                 "DELETE FROM extraction_queue WHERE document_id=?1 AND ordinal=?2",
                 params![id, ordinal],
@@ -342,7 +360,11 @@ impl Store {
         tx.execute("UPDATE documents SET indexed_passages=indexed_passages+?2,ingestion_state=CASE WHEN EXISTS(SELECT 1 FROM extraction_queue WHERE document_id=?1) THEN 'indexing' ELSE 'ready' END WHERE id=?1",params![id,batch.len() as u32])?;
         tx.commit()?;
         self.invalidate_caches();
-        self.progress(id)
+        let progress = self.progress(id)?;
+        if progress.state == "ready" {
+            let _ = self.classify_document(id);
+        }
+        Ok(progress)
     }
 
     fn progress(&self, id: &str) -> Result<IngestionProgress, CoreError> {
@@ -1169,6 +1191,370 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+
+    fn active_relation_vocab(&self) -> Vec<String> {
+        let hints_raw: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT hints_json FROM domain_profiles WHERE is_active = 1 LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        if let Some(raw) = hints_raw {
+            if let Ok(hints) = serde_json::from_str::<DomainHints>(&raw) {
+                return hints.relationship_vocab;
+            }
+        }
+        Vec::new()
+    }
+
+    pub fn domain_profiles(&self) -> Result<Vec<DomainProfile>, CoreError> {
+        let mut stmt = self.connection.prepare(
+            "SELECT id, name, description, default_categories_json, hints_json, is_active, is_builtin \
+             FROM domain_profiles ORDER BY is_builtin DESC, name COLLATE NOCASE",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let cats_raw: String = r.get(3)?;
+            let hints_raw: String = r.get(4)?;
+            let default_categories: Vec<DomainCategoryTemplate> =
+                serde_json::from_str(&cats_raw).unwrap_or_default();
+            let hints: DomainHints = serde_json::from_str(&hints_raw).unwrap_or(DomainHints {
+                relationship_vocab: Vec::new(),
+                search_lens_default: None,
+            });
+            Ok(DomainProfile {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                description: r.get(2)?,
+                default_categories,
+                hints,
+                is_active: r.get::<_, i32>(5)? != 0,
+                is_builtin: r.get::<_, i32>(6)? != 0,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn apply_domain_profile(&mut self, profile_id: &str) -> Result<(), CoreError> {
+        let profile = self
+            .domain_profiles()?
+            .into_iter()
+            .find(|p| p.id == profile_id)
+            .ok_or_else(|| CoreError::Validation(format!("unknown domain profile {profile_id}")))?;
+        let tx = self.connection.transaction()?;
+        tx.execute("UPDATE domain_profiles SET is_active = 0", [])?;
+        tx.execute(
+            "UPDATE domain_profiles SET is_active = 1 WHERE id = ?1",
+            [profile_id],
+        )?;
+        // Seed categories from the profile's data-driven template if they don't exist yet
+        for cat in &profile.default_categories {
+            let kw_json = serde_json::to_string(&cat.keywords).unwrap_or_else(|_| "[]".into());
+            let cat_id = format!(
+                "cat:{}:{}",
+                profile.id,
+                cat.name.to_lowercase().replace(' ', "-")
+            );
+            tx.execute(
+                "INSERT INTO categories(id, name, keywords_json) VALUES (?1, ?2, ?3) \
+                 ON CONFLICT(name) DO UPDATE SET keywords_json = CASE WHEN categories.keywords_json = '[]' THEN excluded.keywords_json ELSE categories.keywords_json END",
+                params![cat_id, cat.name, kw_json],
+            )?;
+        }
+        // Ensure a corresponding domain scope exists
+        let scope_id = format!("scope:domain:{}", profile.id);
+        tx.execute(
+            "INSERT OR IGNORE INTO knowledge_scopes(id, domain_id, name, scope_type, parent_id) VALUES (?1, ?2, ?3, 'domain', 'scope:workspace')",
+            params![scope_id, profile.id, profile.name],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn create_domain_profile(
+        &mut self,
+        id: &str,
+        name: &str,
+        description: &str,
+        categories: &[DomainCategoryTemplate],
+        hints: &DomainHints,
+    ) -> Result<DomainProfile, CoreError> {
+        if id.trim().is_empty() || name.trim().is_empty() {
+            return Err(CoreError::Validation(
+                "domain profile id and name must be non-empty".into(),
+            ));
+        }
+        let cats_json = serde_json::to_string(categories).unwrap_or_else(|_| "[]".into());
+        let hints_json = serde_json::to_string(hints).unwrap_or_else(|_| "{}".into());
+        self.connection.execute(
+            "INSERT INTO domain_profiles(id, name, description, default_categories_json, hints_json, is_active, is_builtin) \
+             VALUES (?1, ?2, ?3, ?4, ?5, 0, 0) \
+             ON CONFLICT(id) DO UPDATE SET name=excluded.name, description=excluded.description, default_categories_json=excluded.default_categories_json, hints_json=excluded.hints_json",
+            params![id.trim(), name.trim(), description.trim(), cats_json, hints_json],
+        )?;
+        self.domain_profiles()?
+            .into_iter()
+            .find(|p| p.id == id.trim())
+            .ok_or_else(|| CoreError::Validation("failed to read created domain profile".into()))
+    }
+
+    pub fn knowledge_scopes(&self) -> Result<Vec<KnowledgeScope>, CoreError> {
+        let mut stmt = self.connection.prepare(
+            "SELECT id, domain_id, name, scope_type, parent_id FROM knowledge_scopes ORDER BY scope_type DESC, name COLLATE NOCASE",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(KnowledgeScope {
+                id: r.get(0)?,
+                domain_id: r.get(1)?,
+                name: r.get(2)?,
+                scope_type: r.get(3)?,
+                parent_id: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn classify_document(
+        &mut self,
+        document_id: &str,
+    ) -> Result<ClassificationResult, CoreError> {
+        let doc = self.document(document_id)?;
+        let categories = self.categories()?;
+        let mut stmt = self.connection.prepare(
+            "SELECT p.text FROM passages p JOIN document_editions e ON e.id = p.edition_id \
+             WHERE e.document_id = ?1 ORDER BY p.ordinal LIMIT 4",
+        )?;
+        let early_passages: Vec<String> = stmt
+            .query_map([document_id], |r| r.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let result = auto_classification::classify_document(
+            document_id,
+            &doc.title,
+            &early_passages,
+            &categories,
+        );
+        // Only auto-assign if document is currently uncategorized and confidence is high
+        if doc.category_id.is_none() {
+            if let Some(assigned) = &result.assigned_category_id {
+                self.connection.execute(
+                    "UPDATE documents SET category_id = ?2, suggested_category_id = ?2, classification_confidence = ?3 WHERE id = ?1",
+                    params![document_id, assigned, result.confidence],
+                )?;
+            } else {
+                self.connection.execute(
+                    "UPDATE documents SET suggested_category_id = ?2, classification_confidence = ?3 WHERE id = ?1",
+                    params![document_id, result.suggested_category_id, result.confidence],
+                )?;
+            }
+        }
+        Ok(result)
+    }
+
+    pub fn search_with_lens(
+        &self,
+        query: &str,
+        lens: SearchLens,
+        _scope_id: Option<&str>,
+        limit: u32,
+    ) -> Result<MultiLensSearchResult, CoreError> {
+        let bounded_limit = limit.clamp(1, 32);
+        let occurrences = self.search_evidence(query, bounded_limit)?;
+        let concept_matches = self.concepts(query, bounded_limit)?;
+        let mut semantic_assertions = Vec::new();
+
+        if matches!(
+            lens,
+            SearchLens::ConceptualClarity | SearchLens::PassageMeaning
+        ) {
+            let terms = concept_extraction::searchable_terms(query);
+            let mut seen_ids = BTreeSet::new();
+            for c in concept_matches.iter().take(6) {
+                let mut stmt = self.connection.prepare(
+                    "SELECT a.id, COALESCE(a.subject_concept_id, r.source_concept_id), \
+                     cs.label, COALESCE(a.predicate, r.relationship_type), \
+                     COALESCE(a.object_concept_id, r.target_concept_id), co.label, \
+                     a.modality, a.negated, a.review_status, a.provenance, a.confidence, \
+                     a.claim_summary, d.id, d.title, p.id, p.page_number, ev.excerpt_quote \
+                     FROM assertions a \
+                     JOIN relationships r ON r.id = a.relationship_id \
+                     JOIN concepts cs ON cs.id = COALESCE(a.subject_concept_id, r.source_concept_id) \
+                     JOIN concepts co ON co.id = COALESCE(a.object_concept_id, r.target_concept_id) \
+                     JOIN evidence ev ON ev.assertion_id = a.id \
+                     JOIN passages p ON p.id = ev.passage_id \
+                     JOIN document_editions e ON e.id = p.edition_id \
+                     JOIN documents d ON d.id = e.document_id \
+                     WHERE (cs.id = ?1 OR co.id = ?1) AND a.review_status != 'rejected' \
+                     ORDER BY CASE WHEN COALESCE(a.predicate, r.relationship_type) != 'CO_OCCURS_WITH' THEN 0 ELSE 1 END, \
+                     a.confidence DESC LIMIT ?2",
+                )?;
+                let rows = stmt.query_map(params![c.id, bounded_limit], |r| {
+                    Ok(SemanticAssertionItem {
+                        id: r.get(0)?,
+                        subject_id: r.get(1)?,
+                        subject_label: r.get(2)?,
+                        predicate: r.get(3)?,
+                        object_id: r.get(4)?,
+                        object_label: r.get(5)?,
+                        modality: r.get(6)?,
+                        negated: r.get::<_, i32>(7)? != 0,
+                        review_status: r.get(8)?,
+                        provenance: r.get(9)?,
+                        confidence: r.get(10)?,
+                        claim_summary: r.get(11)?,
+                        document_id: r.get(12)?,
+                        document_title: r.get(13)?,
+                        passage_id: r.get(14)?,
+                        page_number: r.get(15)?,
+                        excerpt_quote: r.get(16)?,
+                    })
+                })?;
+                for row in rows {
+                    let item = row?;
+                    if seen_ids.insert(item.id.clone()) {
+                        semantic_assertions.push(item);
+                    }
+                }
+            }
+            // Fallback: if no direct concept match, search semantic claims by query terms
+            if semantic_assertions.is_empty() && !terms.is_empty() {
+                let pattern = format!("%{}%", terms[0]);
+                let mut stmt = self.connection.prepare(
+                    "SELECT a.id, COALESCE(a.subject_concept_id, r.source_concept_id), \
+                     cs.label, COALESCE(a.predicate, r.relationship_type), \
+                     COALESCE(a.object_concept_id, r.target_concept_id), co.label, \
+                     a.modality, a.negated, a.review_status, a.provenance, a.confidence, \
+                     a.claim_summary, d.id, d.title, p.id, p.page_number, ev.excerpt_quote \
+                     FROM assertions a \
+                     JOIN relationships r ON r.id = a.relationship_id \
+                     JOIN concepts cs ON cs.id = COALESCE(a.subject_concept_id, r.source_concept_id) \
+                     JOIN concepts co ON co.id = COALESCE(a.object_concept_id, r.target_concept_id) \
+                     JOIN evidence ev ON ev.assertion_id = a.id \
+                     JOIN passages p ON p.id = ev.passage_id \
+                     JOIN document_editions e ON e.id = p.edition_id \
+                     JOIN documents d ON d.id = e.document_id \
+                     WHERE lower(a.claim_summary) LIKE ?1 AND a.review_status != 'rejected' \
+                     LIMIT ?2",
+                )?;
+                let rows = stmt.query_map(params![pattern, bounded_limit], |r| {
+                    Ok(SemanticAssertionItem {
+                        id: r.get(0)?,
+                        subject_id: r.get(1)?,
+                        subject_label: r.get(2)?,
+                        predicate: r.get(3)?,
+                        object_id: r.get(4)?,
+                        object_label: r.get(5)?,
+                        modality: r.get(6)?,
+                        negated: r.get::<_, i32>(7)? != 0,
+                        review_status: r.get(8)?,
+                        provenance: r.get(9)?,
+                        confidence: r.get(10)?,
+                        claim_summary: r.get(11)?,
+                        document_id: r.get(12)?,
+                        document_title: r.get(13)?,
+                        passage_id: r.get(14)?,
+                        page_number: r.get(15)?,
+                        excerpt_quote: r.get(16)?,
+                    })
+                })?;
+                for row in rows {
+                    let item = row?;
+                    if seen_ids.insert(item.id.clone()) {
+                        semantic_assertions.push(item);
+                    }
+                }
+            }
+        }
+
+        Ok(MultiLensSearchResult {
+            lens,
+            query: query.to_string(),
+            occurrences,
+            concept_matches,
+            semantic_assertions,
+        })
+    }
+
+    pub fn pending_review_assertions(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<SemanticAssertionItem>, CoreError> {
+        let mut stmt = self.connection.prepare(
+            "SELECT a.id, COALESCE(a.subject_concept_id, r.source_concept_id), \
+             cs.label, COALESCE(a.predicate, r.relationship_type), \
+             COALESCE(a.object_concept_id, r.target_concept_id), co.label, \
+             a.modality, a.negated, a.review_status, a.provenance, a.confidence, \
+             a.claim_summary, d.id, d.title, p.id, p.page_number, ev.excerpt_quote \
+             FROM assertions a \
+             JOIN relationships r ON r.id = a.relationship_id \
+             JOIN concepts cs ON cs.id = COALESCE(a.subject_concept_id, r.source_concept_id) \
+             JOIN concepts co ON co.id = COALESCE(a.object_concept_id, r.target_concept_id) \
+             JOIN evidence ev ON ev.assertion_id = a.id \
+             JOIN passages p ON p.id = ev.passage_id \
+             JOIN document_editions e ON e.id = p.edition_id \
+             JOIN documents d ON d.id = e.document_id \
+             WHERE a.review_status = 'ai-proposed' \
+             ORDER BY a.confidence DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit.clamp(1, 100)], |r| {
+            Ok(SemanticAssertionItem {
+                id: r.get(0)?,
+                subject_id: r.get(1)?,
+                subject_label: r.get(2)?,
+                predicate: r.get(3)?,
+                object_id: r.get(4)?,
+                object_label: r.get(5)?,
+                modality: r.get(6)?,
+                negated: r.get::<_, i32>(7)? != 0,
+                review_status: r.get(8)?,
+                provenance: r.get(9)?,
+                confidence: r.get(10)?,
+                claim_summary: r.get(11)?,
+                document_id: r.get(12)?,
+                document_title: r.get(13)?,
+                passage_id: r.get(14)?,
+                page_number: r.get(15)?,
+                excerpt_quote: r.get(16)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn review_assertion(
+        &mut self,
+        assertion_id: &str,
+        decision: &str,
+        notes: &str,
+    ) -> Result<(), CoreError> {
+        let new_status = match decision {
+            "confirmed" => "user-confirmed",
+            "rejected" => "rejected",
+            "edited" => "user-confirmed",
+            _ => {
+                return Err(CoreError::Validation(format!(
+                    "invalid review decision: {decision}"
+                )))
+            }
+        };
+        let tx = self.connection.transaction()?;
+        let updated = tx.execute(
+            "UPDATE assertions SET review_status = ?2 WHERE id = ?1",
+            params![assertion_id, new_status],
+        )?;
+        if updated == 0 {
+            return Err(CoreError::Validation("assertion does not exist".into()));
+        }
+        let review_id = format!("rev:{assertion_id}:{}", new_status);
+        tx.execute(
+            "INSERT OR REPLACE INTO assertion_reviews(id, assertion_id, decision, notes) VALUES (?1, ?2, ?3, ?4)",
+            params![review_id, assertion_id, decision, notes],
+        )?;
+        tx.commit()?;
+        self.invalidate_caches();
+        Ok(())
+    }
 }
 
 fn document_row(r: &Row<'_>) -> rusqlite::Result<Document> {
@@ -1184,6 +1570,8 @@ fn document_row(r: &Row<'_>) -> rusqlite::Result<Document> {
         error: r.get(8)?,
         category_id: r.get(9)?,
         last_read_at: r.get(10)?,
+        suggested_category_id: r.get(11)?,
+        classification_confidence: r.get(12)?,
     })
 }
 fn concept_row(r: &Row<'_>) -> rusqlite::Result<Concept> {
@@ -1239,6 +1627,7 @@ fn index_concepts(
     passage: &str,
     edition: &str,
     text: &str,
+    relation_vocab: &[String],
 ) -> Result<(), CoreError> {
     // Short PDF headings and running headers do not provide paragraph context on their own.
     if text.split_whitespace().count() < 4 {
@@ -1261,6 +1650,62 @@ fn index_concepts(
             tx.execute("INSERT OR IGNORE INTO concept_mentions(id,concept_id,passage_id,start_offset,end_offset) VALUES (?1,?2,?3,?4,?5)",params![format!("{passage}:{id}:{start}"),id,passage,start,end])?;
         }
     }
+    // Extract structural semantic candidates (Subject -> Predicate -> Object) with negation & modality.
+    let semantic_candidates =
+        concept_extraction::extract_semantic_candidates(text, &phrases, relation_vocab);
+    for cand in semantic_candidates {
+        let subj_id = format!("c:{}", cand.subject_canonical);
+        let obj_id = format!("c:{}", cand.object_canonical);
+        let rel_id = format!(
+            "r:{}|{}|{}",
+            cand.subject_canonical, cand.predicate, cand.object_canonical
+        );
+        let assertion_id = format!("{passage}:{rel_id}");
+        let claim_summary = if cand.negated {
+            format!(
+                "{} does NOT {} {} ({}).",
+                cand.subject_canonical,
+                cand.predicate.to_lowercase(),
+                cand.object_canonical,
+                cand.modality
+            )
+        } else {
+            format!(
+                "{} {} {} ({}).",
+                cand.subject_canonical,
+                cand.predicate.to_lowercase(),
+                cand.object_canonical,
+                cand.modality
+            )
+        };
+        let (start_offset, end_offset) = text
+            .find(&cand.sentence_quote)
+            .map(|s| (Some(s as u32), Some((s + cand.sentence_quote.len()) as u32)))
+            .unwrap_or((None, None));
+        tx.execute(
+            "INSERT OR IGNORE INTO relationships(id,source_concept_id,target_concept_id,relationship_type) VALUES (?1,?2,?3,?4)",
+            params![rel_id, subj_id, obj_id, cand.predicate],
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO assertions(id,relationship_id,edition_id,verification_status,processing_version,provenance,claim_summary,confidence,subject_concept_id,predicate,object_concept_id,modality,negated,review_status) VALUES (?1,?2,?3,'observed-semantic',?4,'deterministic-linguistic',?5,0.85,?6,?7,?8,?9,?10,'observed')",
+            params![
+                assertion_id,
+                rel_id,
+                edition,
+                PROCESSING_VERSION,
+                claim_summary,
+                subj_id,
+                cand.predicate,
+                obj_id,
+                cand.modality,
+                i32::from(cand.negated),
+            ],
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO evidence(assertion_id,passage_id,excerpt_quote,start_offset,end_offset) VALUES (?1,?2,?3,?4,?5)",
+            params![assertion_id, passage, cand.sentence_quote, start_offset, end_offset],
+        )?;
+    }
     // At most 28 observed co-occurrence edges per passage, avoiding unbounded quadratic fan-out.
     let selected: Vec<_> = phrases.iter().take(8).collect();
     for (index, source) in selected.iter().enumerate() {
@@ -1279,7 +1724,7 @@ fn index_concepts(
             let (excerpt_quote, start_offset, end_offset) =
                 co_occurrence_excerpt(text, &source.mentions, &target.mentions);
             tx.execute("INSERT OR IGNORE INTO relationships(id,source_concept_id,target_concept_id,relationship_type) VALUES (?1,?2,?3,'CO_OCCURS_WITH')",params![relationship,format!("c:{}",source.canonical),format!("c:{}",target.canonical)])?;
-            tx.execute("INSERT OR IGNORE INTO assertions(id,relationship_id,edition_id,verification_status,processing_version,provenance,claim_summary,confidence) VALUES (?1,?2,?3,'observed-co-occurrence',?4,'deterministic',?5,1.0)",params![assertion,relationship,edition,PROCESSING_VERSION,claim_summary])?;
+            tx.execute("INSERT OR IGNORE INTO assertions(id,relationship_id,edition_id,verification_status,processing_version,provenance,claim_summary,confidence,subject_concept_id,predicate,object_concept_id,modality,negated,review_status) VALUES (?1,?2,?3,'observed-co-occurrence',?4,'deterministic',?5,1.0,?6,'CO_OCCURS_WITH',?7,'observed',0,'observed')",params![assertion,relationship,edition,PROCESSING_VERSION,claim_summary,format!("c:{}",source.canonical),format!("c:{}",target.canonical)])?;
             tx.execute(
                 "INSERT OR IGNORE INTO evidence(assertion_id,passage_id,excerpt_quote,start_offset,end_offset) VALUES (?1,?2,?3,?4,?5)",
                 params![assertion, passage, excerpt_quote, start_offset, end_offset],
@@ -1473,6 +1918,8 @@ pub fn extract_passages_for_benchmark(
         error: None,
         category_id: None,
         last_read_at: None,
+        suggested_category_id: None,
+        classification_confidence: 0.0,
     };
     Ok(extraction::extract(&document)?
         .into_iter()

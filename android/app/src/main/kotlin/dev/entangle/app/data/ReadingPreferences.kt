@@ -19,6 +19,9 @@ class ReadingPreferences(
             showConnections = preferences.getBoolean("showConnections", true),
             pageFold = preferences.getBoolean("pageFold", true),
             otherBooksOnly = preferences.getBoolean("otherBooksOnly", false),
+            onboardingCompleted = preferences.getBoolean("onboardingCompleted", false),
+            activeDomainId = preferences.getString("activeDomainId", "general") ?: "general",
+            aiOptInEnabled = preferences.getBoolean("aiOptInEnabled", false),
         )
 
     fun save(settings: ReadingSettings) {
@@ -33,6 +36,9 @@ class ReadingPreferences(
             .putBoolean("showConnections", settings.showConnections)
             .putBoolean("pageFold", settings.pageFold)
             .putBoolean("otherBooksOnly", settings.otherBooksOnly)
+            .putBoolean("onboardingCompleted", settings.onboardingCompleted)
+            .putString("activeDomainId", settings.activeDomainId)
+            .putBoolean("aiOptInEnabled", settings.aiOptInEnabled)
             .apply()
     }
 }

@@ -4,8 +4,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -62,6 +64,29 @@ internal fun SettingsScreen(
             Text("Make yourself comfortable", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
             Text("Settings", style = MaterialTheme.typography.headlineLarge.copy(fontFamily = FontFamily.Serif))
         }
+        item {
+            Text("Knowledge Domain & Reading Philosophy", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(6.dp))
+            androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(state.domainProfiles, key = { it.id }) { profile ->
+                    FilterChip(
+                        selected = profile.isActive,
+                        onClick = { viewModel.applyDomainProfile(profile.id) },
+                        label = { Text(profile.name) },
+                        modifier = Modifier.testTag("settings-domain-${profile.id}"),
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            SettingSwitch(
+                "Optional AI assistance",
+                "Promote direct reading first. When enabled, AI proposals appear with source quotes for your review.",
+                settings.aiOptInEnabled,
+            ) {
+                viewModel.setAiOptIn(it)
+            }
+        }
+        item { HorizontalDivider() }
         item { OpenRouterSettingsSection(state, viewModel) }
         item { HorizontalDivider() }
         item {

@@ -12,6 +12,8 @@ data class LibraryDocument(
     val error: String? = null,
     val categoryId: String? = null,
     val lastReadAt: String? = null,
+    val suggestedCategoryId: String? = null,
+    val classificationConfidence: Double = 0.0,
 )
 
 data class LibraryCategory(
@@ -37,6 +39,9 @@ data class ReadingSettings(
     val showConnections: Boolean = true,
     val pageFold: Boolean = true,
     val otherBooksOnly: Boolean = false,
+    val onboardingCompleted: Boolean = false,
+    val activeDomainId: String = "general",
+    val aiOptInEnabled: Boolean = false,
 )
 
 data class SourcePassage(
@@ -184,3 +189,64 @@ interface DocumentRepository {
         scrollOffset: Int,
     )
 }
+
+enum class SearchLens(
+    val key: String,
+    val label: String,
+) {
+    Occurrences("Occurrences", "Occurrences"),
+    PassageMeaning("PassageMeaning", "Passage Meaning"),
+    ConceptualClarity("ConceptualClarity", "Conceptual Clarity"),
+}
+
+data class DomainCategoryTemplate(
+    val name: String,
+    val keywords: List<String>,
+)
+
+data class DomainProfile(
+    val id: String,
+    val name: String,
+    val description: String,
+    val defaultCategories: List<DomainCategoryTemplate>,
+    val relationshipVocab: List<String>,
+    val searchLensDefault: String?,
+    val isActive: Boolean,
+    val isBuiltin: Boolean,
+)
+
+data class KnowledgeScope(
+    val id: String,
+    val domainId: String?,
+    val name: String,
+    val scopeType: String,
+    val parentId: String?,
+)
+
+data class SemanticAssertion(
+    val id: String,
+    val subjectId: String,
+    val subjectLabel: String,
+    val predicate: String,
+    val objectId: String,
+    val objectLabel: String,
+    val modality: String,
+    val negated: Boolean,
+    val reviewStatus: String,
+    val provenance: String,
+    val confidence: Double,
+    val claimSummary: String,
+    val documentId: String,
+    val documentTitle: String,
+    val passageId: String,
+    val pageNumber: Int?,
+    val excerptQuote: String,
+)
+
+data class MultiLensSearchResult(
+    val lens: SearchLens,
+    val query: String,
+    val occurrences: List<SourcePassage>,
+    val conceptMatches: List<KnowledgeConcept>,
+    val semanticAssertions: List<SemanticAssertion>,
+)
