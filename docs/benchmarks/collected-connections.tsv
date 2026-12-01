@@ -1,0 +1,14 @@
+# Topic	Source passage ID	Relevant cross-book passage IDs
+radial-triceps-innervation	book1:p:2640	book7:p:1062
+musculocutaneous-course	book7:p:984	book1:p:1638
+median-nerve-compression	book1:p:2187	book7:p:1805,book4:p:14972
+tracheal-bifurcation	book1:p:3643	book7:p:2954
+coronary-anastomoses	book1:p:4021	book7:p:2805,book7:p:2807,book7:p:2808
+troponin-as-infarct-marker	book2:p:3080	book3:p:10228,book4:p:725,book4:p:7229
+tay-sachs-hexosaminidase	book4:p:682	book2:p:1989
+respiratory-burst	book2:p:2733	book3:p:1439,book4:p:1189,book4:p:1203
+glutathione-and-red-cell-lysis	book2:p:2724	book3:p:6595,book4:p:8287,book4:p:8269
+dopamine-loss-in-parkinsonism	book6:p:5711	book4:p:15553,book4:p:15573
+portocaval-varices	book5:p:1750	book1:p:4304,book4:p:9679,book7:p:3009
+vitelline-and-vitellointestinal-duct	book4:p:9612	book5:p:2380,book5:p:2573,book3:p:12093
+thyroglossal-duct-persistence	book6:p:2682	book4:p:13460,book4:p:9528

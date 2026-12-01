@@ -607,6 +607,7 @@ pub(crate) struct SemanticCandidate {
     pub sentence_quote: String,
     pub quote_start: u32,
     pub quote_end: u32,
+    pub clause_start: u32,
     pub passive_normalized: bool,
 }
 

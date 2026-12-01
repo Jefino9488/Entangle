@@ -24,8 +24,10 @@ use std::path::Path;
 use std::time::Duration;
 use thiserror::Error;
 
-const CURRENT_SCHEMA_VERSION: i32 = 10;
+const CURRENT_SCHEMA_VERSION: i32 = 11;
 const PROCESSING_VERSION: &str = "entangle-keyphrases-v4";
+const ASSERTION_INDEX_VERSION: u32 = 2;
+const ASSERTION_PROCESSING_VERSION: &str = "entangle-assertions-v2";
 const INSERT_QUEUED_PASSAGE: &str = "INSERT INTO extraction_queue(document_id,ordinal,section,page_number,text,start_offset,end_offset,extraction_method) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)";
 const PASSAGE_COLUMNS: &str = "p.id,d.id,d.title,p.edition_id,p.section,p.page_number,p.ordinal,p.text,p.start_offset,p.end_offset,p.extraction_method,p.processing_version";
 const PASSAGE_JOIN: &str = "passages p JOIN document_editions e ON e.id=p.edition_id JOIN documents d ON d.id=e.document_id";
@@ -143,6 +145,10 @@ impl Store {
                     )?;
                 }
                 tx.execute_batch(include_str!("migration_v10.sql"))?;
+            }
+            if version < 11 {
+                tx.execute_batch(include_str!("migration_v11.sql"))?;
+                bibliography::resolve_bibliographic_links_tx(&tx)?;
             }
             tx.commit()?;
         }
@@ -594,7 +600,7 @@ impl Store {
         let mut bib_changed = bibliography::register_document_title_tx(&tx, id, &document.title)?;
         for (ordinal, passage) in &batch {
             let passage_id = format!("{id}:p:{ordinal}");
-            execute_cached(&tx, "INSERT INTO passages(id,edition_id,section,page_number,text,start_offset,end_offset,extraction_method,processing_version,ordinal,assertions_indexed) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,1)",params![passage_id,edition,passage.section,passage.page_number,passage.text,passage.start_offset,passage.end_offset,passage.extraction_method,PROCESSING_VERSION,ordinal])?;
+            execute_cached(&tx, "INSERT INTO passages(id,edition_id,section,page_number,text,start_offset,end_offset,extraction_method,processing_version,ordinal,assertion_index_version) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",params![passage_id,edition,passage.section,passage.page_number,passage.text,passage.start_offset,passage.end_offset,passage.extraction_method,PROCESSING_VERSION,ordinal,ASSERTION_INDEX_VERSION])?;
             index_concepts_fast(
                 &tx,
                 id,
@@ -1604,10 +1610,13 @@ impl Store {
 
     pub fn remove_document(&mut self, id: &str) -> Result<(), CoreError> {
         self.invalidate_caches();
-        self.document(id)?;
-        let tx = self.connection.transaction()?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute("DELETE FROM passages WHERE edition_id IN (SELECT id FROM document_editions WHERE document_id=?1)",[id])?;
-        tx.execute("DELETE FROM documents WHERE id=?1", [id])?;
+        if tx.execute("DELETE FROM documents WHERE id=?1", [id])? == 0 {
+            return Err(CoreError::InvalidDocument("document does not exist"));
+        }
         prune_graph(&tx)?;
         tx.commit()?;
         Ok(())
@@ -2223,6 +2232,7 @@ fn index_concepts_fast(
         &phrases,
         predicates,
         &tagged_sentences,
+        false,
     )?;
     // At most 28 observed co-occurrence edges per passage, avoiding unbounded quadratic fan-out.
     let selected: Vec<_> = phrases.iter().take(8).collect();
@@ -2253,6 +2263,7 @@ fn index_concepts_fast(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn index_typed_assertions_cached(
     tx: &Transaction<'_>,
     passage: &str,
@@ -2261,6 +2272,7 @@ fn index_typed_assertions_cached(
     phrases: &[concept_extraction::Keyphrase],
     predicates: &[clause_extraction::CanonicalPredicate],
     tagged_sentences: &[concept_extraction::SentencePosTokens],
+    reindexing: bool,
 ) -> Result<(), CoreError> {
     for cand in concept_extraction::extract_semantic_candidates_cached(
         text,
@@ -2268,6 +2280,11 @@ fn index_typed_assertions_cached(
         predicates,
         tagged_sentences,
     ) {
+        let start = cand.quote_start;
+        let end = cand.quote_end;
+        if text.get(start as usize..end as usize) != Some(cand.sentence_quote.as_str()) {
+            continue;
+        }
         let subj_id = format!("c:{}", cand.subject_canonical);
         let obj_id = format!("c:{}", cand.object_canonical);
         // Libraries indexed before v7 may not contain the current extractor's endpoint phrases.
@@ -2285,7 +2302,47 @@ fn index_typed_assertions_cached(
             }
         }
         let rel_id = ensure_relationship(tx, &subj_id, &obj_id, &cand.predicate)?;
-        let assertion_id = format!("{passage}:{rel_id}");
+        let negated = i32::from(cand.negated);
+        let hash = fnv1a_64(&[
+            passage,
+            &rel_id,
+            &start.to_string(),
+            &end.to_string(),
+            &cand.clause_start.to_string(),
+            &negated.to_string(),
+            &cand.modality,
+            &cand.condition_text,
+        ]);
+        let assertion_id = format!("a:ling:{hash:016x}");
+        if reindexing {
+            // Keep a reviewed or saved legacy occurrence under its original ID.
+            let already_preserved: bool = tx
+                .prepare_cached(
+                    "SELECT EXISTS(
+                    SELECT 1 FROM evidence ev JOIN assertions a ON a.id=ev.assertion_id
+                    WHERE ev.passage_id=?1 AND a.relationship_id=?2
+                      AND ev.start_offset=?3 AND ev.end_offset=?4 AND ev.excerpt_quote=?5
+                      AND a.provenance='deterministic-linguistic' AND a.negated=?6
+                      AND a.modality=?7 AND a.condition_text=?8
+                )",
+                )?
+                .query_row(
+                    params![
+                        passage,
+                        rel_id,
+                        start,
+                        end,
+                        cand.sentence_quote,
+                        negated,
+                        cand.modality,
+                        cand.condition_text
+                    ],
+                    |row| row.get(0),
+                )?;
+            if already_preserved {
+                continue;
+            }
+        }
         let claim_summary = if cand.negated {
             format!(
                 "{} does NOT {} {} ({}).",
@@ -2303,16 +2360,6 @@ fn index_typed_assertions_cached(
                 cand.modality
             )
         };
-        let (start_offset, end_offset) = if text
-            .get(cand.quote_start as usize..cand.quote_end as usize)
-            .is_some_and(|s| s == cand.sentence_quote)
-        {
-            (Some(cand.quote_start), Some(cand.quote_end))
-        } else {
-            text.find(&cand.sentence_quote)
-                .map(|s| (Some(s as u32), Some((s + cand.sentence_quote.len()) as u32)))
-                .unwrap_or((None, None))
-        };
         execute_cached(
             tx,
             "INSERT OR IGNORE INTO assertions(id,relationship_id,edition_id,verification_status,\
@@ -2323,13 +2370,13 @@ fn index_typed_assertions_cached(
                 assertion_id,
                 rel_id,
                 edition,
-                PROCESSING_VERSION,
+                ASSERTION_PROCESSING_VERSION,
                 claim_summary,
                 subj_id,
                 cand.predicate,
                 obj_id,
                 cand.modality,
-                i32::from(cand.negated),
+                negated,
                 cand.condition_text,
             ],
         )?;
@@ -2337,7 +2384,7 @@ fn index_typed_assertions_cached(
             tx,
             "INSERT OR IGNORE INTO evidence(assertion_id,passage_id,excerpt_quote,start_offset,end_offset) \
              VALUES (?1,?2,?3,?4,?5)",
-            params![assertion_id, passage, cand.sentence_quote, start_offset, end_offset],
+            params![assertion_id, passage, cand.sentence_quote, start, end],
         )?;
     }
     Ok(())

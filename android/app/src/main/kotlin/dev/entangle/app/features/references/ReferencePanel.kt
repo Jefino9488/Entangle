@@ -112,7 +112,7 @@ fun ReferencePanel(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (state.previous != null && selected == null) {
+            if ((state.previous != null || state.returnReader != null) && selected == null) {
                 IconButton(onClick = onBackToList, modifier = Modifier.testTag("referenceBack")) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to previous view")
                 }
@@ -373,14 +373,22 @@ private fun RelatedPassage(
         reference.relationshipType == "TYPED_ASSERTION_CONNECTION" ||
             reference.discoveryChannel == "TYPED_ASSERTION" ||
             reference.discoveryChannel == "CONTRADICTION"
-    val location = reference.location.pageNumber?.let { "Page $it" } ?: "Passage ${reference.location.passageOrdinal + 1}"
+    val documentCitation = reference.epistemicStatus == "document-level-citation"
+    val location =
+        if (documentCitation) {
+            "Book start"
+        } else {
+            reference.location.pageNumber?.let { "Page $it" } ?: "Passage ${reference.location.passageOrdinal + 1}"
+        }
     val origin = if (currentBook == reference.location.documentId) "This book" else "Other book"
     val epistemicBadge =
         when {
             reference.conflictKind == "polarity-conflict" -> "Contradiction candidate"
             reference.conflictKind == "modality-difference" -> "Modality differs"
+            reference.verificationStatus == "semantic-distributional-candidate" -> "Similar terminology"
             reference.discoveryChannel == "SEMANTIC_SIMILARITY" -> "Similar meaning · Not a verified relationship"
             reference.epistemicStatus == "verified-assertion" -> "Verified assertion"
+            documentCitation -> "Document citation"
             reference.discoveryChannel == "BIBLIOGRAPHIC" -> "Scholarly citation"
             reference.epistemicStatus == "observed-assertion" || typed -> "Observed assertion"
             reference.discoveryChannel == "CONCEPT_MATCH" -> "Same concept"
@@ -414,23 +422,31 @@ private fun RelatedPassage(
         reference.modalityNote?.let { note ->
             Text(note, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
         }
-        if (ai || typed) {
+        val bibliographic = reference.discoveryChannel == "BIBLIOGRAPHIC"
+        if (ai || typed || bibliographic) {
             Text(reference.explanation, Modifier.testTag("explanation-${reference.id}"), style = MaterialTheme.typography.bodyMedium)
         }
-        SelectionContainer {
-            Text(
-                if (onInspect == null) reference.excerpt else reference.excerpt.replace(Regex("\\s*\\n\\s*"), " "),
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = if (onInspect == null) Int.MAX_VALUE else 4,
-                overflow = TextOverflow.Ellipsis,
-                modifier =
-                    Modifier.testTag("related-${reference.id}").pointerInput(reference.id) {
-                        detectTapGestures(onDoubleTap = { onRelatedRelations(reference.asPassage()) })
-                    },
-            )
+        if (!documentCitation) {
+            SelectionContainer {
+                Text(
+                    if (onInspect == null) reference.excerpt else reference.excerpt.replace(Regex("\\s*\\n\\s*"), " "),
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = if (onInspect == null) Int.MAX_VALUE else 4,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier =
+                        Modifier.testTag("related-${reference.id}").pointerInput(reference.id) {
+                            detectTapGestures(onDoubleTap = { onRelatedRelations(reference.asPassage()) })
+                        },
+                )
+            }
         }
-        if (!ai && !typed && reference.explanation.isNotBlank()) {
-            val prefix = if (reference.relationshipType == "SHARED_PHRASE") "Shared phrase" else "Shared wording"
+        if (!ai && !typed && !bibliographic && reference.explanation.isNotBlank()) {
+            val prefix =
+                when {
+                    reference.discoveryChannel == "SEMANTIC_SIMILARITY" -> "Similarity"
+                    reference.relationshipType == "SHARED_PHRASE" -> "Shared phrase"
+                    else -> "Shared wording"
+                }
             Text(
                 "$prefix · ${reference.explanation}",
                 Modifier.testTag("explanation-${reference.id}"),

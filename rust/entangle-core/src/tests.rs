@@ -269,7 +269,7 @@ fn migration_preserves_foundation_documents_and_unknown_schema_is_rejected() {
     old.execute_batch("INSERT INTO documents(id,title,local_path,media_type) VALUES ('d','Original','/original','text/plain'); INSERT INTO document_editions(id,document_id) VALUES ('d:initial','d'); INSERT INTO reading_positions(document_id,page_index,scroll_offset) VALUES ('d',8,321);").unwrap();
     drop(old);
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, 10);
+    assert_eq!(store.status().unwrap().schema_version, 11);
     assert_eq!(store.documents().unwrap()[0].scroll_offset, 321);
     let future = Connection::open(dir.path().join("future.sqlite")).unwrap();
     future.execute_batch("PRAGMA user_version=99;").unwrap();
@@ -290,7 +290,7 @@ fn concurrent_first_opens_migrate_the_same_database_once() {
                 scope.spawn(|| {
                     barrier.wait();
                     let store = Store::open(&path).unwrap();
-                    assert_eq!(store.status().unwrap().schema_version, 10);
+                    assert_eq!(store.status().unwrap().schema_version, 11);
                 })
             })
             .collect();
@@ -785,8 +785,8 @@ fn upgrading_and_backfilling_assertions_preserves_passages_and_annotations() {
          ALTER TABLE documents DROP COLUMN pdf_page_count;
          ALTER TABLE documents DROP COLUMN category_manual;
          DROP TABLE connection_feedback;
-         DROP INDEX passages_needing_assertions;
-         ALTER TABLE passages DROP COLUMN assertions_indexed;
+         DROP INDEX passages_assertion_version;
+         ALTER TABLE passages DROP COLUMN assertion_index_version;
          PRAGMA user_version=7;",
         )
         .unwrap();
@@ -798,7 +798,7 @@ fn upgrading_and_backfilling_assertions_preserves_passages_and_annotations() {
     drop(store);
 
     let mut upgraded = Store::open(&db).unwrap();
-    assert_eq!(upgraded.status().unwrap().schema_version, 10);
+    assert_eq!(upgraded.status().unwrap().schema_version, 11);
     assert_eq!(upgraded.backfill_passage_assertions(1).unwrap(), 1);
     assert_eq!(upgraded.backfill_passage_assertions(1).unwrap(), 0);
     assert_eq!(
@@ -909,7 +909,7 @@ fn migration_v5_to_v6_preserves_existing_graph_and_populates_defaults() {
     drop(old);
 
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, 10);
+    assert_eq!(store.status().unwrap().schema_version, 11);
     assert_eq!(store.graph("c:solar flares").unwrap().len(), 1);
 
     let assertions = store
@@ -2325,4 +2325,255 @@ fn bibliographic_identifiers_citations_semantic_graph_filter_and_trails_work_end
     assert_eq!(trails[0].steps.len(), 2);
     store.delete_research_trail("trail-1").unwrap();
     assert!(store.research_trails().unwrap().is_empty());
+}
+
+#[test]
+fn schema_v10_refresh_restores_distinct_claims_and_preserves_reviewed_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("v10.sqlite");
+    let mut store = Store::open(&db).unwrap();
+    let body = "The cerebellum controls muscle activity. The cerebellum does not control muscle activity under this condition. The cerebellum may control muscle activity.";
+    register(&mut store, dir.path(), "source", body);
+    register(
+        &mut store,
+        dir.path(),
+        "target",
+        "The cerebellum controls muscle activity.",
+    );
+    finish(&mut store, "source");
+    finish(&mut store, "target");
+    let source = store.passages("source", None).unwrap().remove(0);
+    store.save_position("source", 2, 42).unwrap();
+    store.connection.execute(
+        "INSERT INTO annotations(id,document_id,passage_id,page_index,kind,quote,note,color,created_at)
+         VALUES ('note','source',?1,0,'note','cerebellum','Keep this note','#ffffff','2026-11-30')",
+        [&source.id],
+    ).unwrap();
+    let assert_claims = |store: &Store| {
+        let mut query = store.connection.prepare(
+            "SELECT a.id,a.negated,a.modality,a.condition_text,ev.excerpt_quote,ev.start_offset,ev.end_offset
+             FROM assertions a JOIN evidence ev ON ev.assertion_id=a.id
+             WHERE ev.passage_id=?1 AND a.predicate='CONTROLS' ORDER BY ev.start_offset",
+        ).unwrap();
+        let rows: Vec<(String, bool, String, String)> = query
+            .query_map([&source.id], |row| {
+                let quote: String = row.get(4)?;
+                let start: usize = row.get(5)?;
+                let end: usize = row.get(6)?;
+                assert_eq!(&source.text[start..end], quote);
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        assert!(!rows[0].1);
+        assert!(rows[1].1);
+        assert_eq!(rows[1].2, "conditional");
+        assert_eq!(rows[1].3, "under this condition");
+        assert_eq!(rows[2].2, "possible");
+        rows[0].0.clone()
+    };
+    let reviewed = assert_claims(&store);
+    store
+        .review_assertion(&reviewed, "confirmed", "Reader decision")
+        .unwrap();
+    let vector = [0.4, 0.6, 0.2];
+    store
+        .store_passage_embedding(&source.id, "local-model", &vector, true)
+        .unwrap();
+    store.connection.execute(
+        "DELETE FROM assertions WHERE review_status='observed' AND provenance='deterministic-linguistic'
+         AND edition_id='source:initial'",
+        [],
+    ).unwrap();
+    store
+        .connection
+        .execute_batch(
+            "DROP INDEX passages_assertion_version;
+         ALTER TABLE passages RENAME COLUMN assertion_index_version TO assertions_indexed;
+         UPDATE passages SET assertions_indexed=1;
+         CREATE INDEX passages_needing_assertions ON passages(id) WHERE assertions_indexed=0;
+         PRAGMA user_version=10;",
+        )
+        .unwrap();
+    drop(store);
+
+    let mut store = Store::open(&db).unwrap();
+    assert_eq!(store.backfill_passage_assertions(1).unwrap(), 1);
+    drop(store);
+    let mut store = Store::open(&db).unwrap();
+    assert_eq!(store.backfill_passage_assertions(1).unwrap(), 1);
+    assert_eq!(store.backfill_passage_assertions(1).unwrap(), 0);
+    assert_eq!(assert_claims(&store), reviewed);
+    let notes: String = store
+        .connection
+        .query_row(
+            "SELECT notes FROM assertion_reviews WHERE assertion_id=?1",
+            [&reviewed],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(notes, "Reader decision");
+    assert_eq!(store.passages("source", None).unwrap()[0].id, source.id);
+    assert_eq!(
+        store.annotations("source").unwrap()[0]
+            .passage_id
+            .as_deref(),
+        Some(source.id.as_str())
+    );
+    assert_eq!(store.document("source").unwrap().scroll_offset, 42);
+    assert_eq!(store.document("source").unwrap().page_index, 2);
+    assert_eq!(store.embedding_stats().unwrap().neural_passages, 1);
+    let integrity: String = store
+        .connection
+        .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(integrity, "ok");
+}
+
+#[test]
+fn revised_similarity_finds_late_cross_book_passages() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(":memory:").unwrap();
+    let query = "The radial nerve travels inside the spiral groove on the posterior surface of the humerus.";
+    register(&mut store, dir.path(), "a_source", query);
+    register(
+        &mut store,
+        dir.path(),
+        "b_filler",
+        &"Oxidative phosphorylation releases energy during mitochondrial respiration.\n\n"
+            .repeat(1_220),
+    );
+    register(
+        &mut store,
+        dir.path(),
+        "z_target",
+        "The spiral groove of the humerus carries the radial nerve across the posterior surface.",
+    );
+    for book in ["a_source", "b_filler", "z_target"] {
+        finish(&mut store, book);
+    }
+    let source = store.passages("a_source", None).unwrap().remove(0);
+    let related = store
+        .grouped_passage_relations(&source.id, true, 5)
+        .unwrap();
+    assert!(related
+        .similar_meaning
+        .iter()
+        .any(|reference| reference.passage.document_id == "z_target"));
+}
+
+#[test]
+fn exact_bibliographic_titles_are_unique_and_open_at_the_book_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(":memory:").unwrap();
+    register(
+        &mut store,
+        dir.path(),
+        "reader",
+        "The catalogue cites two works on the subject.",
+    );
+    register(
+        &mut store,
+        dir.path(),
+        "target",
+        &format!(
+            "Opening note for readers.\n\n{}",
+            "A much longer catalogue excerpt. ".repeat(8)
+        ),
+    );
+    for book in ["reader", "target"] {
+        finish(&mut store, book);
+    }
+    let title = "Foundations of Tissue Structure";
+    store
+        .add_document_identifier("target", "TITLE_NORM", title)
+        .unwrap();
+    store.import_bibliography(
+        "reader",
+        "@book{match, title={Foundations of Tissue Structure}}\n@book{near, title={Advanced Foundations of Tissue Structure}}",
+    ).unwrap();
+    let references = store.document_bibliographic_references("reader").unwrap();
+    assert_eq!(
+        references
+            .iter()
+            .filter(|reference| reference.target_document_id.is_some())
+            .count(),
+        1
+    );
+    assert!(references
+        .iter()
+        .any(|reference| reference.match_method.as_deref() == Some("exact-title")));
+
+    let source = store.passages("reader", None).unwrap().remove(0);
+    let grouped = store
+        .grouped_passage_relations(&source.id, true, 5)
+        .unwrap();
+    let citation = &grouped.bibliographic[0];
+    assert_eq!(citation.passage.ordinal, 0);
+    assert_eq!(citation.epistemic_status, "document-level-citation");
+    assert!(citation.evidence.is_empty());
+
+    register(
+        &mut store,
+        dir.path(),
+        "duplicate_edition",
+        "A second edition of the title.",
+    );
+    finish(&mut store, "duplicate_edition");
+    store
+        .add_document_identifier("duplicate_edition", "TITLE_NORM", title)
+        .unwrap();
+    assert!(store
+        .document_bibliographic_references("reader")
+        .unwrap()
+        .iter()
+        .all(|reference| reference.target_document_id.is_none()));
+}
+
+#[test]
+fn populated_schema_v9_gains_current_assertions_and_embeddings() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("v9.sqlite");
+    let legacy = Connection::open(&db).unwrap();
+    for schema in [
+        include_str!("schema.sql"),
+        include_str!("migration_v2.sql"),
+        include_str!("migration_v3.sql"),
+        include_str!("migration_v4.sql"),
+        include_str!("migration_v5.sql"),
+        include_str!("migration_v6.sql"),
+        include_str!("migration_v7.sql"),
+        include_str!("migration_v8.sql"),
+        include_str!("migration_v9.sql"),
+    ] {
+        legacy.execute_batch(schema).unwrap();
+    }
+    legacy.execute_batch(
+        "INSERT INTO documents(id,title,local_path,media_type,ingestion_state,indexed_passages)
+         VALUES ('book','Prior import','old.txt','text/plain','ready',1);
+         INSERT INTO document_editions(id,document_id) VALUES ('book:initial','book');
+         INSERT INTO reading_positions(document_id) VALUES ('book');
+         INSERT INTO passages(id,edition_id,text,extraction_method,processing_version,assertions_indexed)
+         VALUES ('legacy-passage','book:initial','The cerebellum controls muscle activity.','plain-text','v3',1);",
+    ).unwrap();
+    drop(legacy);
+
+    let mut store = Store::open(&db).unwrap();
+    assert_eq!(store.status().unwrap().schema_version, 11);
+    assert_eq!(store.backfill_passage_assertions(32).unwrap(), 1);
+    assert_eq!(
+        store.passages("book", None).unwrap()[0].id,
+        "legacy-passage"
+    );
+    assert_eq!(store.embedding_stats().unwrap().embedded_passages, 1);
+    let claims = store
+        .relationship_assertions("c:cerebellum", "c:muscle activity", Some("CONTROLS"))
+        .unwrap();
+    assert_eq!(claims.len(), 1);
+    assert_eq!(
+        claims[0].evidence[0].excerpt_quote,
+        "The cerebellum controls muscle activity."
+    );
 }

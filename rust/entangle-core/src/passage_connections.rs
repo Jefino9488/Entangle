@@ -2,7 +2,7 @@ use crate::{
     bibliography, clause_extraction, concept_extraction, index_typed_assertions_cached,
     passage_row, relevance, semantic, terminology, Concept, ConnectionFeedback, CoreError,
     GroupedReferences, Passage, Reference, ReferenceEvidence, RelationshipType, ScoreBreakdown,
-    Store, PASSAGE_COLUMNS, PASSAGE_JOIN,
+    Store, ASSERTION_INDEX_VERSION, PASSAGE_COLUMNS, PASSAGE_JOIN,
 };
 use rusqlite::{params, OptionalExtension, Row, TransactionBehavior};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -28,10 +28,8 @@ struct PassageAssertion {
 const ASSERTION_COLUMNS: &str = "r.id, r.source_concept_id, cs.label, r.relationship_type,
     r.target_concept_id, co.label, a.negated, a.modality, a.condition_text, a.review_status, a.provenance,
     ev.excerpt_quote, ev.start_offset, ev.end_offset";
-const ASSERTION_JOIN: &str = "JOIN evidence ev ON p.id=ev.passage_id
-    JOIN assertions a ON ev.assertion_id=a.id
-    JOIN relationships r ON a.relationship_id=r.id
-    JOIN concepts cs ON cs.id=r.source_concept_id JOIN concepts co ON co.id=r.target_concept_id";
+const ASSERTION_LABELS: &str =
+    "JOIN concepts cs ON cs.id=r.source_concept_id JOIN concepts co ON co.id=r.target_concept_id";
 const GROUNDED: &str = "r.relationship_type <> 'CO_OCCURS_WITH'
     AND a.review_status <> 'rejected'
     AND (a.provenance IN ('deterministic-linguistic', 'reader') OR a.review_status='user-confirmed')
@@ -101,11 +99,11 @@ impl PassageAssertion {
 }
 
 impl Store {
-    /// Fill the assertion index for pre-v8 passages without replacing their IDs or annotations.
+    /// Refresh stale generated assertions in atomic batches, preserving passage and reader data.
     pub fn backfill_passage_assertions(&mut self, limit: u32) -> Result<u32, CoreError> {
         let has_pending: bool = self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM passages WHERE assertions_indexed=0 LIMIT 1)",
-            [],
+            "SELECT EXISTS(SELECT 1 FROM passages WHERE assertion_index_version < ?1)",
+            [ASSERTION_INDEX_VERSION],
             |r| r.get(0),
         )?;
         if !has_pending {
@@ -120,18 +118,37 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let passages = {
             let mut query = tx.prepare_cached(
-                "SELECT id, edition_id, text FROM passages WHERE assertions_indexed=0 ORDER BY id LIMIT ?1",
+                "SELECT id, edition_id, text FROM passages WHERE assertion_index_version < ?1
+                 ORDER BY assertion_index_version, id LIMIT ?2",
             )?;
-            let rows = query.query_map([limit.clamp(1, 32)], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })?;
+            let rows = query.query_map(
+                params![ASSERTION_INDEX_VERSION, limit.clamp(1, 32)],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                },
+            )?;
             rows.collect::<Result<Vec<_>, _>>()?
         };
         for (id, edition, text) in &passages {
+            let replaced_relationships = {
+                let mut delete = tx.prepare_cached(
+                    "DELETE FROM assertions WHERE id IN (
+                        SELECT a.id FROM evidence ev CROSS JOIN assertions a ON a.id=ev.assertion_id
+                        WHERE ev.passage_id=?1 AND a.provenance='deterministic-linguistic'
+                          AND a.verification_status='observed-semantic' AND a.processing_version<>'1'
+                          AND a.review_status='observed'
+                          AND NOT EXISTS (SELECT 1 FROM assertion_reviews ar WHERE ar.assertion_id=a.id)
+                          AND NOT EXISTS (SELECT 1 FROM scope_memberships sm WHERE sm.entity_type='assertion' AND sm.entity_id=a.id)
+                          AND NOT EXISTS (SELECT 1 FROM research_trail_steps rt WHERE rt.step_kind='assertion' AND rt.entity_id=a.id)
+                    ) RETURNING relationship_id",
+                )?;
+                let rows = delete.query_map([id], |row| row.get::<_, String>(0))?;
+                rows.collect::<Result<BTreeSet<_>, _>>()?
+            };
             let (phrases, tagged_sentences) = concept_extraction::keyphrases_with_pos(text);
             index_typed_assertions_cached(
                 &tx,
@@ -141,12 +158,28 @@ impl Store {
                 &phrases,
                 &predicates,
                 &tagged_sentences,
+                true,
             )?;
-            semantic::index_distributional_embedding_tx(&tx, id, text)?;
+            for relation in replaced_relationships {
+                crate::execute_cached(
+                    &tx,
+                    "DELETE FROM relationships WHERE id=?1
+                     AND NOT EXISTS (SELECT 1 FROM assertions WHERE relationship_id=?1)",
+                    [relation],
+                )?;
+            }
+            let has_embedding: bool = tx
+                .prepare_cached(
+                    "SELECT EXISTS(SELECT 1 FROM passage_embeddings WHERE passage_id=?1)",
+                )?
+                .query_row([id], |row| row.get(0))?;
+            if !has_embedding {
+                semantic::index_distributional_embedding_tx(&tx, id, text)?;
+            }
             crate::execute_cached(
                 &tx,
-                "UPDATE passages SET assertions_indexed=1 WHERE id=?1",
-                [id],
+                "UPDATE passages SET assertion_index_version=?2 WHERE id=?1",
+                params![id, ASSERTION_INDEX_VERSION],
             )?;
         }
         tx.commit()?;
@@ -181,16 +214,24 @@ impl Store {
             }
         }
 
-        let fields = format!(
-            "SELECT {PASSAGE_COLUMNS}, {ASSERTION_COLUMNS}
-            FROM {PASSAGE_JOIN} {ASSERTION_JOIN}"
-        );
-        let mut focus = self.connection.prepare(&format!(
-            "{fields} WHERE p.id=?1 AND {GROUNDED}
+        let fields = format!("SELECT {PASSAGE_COLUMNS}, {ASSERTION_COLUMNS}");
+        let mut focus = self.connection.prepare_cached(&format!(
+            "{fields} FROM {PASSAGE_JOIN}
+             CROSS JOIN evidence ev ON ev.passage_id=p.id
+             CROSS JOIN assertions a ON a.id=ev.assertion_id
+             JOIN relationships r ON r.id=a.relationship_id {ASSERTION_LABELS}
+             WHERE p.id=?1 AND {GROUNDED}
              ORDER BY a.confidence DESC, a.id LIMIT 8"
         ))?;
-        let mut related = self.connection.prepare(&format!(
-            "{fields} WHERE (r.source_concept_id=?1 OR r.target_concept_id=?1)
+        // Start from the endpoint indexes instead of scanning all assertions of a provenance.
+        let mut related = self.connection.prepare_cached(&format!(
+            "{fields} FROM relationships r
+             CROSS JOIN assertions a ON a.relationship_id=r.id
+             CROSS JOIN evidence ev ON ev.assertion_id=a.id
+             JOIN passages p ON p.id=ev.passage_id
+             JOIN document_editions e ON e.id=p.edition_id
+             JOIN documents d ON d.id=e.document_id {ASSERTION_LABELS}
+             WHERE (r.source_concept_id=?1 OR r.target_concept_id=?1)
              AND p.id<>?2 AND (?3 IS NULL OR d.id<>?3) AND {GROUNDED}
              ORDER BY (r.id=?4) DESC, (d.id<>?5) DESC, a.confidence DESC, a.id, p.id LIMIT 12"
         ))?;
@@ -246,15 +287,15 @@ impl Store {
                             == candidate.relationship_id
                             || (same_aligned_endpoints && !is_opposite);
 
-                        let polarity_conflict = (same_relationship
+                        let opposing_claims = (same_relationship
                             && assertion.negated != candidate.negated)
                             || (same_aligned_endpoints
                                 && is_opposite
                                 && assertion.negated == candidate.negated);
-                        let modality_differs = same_relationship
-                            && !polarity_conflict
+                        let modality_differs = (same_relationship || opposing_claims)
                             && (assertion.modality != candidate.modality
                                 || assertion.condition_text != candidate.condition_text);
+                        let polarity_conflict = opposing_claims && !modality_differs;
                         let used_equivalence = query_cid != orig_cid;
 
                         let relation_signal = 0.78

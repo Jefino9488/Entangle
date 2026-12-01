@@ -408,7 +408,7 @@ internal fun BottomBookReaderDock(
                                     onConnections(p)
                                 }
                             },
-                            enabled = current != null,
+                            enabled = current != null && !state.loading,
                             modifier = Modifier.testTag("sheetConnections"),
                         ) { Text("Connections") }
 

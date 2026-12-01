@@ -43,11 +43,12 @@ class DocumentImportTest {
         try {
             resolver.openOutputStream(uri)!!.use { it.write("Evidence stays on this device.".toByteArray()) }
             compose.waitUntil(15_000) {
-                !compose
-                    .onNodeWithTag("importDocument")
-                    .fetchSemanticsNode()
-                    .config
-                    .contains(SemanticsProperties.Disabled)
+                compose
+                    .onAllNodesWithTag("importDocument")
+                    .fetchSemanticsNodes()
+                    .singleOrNull()
+                    ?.config
+                    ?.contains(SemanticsProperties.Disabled) == false
             }
             compose.onNodeWithTag("importDocument").performClick()
             val device = UiDevice.getInstance(instrumentation)

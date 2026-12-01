@@ -439,6 +439,18 @@ pub(crate) fn upsert_document_identifier_tx(
         norm,
         source
     ])?;
+    if changed > 0 && id_type == "TITLE_NORM" {
+        tx.prepare_cached(
+            "UPDATE bibliographic_references
+             SET target_document_id=NULL, match_method=NULL, match_confidence=0
+             WHERE match_method='exact-title' AND source_document_id<>?1
+               AND target_document_id IN (
+                   SELECT document_id FROM document_identifiers
+                   WHERE id_type='TITLE_NORM' AND normalized_value=?2 AND document_id<>?1
+               )",
+        )?
+        .execute(params![document_id, norm])?;
+    }
     Ok(changed > 0)
 }
 
@@ -509,41 +521,36 @@ pub(crate) fn resolve_bibliographic_links_tx(tx: &Transaction<'_>) -> Result<u32
         return Ok(0);
     }
     let mut id_lookup: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
-    let mut title_lookup: Vec<(String, BTreeSet<String>)> = Vec::new();
     {
         let mut stmt =
             tx.prepare("SELECT document_id, id_type, normalized_value FROM document_identifiers")?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        for (doc_id, id_type, norm_val) in rows {
-            if id_type == "TITLE_NORM" {
-                let words: BTreeSet<String> = norm_val
-                    .split_whitespace()
-                    .filter(|w| w.len() >= 3)
-                    .map(str::to_string)
-                    .collect();
-                if words.len() >= 2 {
-                    title_lookup.push((doc_id, words));
-                }
-            } else {
-                id_lookup
-                    .entry((id_type, norm_val))
-                    .or_default()
-                    .push(doc_id);
-            }
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (doc_id, id_type, norm_val) = row?;
+            id_lookup
+                .entry((id_type, norm_val))
+                .or_default()
+                .push(doc_id);
         }
     }
+    let unique_target = |kind: &str, value: &str, source: &str| {
+        let mut choices = id_lookup
+            .get(&(kind.to_owned(), value.to_owned()))?
+            .iter()
+            .filter(|doc| doc.as_str() != source);
+        let first = choices.next()?;
+        choices.next().is_none().then_some(first)
+    };
 
     let refs = {
         let mut stmt = tx.prepare_cached(
-            "SELECT id, source_document_id, cited_doi, cited_pmid, cited_isbn, cited_arxiv, cited_title, raw_citation
+            "SELECT id, source_document_id, cited_doi, cited_pmid, cited_isbn, cited_arxiv, cited_title
              FROM bibliographic_references
              WHERE target_document_id IS NULL",
         )?;
@@ -556,7 +563,6 @@ pub(crate) fn resolve_bibliographic_links_tx(tx: &Transaction<'_>) -> Result<u32
                 r.get::<_, Option<String>>(4)?,
                 r.get::<_, Option<String>>(5)?,
                 r.get::<_, Option<String>>(6)?,
-                r.get::<_, String>(7)?,
             ))
         })?;
         rows.collect::<Result<Vec<_>, _>>()?
@@ -569,51 +575,24 @@ pub(crate) fn resolve_bibliographic_links_tx(tx: &Transaction<'_>) -> Result<u32
          WHERE id = ?1",
     )?;
 
-    for (ref_id, source_doc, doi, pmid, isbn, arxiv, cited_title, raw_cit) in refs {
-        let mut matched: Option<(String, String, f64)> = None;
-        for (id_type, opt_val) in [
-            ("DOI", doi.as_deref()),
-            ("PMID", pmid.as_deref()),
-            ("ISBN", isbn.as_deref()),
-            ("ARXIV", arxiv.as_deref()),
-        ] {
-            if let Some(val) = opt_val {
-                if let Some(docs) = id_lookup.get(&(id_type.to_string(), val.to_string())) {
-                    if let Some(target_doc) = docs.iter().find(|d| *d != &source_doc) {
-                        matched = Some((target_doc.clone(), format!("identifier:{id_type}"), 0.98));
-                        break;
-                    }
-                }
-            }
-        }
+    for (ref_id, source_doc, doi, pmid, isbn, arxiv, cited_title) in refs {
+        let identifiers = [
+            ("DOI", doi),
+            ("PMID", pmid),
+            ("ISBN", isbn),
+            ("ARXIV", arxiv),
+        ];
+        let mut matched = identifiers.iter().find_map(|(kind, value)| {
+            let target = unique_target(kind, value.as_deref()?, &source_doc)?;
+            Some((target, format!("identifier:{kind}"), 0.98))
+        });
 
-        if matched.is_none() {
-            let cand_text = cited_title.as_deref().unwrap_or(&raw_cit);
-            let cand_words: BTreeSet<String> = normalize_title(cand_text)
-                .split_whitespace()
-                .filter(|w| w.len() >= 3)
-                .map(str::to_string)
-                .collect();
-            if cand_words.len() >= 3 {
-                let mut best_overlap = 0.0_f64;
-                let mut best_doc: Option<String> = None;
-                for (doc_id, title_words) in &title_lookup {
-                    if doc_id == &source_doc || title_words.len() < 3 {
-                        continue;
-                    }
-                    let shared = cand_words.intersection(title_words).count() as f64;
-                    let containment = shared / title_words.len() as f64;
-                    if containment >= 0.80 && containment > best_overlap {
-                        best_overlap = containment;
-                        best_doc = Some(doc_id.clone());
-                    }
-                }
-                if let Some(doc_id) = best_doc {
-                    matched = Some((
-                        doc_id,
-                        "title-match".to_string(),
-                        (0.75 + 0.20 * best_overlap).min(0.95),
-                    ));
+        if identifiers.iter().all(|(_, value)| value.is_none()) {
+            if let Some(title) = cited_title {
+                let normalized = normalize_title(&title);
+                if normalized.split_whitespace().count() >= 3 {
+                    matched = unique_target("TITLE_NORM", &normalized, &source_doc)
+                        .map(|target| (target, "exact-title".to_owned(), 0.90));
                 }
             }
         }
@@ -637,49 +616,47 @@ pub(crate) fn bibliographic_connections(
 
     // 1. Outgoing citations from this passage (or its document) to other indexed documents.
     let mut out_stmt = conn.prepare(
-        "SELECT b.target_document_id, b.raw_citation, COALESCE(b.match_method, 'citation'), b.match_confidence, b.source_passage_id
+        "SELECT b.target_document_id, b.raw_citation, COALESCE(b.match_method, 'citation'), b.match_confidence
          FROM bibliographic_references b
          WHERE b.source_document_id = ?1
            AND b.target_document_id IS NOT NULL
            AND b.target_document_id <> ?1
-         ORDER BY (b.source_passage_id = ?2) DESC, b.match_confidence DESC
+           AND (b.source_passage_id = ?2 OR (?3 AND b.source_passage_id IS NULL))
+         ORDER BY (b.source_passage_id = ?2) DESC, b.match_confidence DESC, b.id
          LIMIT 6",
     )?;
     let outgoing = out_stmt
-        .query_map(params![source.document_id, source.id], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, f64>(3)?,
-                r.get::<_, Option<String>>(4)?,
-            ))
-        })?
+        .query_map(
+            params![source.document_id, source.id, source.ordinal <= 2],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, f64>(3)?,
+                ))
+            },
+        )?
         .collect::<Result<Vec<_>, _>>()?;
 
     let target_passage_sql = format!(
         "SELECT {PASSAGE_COLUMNS} FROM {PASSAGE_JOIN}
          WHERE d.id = ?1
-         ORDER BY length(p.text) DESC, p.ordinal ASC
-         LIMIT 2"
+         ORDER BY p.ordinal, p.id
+         LIMIT 1"
     );
     let mut target_stmt = conn.prepare(&target_passage_sql)?;
 
-    for (target_doc_id, raw_cit, method, conf, bib_passage_id) in outgoing {
-        // Only surface document-level outgoing citation on passages that either contain the citation
-        // or when the passage is early/introductory (`source_passage_id == source.id` prioritized).
-        if bib_passage_id.as_deref() != Some(&source.id) && source.ordinal > 2 {
-            continue;
-        }
+    for (target_doc_id, raw_cit, method, conf) in outgoing {
         let target_passages = target_stmt
             .query_map([&target_doc_id], passage_row)?
             .collect::<Result<Vec<_>, _>>()?;
-        for target_p in target_passages.into_iter().take(1) {
+        for target_p in target_passages {
             if !seen_passages.insert(target_p.id.clone()) {
                 continue;
             }
             let explanation = format!(
-                "This source cites ‘{}’ ({method}).",
+                "This source cites ‘{}’ ({method}). The link opens the beginning of the indexed work.",
                 target_p.document_title
             );
             let mut evidence = Vec::new();
@@ -703,9 +680,9 @@ pub(crate) fn bibliographic_connections(
                 evidence,
                 feedback: None,
                 discovery_channel: "BIBLIOGRAPHIC".into(),
-                epistemic_status: "bibliographic-citation".into(),
+                epistemic_status: "document-level-citation".into(),
                 conflict_kind: None,
-                modality_note: Some(format!("Matched via {method}")),
+                modality_note: None,
                 score_breakdown: Some(ScoreBreakdown {
                     lexical: 0.0,
                     concept: 0.0,

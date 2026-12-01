@@ -23,25 +23,14 @@ pub(crate) fn resolve_concept_in_tx_fast(
     has_terminology_entries: bool,
     is_new_concept: bool,
 ) -> Result<(), CoreError> {
-    let mut morph_cache: Option<String> = None;
-
     // 1. Match against imported external terminology dictionary entries in SQLite.
     if has_terminology_entries {
-        let morph = morphological_key(canonical);
-        morph_cache = Some(morph.clone());
         let mut candidate_terms = BTreeSet::new();
         candidate_terms.insert(canonical.to_string());
-        if !morph.is_empty() {
-            candidate_terms.insert(morph);
-        }
         for alias in aliases {
             let norm = canonical_concept_name(alias);
             if !norm.is_empty() {
-                candidate_terms.insert(norm.clone());
-                let am = morphological_key(&norm);
-                if !am.is_empty() {
-                    candidate_terms.insert(am);
-                }
+                candidate_terms.insert(norm);
             }
         }
         let mut stmt = tx.prepare_cached(
@@ -79,7 +68,7 @@ pub(crate) fn resolve_concept_in_tx_fast(
     // 2. Link morphological/orthographic concept variants already present in the library.
     //    Symmetric edges are created on first insertion, so already-existing concepts only need linking when new peers arrive.
     if is_new_concept {
-        let morph = morph_cache.unwrap_or_else(|| morphological_key(canonical));
+        let morph = morphological_key(canonical);
         if !morph.is_empty() {
             let first_word = morph.split_whitespace().next().unwrap_or(&morph);
             let prefix_end = format!("{first_word}\u{10FFFF}");
@@ -385,7 +374,7 @@ pub(crate) fn equivalent_concepts(
     let mut eq_stmt = conn.prepare_cached(
         "SELECT target_concept_id, relation_kind, confidence, evidence_note
          FROM concept_equivalences
-         WHERE source_concept_id = ?1 AND relation_kind IN ('SYNONYM','ABBREVIATION','TERMINOLOGY_MATCH','MORPHOLOGICAL')",
+         WHERE source_concept_id = ?1 AND relation_kind IN ('SYNONYM','ABBREVIATION','TERMINOLOGY_MATCH')",
     )?;
     for row in eq_stmt.query_map([concept_id], |r| {
         Ok((
@@ -455,11 +444,7 @@ impl Store {
             {
                 let norm = canonical_concept_name(raw);
                 if !norm.is_empty() {
-                    terms.insert(norm.clone());
-                    let morph = morphological_key(&norm);
-                    if !morph.is_empty() {
-                        terms.insert(morph);
-                    }
+                    terms.insert(norm);
                 }
             }
 

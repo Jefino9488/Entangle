@@ -1,26 +1,29 @@
 # Persistent source and knowledge data model
 
-The Rust-owned SQLite schema has transactional migrations through v8. The library starts empty.
+The Rust-owned SQLite schema has transactional migrations through v11. The library starts empty.
 
 | Entity | Persistent responsibility |
 | --- | --- |
 | Document | UUID, title, private path, media type, import timestamp, ingestion status/error, indexed count, optional category and last-read timestamp |
 | Category | User-created, case-insensitively unique name; deleting a category keeps its books uncategorized |
 | DocumentEdition | Specific imported edition identity, separate from logical document |
-| Passage | Exact extracted text, section, actual PDF page or nullable reflow page, ordinal, offsets, extraction method/version |
+| Passage | Exact extracted text, section, actual PDF page or nullable reflow page, ordinal, offsets, extraction method and independent assertion-index version |
 | ReadingPosition | Zero-based PDF page or reflow passage ordinal, independent scroll offset |
 | ExtractionQueue | Staged extraction rows and remaining indexing checkpoint |
 | Concept | Canonical Unicode-normalized identity and display label |
 | ConceptAlias | Actual alternative spelling observed in source text |
 | ConceptMention | Concept occurrence with exact original extracted-passage UTF-8 byte offsets |
 | Relationship | Domain-independent typed concept pair |
-| Assertion | Source-edition-specific subject, predicate and object with modality, negation, provenance, review status, confidence and processing version |
+| Assertion | One occurrence of a source-edition relationship with condition, modality, negation, provenance, review status, confidence and processing version |
 | Evidence | Exact passage and available quote offsets supporting an assertion |
 | ConnectionFeedback | One reversible helpful or unhelpful vote per unordered passage pair, with an update timestamp and foreign keys to both passages |
 | Annotation | Highlight/note/bookmark, original document/passage/reader page, exact quote, note, color and creation time |
+| Terminology | Imported term/code mappings and separate synonym, abbreviation, morphology and broader/narrower links |
+| PassageEmbedding | Local lexical projection or optional neural vector with its model ID and dimensions |
+| BibliographicReference | Citation text, source passage when available, identifiers and resolved target document |
 | PassagesFTS | FTS5 external-content index maintained by source insert/update/delete triggers |
 
-Each import creates one initial edition and a distinct UUID. Separate imports remain separate sources. Removing or retrying source data prunes related mentions, evidence, graph rows and passage ratings. The v8 assertion backfill updates derived records in place and retains the original passage, reading position and annotation identities.
+Each import creates one initial edition and a distinct UUID. Separate imports remain separate sources. Removing or retrying source data prunes related mentions, evidence, graph rows and passage ratings. The v11 migration retains legacy assertion-index values and schedules them for a refresh. Each transaction updates the assertion rows and advances at most 32 passage checkpoints. It preserves passages, reading positions, annotations, neural vectors, reader claims and assertions with reviews or saved references.
 
 ## Source conventions
 
@@ -33,6 +36,10 @@ Annotations retain exact selected quotes and passage identity. Highlight present
 ## Evidence and verification
 
 Observed concept mentions produce `SAME_CONCEPT` references to other documents. Passage connections first collect typed assertions that share a concept and carry exact evidence in two passages. They also include `CONTEXTUAL_TEXT_MATCH` or `SHARED_PHRASE` candidates from the wording index. Co-occurring concept pairs retain separate `CO_OCCURS_WITH` assertions and evidence. Ratings affect passage ranking and record usefulness independently of assertion review.
+
+Generated typed assertion IDs incorporate the passage, relationship, clause start, evidence span, polarity, modality and condition. Opposing claims with different conditions or certainty receive a qualification difference. Terminology joins accept exact concepts, synonyms, abbreviations and terminology mappings. Morphological and hierarchical links remain available for inspection.
+
+Default similarity starts from BM25-ranked passages across the library and compares their lexical projections with the same representation for source and candidate. Neural retrieval compares vectors from the same local model. Bibliographic title matching requires a unique normalized title. Outgoing citation cards with a document-level target open its first indexed passage and label the destination as the book start.
 
 Different source explanations retain their own passages and assertions. Reader-saved claims use the `reader` provenance and `reader-interpreted` status. Saving requires two concepts that occur in the cited passage and a verbatim excerpt. Legacy evidence without stored quote spans displays the indexed passage text.
 

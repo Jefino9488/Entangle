@@ -459,13 +459,11 @@ fun ReaderWorkspace(
         }
         state.bottomReader?.let { bottomState ->
             BackHandler(enabled = bottomState.detent != BottomReaderDetent.PEEK && panel == null) {
-                val next =
-                    when (bottomState.detent) {
-                        BottomReaderDetent.EXPANDED -> BottomReaderDetent.HALF
-                        BottomReaderDetent.HALF -> BottomReaderDetent.PEEK
-                        BottomReaderDetent.PEEK -> BottomReaderDetent.PEEK
-                    }
-                onBottomReaderDetent(next)
+                when {
+                    bottomState.detent == BottomReaderDetent.EXPANDED -> onBottomReaderDetent(BottomReaderDetent.HALF)
+                    bottomState.returnPanel != null -> onBottomReaderBack()
+                    else -> onBottomReaderDetent(BottomReaderDetent.PEEK)
+                }
             }
             BottomBookReaderDock(
                 state = bottomState,

@@ -594,15 +594,17 @@ class EntangleViewModel(
 
     fun findPassageRelations(passage: SourcePassage) {
         dismissWordLookup()
-        val panel = mutableState.value.referencePanel
-        if (panel == null) selectPassage(passage)
+        val state = mutableState.value
+        val panel = state.referencePanel
+        val returnReader = state.bottomReader.takeIf { panel == null }
+        if (panel == null && returnReader == null) selectPassage(passage)
         val previous =
             if (panel?.reviewLoading == true) {
                 panel.copy(reviewLoading = false, reviewRetryable = true, reviewNotice = "AI review paused.")
             } else {
                 panel
             }
-        loadPassageRelations(passage, mutableState.value.readingSettings.otherBooksOnly, previous)
+        loadPassageRelations(passage, state.readingSettings.otherBooksOnly, previous, returnReader)
     }
 
     fun toggleOtherBooks() {
@@ -610,13 +612,14 @@ class EntangleViewModel(
         val passage = panel.sourcePassage ?: return
         val otherBooksOnly = !panel.otherBooksOnly
         updateReadingSettings(mutableState.value.readingSettings.copy(otherBooksOnly = otherBooksOnly))
-        loadPassageRelations(passage, otherBooksOnly, panel.previous)
+        loadPassageRelations(passage, otherBooksOnly, panel.previous, panel.returnReader)
     }
 
     private fun loadPassageRelations(
         passage: SourcePassage,
         otherBooksOnly: Boolean,
         previous: ReferencePanelState?,
+        returnReader: BottomReaderState?,
     ) {
         referenceJob?.cancel()
         val domainName =
@@ -635,6 +638,7 @@ class EntangleViewModel(
                         isLoading = true,
                         sourcePassage = passage,
                         previous = previous,
+                        returnReader = returnReader,
                         otherBooksOnly = otherBooksOnly,
                         feedbackSaving = feedbackWrites.filter { passage.id in it }.map { (it - passage.id).single() }.toSet(),
                     ),
@@ -1346,7 +1350,14 @@ class EntangleViewModel(
     fun backToReferences() {
         val panel = mutableState.value.referencePanel ?: return
         if (panel.reading == null && panel.selectedReferenceId == null) referenceJob?.cancel()
-        mutableState.update { it.copy(referencePanel = panel.back()) }
+        val previous = panel.back()
+        mutableState.update { state ->
+            if (previous == null && panel.returnReader != null) {
+                state.copy(referencePanel = null, bottomReader = panel.returnReader)
+            } else {
+                state.copy(referencePanel = previous)
+            }
+        }
     }
 
     fun dismissReferences() {

@@ -1,0 +1,25 @@
+# Passage ID	Predicate	Subject	Object	Negated (0/1)	Modality
+book2:p:387	PRODUCES	human insulin	antibodies	1	asserted
+book2:p:1933	INHIBITS	txa	adenyl cyclase	0	asserted
+book2:p:2380	REQUIRES	isomerase	glutathione	0	asserted
+book2:p:2796	REQUIRES	reaction	molecular oxygen	0	asserted
+book2:p:5932	-
+book2:p:5997	REGULATES	induction	lactose metabolism	0	asserted
+book2:p:5997	REGULATES	derepression process	lactose metabolism	0	asserted
+book2:p:6149	INHIBITS	hormones	adenyl cyclase	0	asserted
+book3:p:3022	CAUSES	venous thrombosis	infarction	0	possible
+book3:p:3022	PRODUCES	venous thrombosis	congestion	0	probable
+book3:p:4669	REQUIRES	steps of cell cycle	fixed time	0	asserted
+book3:p:14617	CAUSES	uncomplicated nephrosclerosis	renal insufficiency	1	asserted
+book3:p:14617	CAUSES	uncomplicated nephrosclerosis	uremia	1	asserted
+book3:p:17514	PREVENTS	good glycemic control	complications	0	asserted
+book4:p:2980	INHIBITS	acetylcholine receptor antibody	acetylcholine binding	0	asserted
+book4:p:6607	REGULATES	multiple organs	blood pressure homeostasis	0	asserted
+book4:p:14088	INHIBITS	neurofibromin	ras signaling	0	asserted
+book6:p:1718	CAUSES	hypoxia	increased blood pressure	0	asserted
+book6:p:1718	CAUSES	hypoxia	increased heart rate	0	asserted
+book6:p:1718	CAUSES	hypoxia	increased respiratory rate	0	asserted
+book6:p:1718	REGULATES	carotid body	cardiovascular function	0	asserted
+book6:p:1718	REGULATES	carotid body	respiratory function	0	asserted
+book7:p:3028	-
+book1:p:4411	CAUSES	injury to stellate ganglion	ipsilateral horner’s syndrome	0	possible

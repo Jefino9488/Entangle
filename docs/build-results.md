@@ -1,5 +1,11 @@
 # Working MVP validation results
 
+## Knowledge engine, 2026-12-01
+
+Schema v11 passed 146 Rust tests, formatting and strict Clippy. The optional instruction-model generation test requires separate weights and was skipped. The on-device embedding runtime was exercised on the host with a genuine MiniLM-L6-v2 GGUF. The seven-PDF benchmark covers 67,397 indexed passages, a full populated database refresh, evidence preservation and measured retrieval and extraction quality. [Knowledge engine benchmark](knowledge-engine-benchmark.md)
+
+The debug APK built for arm64-v8a and x86_64. ktlint, six Android JVM tests and 22 tests on a clean API 35 x86_64 emulator passed. Four optional device tests were skipped because they require separately supplied PDFs or model weights. The emulator verified document import and navigation back through nested reader connections.
+
 ## Discover, 2026-11-30
 
 On an Android 15 emulator, a live Z-Library search for “Alice in Wonderland” opened in the browser tab. Anna’s Archive requested manual browser verification. The automated navigation test intercepts the browser intent and checks the exact search and browse URLs for both catalogues, including Unicode and reserved characters.

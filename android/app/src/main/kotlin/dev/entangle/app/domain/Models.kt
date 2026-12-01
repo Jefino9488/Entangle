@@ -228,8 +228,9 @@ data class ReferencePanelState(
     val grouped: GroupedReferences? = null,
     val selectedGroup: ConnectionGroup = ConnectionGroup.ALL,
     val trailNotice: String? = null,
+    val returnReader: BottomReaderState? = null,
 ) {
-    val canGoBack: Boolean get() = reading != null || selectedReferenceId != null || previous != null
+    val canGoBack: Boolean get() = reading != null || selectedReferenceId != null || previous != null || returnReader != null
 
     fun back(): ReferencePanelState? =
         when {

@@ -1836,7 +1836,7 @@ mod tests {
         .unwrap();
 
         let engine = Engine::open(db.to_string_lossy().into_owned()).unwrap();
-        assert_eq!(engine.status().unwrap().schema_version, 10);
+        assert_eq!(engine.status().unwrap().schema_version, 11);
 
         engine
             .register_document(

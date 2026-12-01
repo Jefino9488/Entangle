@@ -1,10 +1,10 @@
-//! Semantic vector storage, corpus-learned distributional projections, neural embedding
+//! Semantic vector storage, lexical projections, neural embedding
 //! integration, and configurable hybrid retrieval weights (`w1 L + w2 C + w3 R + w4 V`).
 use crate::models::{EmbeddingStats, Passage, RetrievalWeights};
 use crate::relevance;
 use crate::{passage_row, CoreError, Store, PASSAGE_COLUMNS, PASSAGE_JOIN};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 pub(crate) const DISTRIBUTIONAL_MODEL_ID: &str = "corpus-distributional-v1";
 const DISTRIBUTIONAL_DIMS: usize = 192;
@@ -66,19 +66,16 @@ pub(crate) fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
     }
 }
 
-/// Deterministic, zero-hardcoding distributional projection combining Snowball-stemmed tokens,
-/// character n-grams (capturing morphological/compound similarity), and IDF weighting from SQLite.
-pub(crate) fn compute_distributional_vector(
-    text: &str,
-    idf_lookup: &BTreeMap<String, f64>,
-) -> Vec<f32> {
+/// A fixed projection of Snowball stems and character n-grams. The same representation
+/// is used on both sides of every comparison, even as the corpus changes.
+fn compute_distributional_vector(text: &str) -> Vec<f32> {
     let mut vec = vec![0.0_f32; DISTRIBUTIONAL_DIMS];
     let terms = relevance::terms(text);
     if terms.is_empty() {
         return vec;
     }
     for term in &terms {
-        let weight = idf_lookup.get(term).copied().unwrap_or(1.5) as f32;
+        let weight = 1.5;
         project_prefixed_feature(&mut vec, b"t:", term.as_bytes(), weight * 1.4);
 
         // Character 3-grams and 4-grams capture subword/root overlap across related terminology
@@ -184,8 +181,7 @@ pub(crate) fn index_distributional_embedding_tx(
     if text.split_whitespace().count() < 4 {
         return Ok(());
     }
-    let idf = BTreeMap::new();
-    let vec = compute_distributional_vector(text, &idf);
+    let vec = compute_distributional_vector(text);
     let blob = encode_f32_le(&vec);
     let mut stmt = tx.prepare_cached(
         "INSERT INTO passage_embeddings(passage_id, model_id, dimensions, vector_blob, norm, is_neural)
@@ -234,8 +230,8 @@ pub(crate) fn load_retrieval_weights(conn: &Connection, profile_key: &str) -> Re
     })
 }
 
-/// Find semantically similar passages using stored neural embeddings (if present for `source`)
-/// or corpus-distributional vectors (with IDF weighting from `passage_terms`).
+/// Retrieve same-model neural neighbors when available. The offline fallback shortlists
+/// passages across the whole FTS index and reranks their fixed lexical projections.
 pub(crate) fn semantic_similar_passages(
     conn: &Connection,
     source: &Passage,
@@ -246,42 +242,16 @@ pub(crate) fn semantic_similar_passages(
         return Ok(Vec::new());
     }
 
-    // Check if source has a neural embedding
-    let source_neural: Option<(String, Vec<f32>)> = conn
+    let source_neural = conn
         .query_row(
             "SELECT model_id, vector_blob FROM passage_embeddings WHERE passage_id = ?1 AND is_neural = 1",
             [&source.id],
             |r| Ok((r.get::<_, String>(0)?, decode_f32_le(&r.get::<_, Vec<u8>>(1)?))),
         )
         .optional()?;
-
-    let (source_vec, model_id, is_neural) = if let Some((mid, vec)) = source_neural {
-        (vec, mid, true)
-    } else {
-        // Compute IDF-weighted distributional vector for source
-        let terms = relevance::terms(&source.text);
-        let total: f64 = conn
-            .query_row("SELECT count(*) FROM passages", [], |r| r.get::<_, u32>(0))?
-            .max(1) as f64;
-        let mut idf = BTreeMap::new();
-        let mut vocab_stmt = conn.prepare_cached("SELECT doc FROM passage_terms WHERE term=?1")?;
-        for term in &terms {
-            let df = vocab_stmt
-                .query_row([term], |r| r.get::<_, u32>(0))
-                .optional()?
-                .unwrap_or(0) as f64;
-            idf.insert(term.clone(), (1.0 + (total - df + 0.5) / (df + 0.5)).ln());
-        }
-        (
-            compute_distributional_vector(&source.text, &idf),
-            DISTRIBUTIONAL_MODEL_ID.to_string(),
-            false,
-        )
-    };
-
-    let mut scored: Vec<(String, f64)> = Vec::new();
-    if is_neural {
-        let mut stmt = conn.prepare(
+    let excluded_document = other_books_only.then_some(&source.document_id);
+    if let Some((model_id, source_vector)) = source_neural {
+        let mut stmt = conn.prepare_cached(
             "SELECT pe.passage_id, pe.vector_blob
              FROM passage_embeddings pe
              JOIN passages p ON p.id = pe.passage_id
@@ -289,66 +259,122 @@ pub(crate) fn semantic_similar_passages(
              WHERE pe.model_id = ?1 AND pe.is_neural = 1 AND pe.passage_id <> ?2
                AND (?3 IS NULL OR e.document_id <> ?3)",
         )?;
-        let excl = other_books_only.then_some(&source.document_id);
-        let rows = stmt.query_map(params![model_id, source.id, excl], |r| {
+        let rows = stmt.query_map(params![model_id, source.id, excluded_document], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
         })?;
+        let mut hits = Vec::new();
         for row in rows {
-            let (pid, blob) = row?;
-            let cand_vec = decode_f32_le(&blob);
-            let sim = cosine_similarity(&source_vec, &cand_vec);
-            if sim >= 0.42 {
-                scored.push((pid, sim));
+            let (id, blob) = row?;
+            let similarity = cosine_similarity(&source_vector, &decode_f32_le(&blob));
+            if similarity >= 0.42 {
+                hits.push((id, similarity, similarity));
             }
         }
-    } else {
-        // Scan stored distributional embeddings + any pre-v10 passages without embeddings yet (bounded).
-        let mut stmt = conn.prepare(
-            "SELECT p.id, p.text, pe.vector_blob
-             FROM passages p
-             JOIN document_editions e ON e.id = p.edition_id
-             LEFT JOIN passage_embeddings pe ON pe.passage_id = p.id AND pe.is_neural = 0
-             WHERE p.id <> ?1 AND (?2 IS NULL OR e.document_id <> ?2)
-             LIMIT 1200",
-        )?;
-        let excl = other_books_only.then_some(&source.document_id);
-        let empty_idf = BTreeMap::new();
-        let rows = stmt.query_map(params![source.id, excl], |r| {
+        if !hits.is_empty() {
+            return hydrate_semantic_hits(conn, hits, limit, &model_id, true);
+        }
+    }
+
+    let terms = relevance::surface_terms(&source.text);
+    if terms.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut vocabulary = conn.prepare_cached("SELECT doc FROM passage_terms WHERE term=?1")?;
+    let mut ranked_terms = Vec::with_capacity(terms.len());
+    for (stem, word) in &terms {
+        let df = vocabulary
+            .query_row([word], |r| r.get::<_, u32>(0))
+            .optional()?
+            .unwrap_or(0);
+        // Terms seen across multiple passages help BM25 discriminate. Keep inflected
+        // forms and prefix matches available even if the exact form occurs only once.
+        ranked_terms.push((df < 2, df, stem, word));
+    }
+    ranked_terms.sort_unstable();
+    let expression = ranked_terms
+        .iter()
+        .take(20)
+        .map(|(_, _, stem, word)| {
+            let stem = stem.replace('"', "");
+            let word = word.replace('"', "");
+            if stem == word {
+                format!("\"{word}\"*")
+            } else {
+                format!("(\"{word}\" OR \"{stem}\"*)")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" OR ");
+
+    let mut stmt = conn.prepare_cached(
+        "WITH candidates AS MATERIALIZED (
+             SELECT p.rowid AS passage_rowid, bm25(passages_fts) AS rank
+             FROM passages_fts
+             JOIN passages p ON p.rowid=passages_fts.rowid
+             JOIN document_editions e ON e.id=p.edition_id
+             WHERE passages_fts MATCH ?1 AND p.id<>?2 AND (?3 IS NULL OR e.document_id<>?3)
+             ORDER BY rank, p.rowid LIMIT 128
+         )
+         SELECT p.id, p.text, pe.vector_blob
+         FROM candidates JOIN passages p ON p.rowid=candidates.passage_rowid
+         LEFT JOIN passage_embeddings pe ON pe.passage_id=p.id AND pe.model_id=?4 AND pe.is_neural=0
+         ORDER BY candidates.rank, candidates.passage_rowid",
+    )?;
+    let rows = stmt.query_map(
+        params![
+            expression,
+            source.id,
+            excluded_document,
+            DISTRIBUTIONAL_MODEL_ID
+        ],
+        |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, Option<Vec<u8>>>(2)?,
             ))
-        })?;
-        for row in rows {
-            let (pid, ptext, opt_blob) = row?;
-            if ptext.split_whitespace().count() < 4 {
-                continue;
-            }
-            let cand_vec = match opt_blob {
-                Some(blob) => decode_f32_le(&blob),
-                None => compute_distributional_vector(&ptext, &empty_idf),
-            };
-            let sim = cosine_similarity(&source_vec, &cand_vec);
-            if sim >= 0.28 {
-                scored.push((pid, sim));
-            }
+        },
+    )?;
+    let source_vector = compute_distributional_vector(&source.text);
+    let mut hits = Vec::new();
+    for (rank, row) in rows.enumerate() {
+        let (id, text, blob) = row?;
+        if text.split_whitespace().count() < 4 {
+            continue;
+        }
+        let candidate = blob
+            .map(|bytes| decode_f32_le(&bytes))
+            .unwrap_or_else(|| compute_distributional_vector(&text));
+        let cosine = cosine_similarity(&source_vector, &candidate);
+        if cosine >= 0.24 {
+            // Reward lexical evidence independently of collisions in the hashed projection.
+            let rank_bonus = 0.2 * 12.0 / (12.0 + rank as f64);
+            hits.push((id, cosine, cosine + rank_bonus));
         }
     }
+    hydrate_semantic_hits(conn, hits, limit, DISTRIBUTIONAL_MODEL_ID, false)
+}
 
-    scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+fn hydrate_semantic_hits(
+    conn: &Connection,
+    mut scored: Vec<(String, f64, f64)>,
+    limit: usize,
+    model_id: &str,
+    is_neural: bool,
+) -> Result<Vec<SemanticHit>, CoreError> {
+    scored.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
     scored.truncate(limit);
 
     let mut out = Vec::with_capacity(scored.len());
     let sql = format!("SELECT {PASSAGE_COLUMNS} FROM {PASSAGE_JOIN} WHERE p.id = ?1");
-    let mut p_stmt = conn.prepare_cached(&sql)?;
-    for (pid, sim) in scored {
-        if let Some(passage) = p_stmt.query_row([&pid], passage_row).optional()? {
+    let mut stmt = conn.prepare_cached(&sql)?;
+    for (id, similarity, _) in scored {
+        if let Some(passage) = stmt.query_row([&id], passage_row).optional()? {
             out.push(SemanticHit {
                 passage,
-                similarity: sim,
+                similarity,
                 is_neural,
-                model_id: model_id.clone(),
+                model_id: model_id.to_owned(),
             });
         }
     }
@@ -387,9 +413,8 @@ pub(crate) fn pairwise_vector_similarity(
     if let Some((sv, cv)) = pair {
         cosine_similarity(&sv, &cv).max(0.0)
     } else {
-        let empty = BTreeMap::new();
-        let sv = compute_distributional_vector(&source.text, &empty);
-        let cv = compute_distributional_vector(&candidate.text, &empty);
+        let sv = compute_distributional_vector(&source.text);
+        let cv = compute_distributional_vector(&candidate.text);
         cosine_similarity(&sv, &cv).max(0.0)
     }
 }
