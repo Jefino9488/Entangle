@@ -1,5 +1,6 @@
 package dev.entangle.app.ui
 
+import android.net.Uri
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -27,13 +28,11 @@ import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.vectorResource
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -41,26 +40,33 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import dev.entangle.app.R
 import dev.entangle.app.core.EntangleViewModel
 import dev.entangle.app.data.LocalLibraryRepository
 import dev.entangle.app.domain.KnowledgeConcept
+import dev.entangle.app.domain.LibraryDocument
 import dev.entangle.app.domain.SourcePassage
+import dev.entangle.app.features.discover.DiscoverScreen
+import dev.entangle.app.features.discover.DiscoverViewModel
 import dev.entangle.app.features.knowledge.AssistantScreen
 import dev.entangle.app.features.knowledge.KnowledgeScreen
 import dev.entangle.app.features.onboarding.OnboardingScreen
 import dev.entangle.app.features.reader.ReaderWorkspace
+import androidx.lifecycle.viewmodel.compose.viewModel as composeViewModel
 
 private const val KNOWLEDGE = "Knowledge"
 private const val ASSISTANT = "Assistant"
+private const val READER = "Reader"
 private const val RESEARCH_READER = "ResearchReader"
 
 private enum class Destination(
     val label: String,
-    val icon: ImageVector,
+    val icon: @Composable () -> ImageVector,
 ) {
-    Library("Home", Icons.Default.Home),
-    Reader("Reader", Icons.Default.Search),
-    Settings("Settings", Icons.Default.Settings),
+    Library("Home", { Icons.Default.Home }),
+    Discover("Discover", { Icons.Default.Search }),
+    History("History", { ImageVector.vectorResource(R.drawable.ic_history) }),
+    Settings("Settings", { Icons.Default.Settings }),
 }
 
 @Composable
@@ -72,11 +78,9 @@ fun EntangleApp(
     val nav = rememberNavController()
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route ?: Destination.Library.name
-    var importCategory by rememberSaveable { mutableStateOf<String?>(null) }
     val importLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            uri?.let { viewModel.importDocument(it, importCategory) }
-            importCategory = null
+            uri?.let { viewModel.importDocument(it) }
         }
     val navigate: (Destination) -> Unit = { destination ->
         nav.navigate(destination.name) {
@@ -85,7 +89,7 @@ fun EntangleApp(
             restoreState = true
         }
     }
-    val reading = route == RESEARCH_READER || (route == Destination.Reader.name && state.selectedDocument != null)
+    val reading = route == RESEARCH_READER || route == READER
     val research = route == KNOWLEDGE || route == ASSISTANT
     val openKnowledge: (KnowledgeConcept?) -> Unit = { concept ->
         viewModel.selectGraphConcept(concept)
@@ -93,6 +97,10 @@ fun EntangleApp(
     }
     val readSource: (SourcePassage) -> Unit = { passage ->
         if (viewModel.jumpToPassage(passage)) nav.navigate(RESEARCH_READER)
+    }
+    val openReader: (LibraryDocument) -> Unit = { document ->
+        viewModel.openDocument(document)
+        nav.navigate(READER) { launchSingleTop = true }
     }
     val rail = widthClass != WindowWidthSizeClass.Compact
     val dark = state.readingSettings.theme == "night" || (state.readingSettings.theme == "system" && isSystemInDarkTheme())
@@ -147,7 +155,7 @@ fun EntangleApp(
                             NavigationBarItem(
                                 selected = route == item.name,
                                 onClick = { navigate(item) },
-                                icon = { Icon(item.icon, null) },
+                                icon = { Icon(item.icon(), null) },
                                 label = { Text(item.label) },
                                 modifier = Modifier.testTag("nav-${item.name}"),
                             )
@@ -168,7 +176,7 @@ fun EntangleApp(
                             NavigationRailItem(
                                 selected = route == item.name,
                                 onClick = { navigate(item) },
-                                icon = { Icon(item.icon, null) },
+                                icon = { Icon(item.icon(), null) },
                                 label = { Text(item.label) },
                                 modifier = Modifier.testTag("nav-${item.name}"),
                             )
@@ -180,20 +188,16 @@ fun EntangleApp(
                         HomeScreen(
                             state,
                             viewModel,
-                            widthClass,
-                            onImport = { category ->
-                                importCategory = category
-                                importLauncher.launch(LocalLibraryRepository.supportedTypes.toTypedArray())
-                            },
-                            onOpen = { document ->
-                                viewModel.openDocument(document)
-                                navigate(Destination.Reader)
-                            },
+                            onImport = { importLauncher.launch(LocalLibraryRepository.supportedTypes.toTypedArray()) },
+                            onOpen = openReader,
                             onKnowledge = { openKnowledge(null) },
                             onAssistant = { nav.navigate(ASSISTANT) },
                         )
                     }
-                    listOf(Destination.Reader.name, RESEARCH_READER).forEach { readerRoute ->
+                    composable(Destination.History.name) {
+                        HistoryScreen(state.documents, onOpen = openReader, onLibrary = { navigate(Destination.Library) })
+                    }
+                    listOf(READER, RESEARCH_READER).forEach { readerRoute ->
                         composable(readerRoute) {
                             val displayedDocumentId = state.selectedDocument?.id
                             ReaderWorkspace(
@@ -210,17 +214,11 @@ fun EntangleApp(
                                 onSaveAnnotation = viewModel::saveAnnotation,
                                 onDeleteAnnotation = viewModel::deleteAnnotation,
                                 onReferenceSelect = viewModel::selectReference,
+                                onReadReference = viewModel::readInReferenceSheet,
+                                loadReferenceWindow = viewModel::referenceReadingWindow,
                                 onReferenceBack = viewModel::backToReferences,
                                 onReferenceDismiss = viewModel::dismissReferences,
-                                onOpenLibrary = {
-                                    if (readerRoute ==
-                                        RESEARCH_READER
-                                    ) {
-                                        nav.popBackStack()
-                                    } else {
-                                        navigate(Destination.Library)
-                                    }
-                                },
+                                onOpenLibrary = { nav.popBackStack() },
                                 onOpenBook = viewModel::openDocument,
                                 onPassageRelations = viewModel::findPassageRelations,
                                 onPdfWord = viewModel::lookupPdfWord,
@@ -233,9 +231,25 @@ fun EntangleApp(
                                 onOpenSettings = { navigate(Destination.Settings) },
                                 onOpenKnowledge = openKnowledge,
                                 onSaveRelationship = viewModel::saveReaderRelationship,
-                                exitLabel = if (readerRoute == RESEARCH_READER) "Back to research" else "Home",
+                                exitLabel = if (readerRoute == RESEARCH_READER) "Back to research" else "Back",
                             )
                         }
+                    }
+                    composable(Destination.Discover.name) {
+                        val discover = composeViewModel<DiscoverViewModel>()
+                        val importFile: (Uri) -> Unit = { uri ->
+                            viewModel.importDocument(uri) { document -> discover.showNotice("Added ${document.title} to your library.") }
+                        }
+                        val picker =
+                            rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                                uri?.let(importFile)
+                            }
+                        DiscoverScreen(
+                            discover,
+                            state.importing || state.loading,
+                            importFile,
+                            onPickFile = { picker.launch(LocalLibraryRepository.supportedTypes.toTypedArray()) },
+                        )
                     }
                     composable(Destination.Settings.name) { SettingsScreen(state, viewModel) }
                     composable(KNOWLEDGE) { KnowledgeScreen(state, viewModel, { nav.popBackStack() }, readSource) }

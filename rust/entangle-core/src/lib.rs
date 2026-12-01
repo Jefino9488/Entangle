@@ -20,8 +20,9 @@ use std::path::Path;
 use std::time::Duration;
 use thiserror::Error;
 
-const CURRENT_SCHEMA_VERSION: i32 = 8;
+const CURRENT_SCHEMA_VERSION: i32 = 9;
 const PROCESSING_VERSION: &str = "entangle-keyphrases-v3";
+const INSERT_QUEUED_PASSAGE: &str = "INSERT INTO extraction_queue(document_id,ordinal,section,page_number,text,start_offset,end_offset,extraction_method) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)";
 const PASSAGE_COLUMNS: &str = "p.id,d.id,d.title,p.edition_id,p.section,p.page_number,p.ordinal,p.text,p.start_offset,p.end_offset,p.extraction_method,p.processing_version";
 const PASSAGE_JOIN: &str = "passages p JOIN document_editions e ON e.id=p.edition_id JOIN documents d ON d.id=e.document_id";
 
@@ -101,6 +102,15 @@ impl Store {
             }
             if version < 8 {
                 tx.execute_batch(include_str!("migration_v8.sql"))?;
+            }
+            if version < 9 {
+                tx.execute_batch(include_str!("migration_v9.sql"))?;
+                let old_books = tx.prepare("SELECT id,title,indexed_passages FROM documents WHERE category_id IS NULL")?
+                    .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, u32>(2)?)))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                for (id, title, passages) in old_books {
+                    auto_classification::apply(&tx, &id, &title, passages)?;
+                }
             }
             tx.commit()?;
         }
@@ -186,6 +196,7 @@ impl Store {
             "INSERT INTO reading_positions(document_id) VALUES (?1)",
             [&document.id],
         )?;
+        auto_classification::apply(&tx, &document.id, &document.title, 0)?;
         tx.commit()?;
         Ok(())
     }
@@ -241,7 +252,7 @@ impl Store {
 
     pub fn assign_category(&self, document: &str, category: Option<&str>) -> Result<(), CoreError> {
         if self.connection.execute(
-            "UPDATE documents SET category_id=?2 WHERE id=?1",
+            "UPDATE documents SET category_id=?2,category_manual=1,suggested_category_id=NULL,classification_confidence=0 WHERE id=?1",
             params![document, category],
         )? != 1
         {
@@ -272,12 +283,94 @@ impl Store {
         Ok(())
     }
 
+    /// Next zero-based PDF page to extract. A pending queue is drained before more pages
+    /// are requested, so early pages become searchable while later pages are still being read.
+    pub fn pdf_extraction_cursor(&self, id: &str) -> Result<Option<(String, u32)>, CoreError> {
+        Ok(self.connection.query_row(
+            "SELECT local_path,pdf_next_page FROM documents WHERE id=?1 AND media_type='application/pdf'
+             AND ingestion_state IN ('pending','extracting','indexing')
+             AND ((pdf_page_count=0 AND indexed_passages=0) OR pdf_next_page<pdf_page_count)
+             AND NOT EXISTS(SELECT 1 FROM extraction_queue WHERE document_id=?1)",
+            [id], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?)
+    }
+
+    pub fn fail_pdf_extraction(&self, id: &str, first: u32, message: &str) -> Result<IngestionProgress, CoreError> {
+        self.connection.execute(
+            "UPDATE documents SET ingestion_state='failed',error=?3 WHERE id=?1 AND pdf_next_page=?2
+             AND ingestion_state IN ('pending','extracting','indexing') AND (pdf_page_count=0 OR pdf_next_page<pdf_page_count)",
+            params![id, first, message],
+        )?;
+        self.progress(id)
+    }
+
+    /// Commits a contiguous range of page texts together with its resume position.
+    /// A repeated or obsolete submission cannot replace an already committed page.
+    pub fn stage_pdf_pages(
+        &mut self, id: &str, first: u32, page_count: u32,
+        pages: &[String], method: &str,
+    ) -> Result<IngestionProgress, CoreError> {
+        let end = first.checked_add(u32::try_from(pages.len()).map_err(|_| CoreError::InvalidDocument("invalid page range"))?)
+            .ok_or(CoreError::InvalidDocument("invalid page range"))?;
+        if end == first || end > page_count {
+            return Err(CoreError::InvalidDocument("invalid page range"));
+        }
+        let tx = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let advanced = tx.execute(
+            "UPDATE documents SET pdf_next_page=?3,pdf_page_count=?4,ingestion_state='extracting',error=NULL
+             WHERE id=?1 AND media_type='application/pdf' AND pdf_next_page=?2 AND pdf_page_count IN (0,?4)
+             AND ingestion_state IN ('pending','extracting','indexing')",
+            params![id, first, end, page_count],
+        )?;
+        if advanced != 0 {
+            let mut ordinal: u32 = tx.query_row("SELECT coalesce((SELECT max(ordinal)+1 FROM extraction_queue WHERE document_id=?1),indexed_passages) FROM documents WHERE id=?1", [id], |row| row.get(0))?;
+            let mut insert = tx.prepare_cached(INSERT_QUEUED_PASSAGE)?;
+            let mut skipped = 0;
+            for (index, text) in pages.iter().enumerate() {
+                let passages = extraction::pdf_passages(text, first + index as u32 + 1, method)?;
+                if passages.is_empty() { skipped += 1; }
+                for passage in passages {
+                    insert.execute(params![id,ordinal,passage.section,passage.page_number,passage.text,passage.start_offset,passage.end_offset,passage.extraction_method])?;
+                    ordinal += 1;
+                }
+            }
+            drop(insert);
+            tx.execute("UPDATE documents SET pdf_skipped_pages=pdf_skipped_pages+?2 WHERE id=?1",params![id,skipped])?;
+            if end == page_count {
+                let (state, error) = if ordinal == 0 {
+                    ("failed", Some("No indexable text was found. Scanned pages are skipped."))
+                } else { ("indexing", None) };
+                tx.execute("UPDATE documents SET ingestion_state=?2,error=?3 WHERE id=?1",params![id,state,error])?;
+            }
+        }
+        tx.commit()?;
+        self.progress(id)
+    }
+
     pub fn process_document(
         &mut self,
         id: &str,
         batch_size: u32,
     ) -> Result<IngestionProgress, CoreError> {
         self.invalidate_caches();
+        if let Some((_, first)) = self.pdf_extraction_cursor(id)? {
+            let document = self.document(id)?;
+            let mut pages = Vec::with_capacity(16);
+            let mut cursor = first;
+            let result = extraction::visit_pdf_pages(&document, first, |page, total, text| {
+                pages.push(text);
+                if pages.len() == 16 || page == total {
+                    let progress = self.stage_pdf_pages(id, cursor, total, &pages, "pdf-extract-0.12.1")?;
+                    cursor = page;
+                    pages.clear();
+                    return Ok(progress.state == "extracting");
+                }
+                Ok(true)
+            });
+            if let Err(error) = result {
+                return self.fail_pdf_extraction(id, cursor, &error.to_string());
+            }
+        }
         self.process_document_with_extractor(id, batch_size, extraction::extract)
     }
 
@@ -311,7 +404,7 @@ impl Store {
                 Ok(passages) => {
                     let tx = self.connection.transaction()?;
                     for (ordinal, passage) in passages.into_iter().enumerate() {
-                        tx.execute("INSERT INTO extraction_queue(document_id,ordinal,section,page_number,text,start_offset,end_offset,extraction_method) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",params![id,ordinal as u32,passage.section,passage.page_number,passage.text,passage.start_offset,passage.end_offset,passage.extraction_method])?;
+                        execute_cached(&tx, INSERT_QUEUED_PASSAGE,params![id,ordinal as u32,passage.section,passage.page_number,passage.text,passage.start_offset,passage.end_offset,passage.extraction_method])?;
                     }
                     tx.execute(
                         "UPDATE documents SET ingestion_state=CASE WHEN ingestion_state='paused' THEN 'paused' ELSE 'indexing' END WHERE id=?1",
@@ -332,9 +425,16 @@ impl Store {
         if self.document(id)?.ingestion_state == "paused" {
             return self.progress(id);
         }
+        let relation_vocab = self.active_relation_vocab();
+        let tx = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current: String = tx.query_row("SELECT ingestion_state FROM documents WHERE id=?1", [id], |row| row.get(0))?;
+        if matches!(current.as_str(), "paused" | "ready" | "failed") {
+            drop(tx);
+            return self.progress(id);
+        }
         let batch = {
-            let mut statement = self.connection.prepare("SELECT ordinal,section,page_number,text,start_offset,end_offset,extraction_method FROM extraction_queue WHERE document_id=?1 ORDER BY ordinal LIMIT ?2")?;
-            let rows = statement.query_map(params![id, batch_size.clamp(1, 32)], |r| {
+            let mut statement = tx.prepare_cached("SELECT ordinal,section,page_number,text,start_offset,end_offset,extraction_method FROM extraction_queue WHERE document_id=?1 ORDER BY ordinal LIMIT ?2")?;
+            let rows = statement.query_map(params![id, batch_size.clamp(1, 128)], |r| {
                 Ok((
                     r.get::<_, u32>(0)?,
                     extraction::ExtractedPassage {
@@ -349,8 +449,6 @@ impl Store {
             })?;
             rows.collect::<Result<Vec<_>, _>>()?
         };
-        let relation_vocab = self.active_relation_vocab();
-        let tx = self.connection.transaction()?;
         let edition = format!("{id}:initial");
         for (ordinal, passage) in &batch {
             let passage_id = format!("{id}:p:{ordinal}");
@@ -361,11 +459,11 @@ impl Store {
                 params![id, ordinal],
             )?;
         }
-        tx.execute("UPDATE documents SET indexed_passages=indexed_passages+?2,ingestion_state=CASE WHEN EXISTS(SELECT 1 FROM extraction_queue WHERE document_id=?1) THEN 'indexing' ELSE 'ready' END WHERE id=?1",params![id,batch.len() as u32])?;
+        tx.execute("UPDATE documents SET indexed_passages=indexed_passages+?2,ingestion_state=CASE WHEN pdf_next_page<pdf_page_count THEN 'extracting' WHEN EXISTS(SELECT 1 FROM extraction_queue WHERE document_id=?1) THEN 'indexing' ELSE 'ready' END, error=CASE WHEN pdf_next_page=pdf_page_count AND pdf_skipped_pages>0 AND NOT EXISTS(SELECT 1 FROM extraction_queue WHERE document_id=?1) THEN printf('%d pages without indexable text were skipped.', pdf_skipped_pages) ELSE NULL END WHERE id=?1",params![id,batch.len() as u32])?;
         tx.commit()?;
         self.invalidate_caches();
         let progress = self.progress(id)?;
-        if progress.state == "ready" {
+        if progress.state == "ready" || (document.indexed_passages == 0 && !batch.is_empty()) {
             let _ = self.classify_document(id);
         }
         Ok(progress)
@@ -404,18 +502,22 @@ impl Store {
         tx.execute("DELETE FROM extraction_queue WHERE document_id=?1", [id])?;
         tx.execute("DELETE FROM passages WHERE edition_id IN (SELECT id FROM document_editions WHERE document_id=?1)",[id])?;
         prune_graph(&tx)?;
-        tx.execute("UPDATE documents SET ingestion_state='pending',indexed_passages=0,error=NULL WHERE id=?1",[id])?;
+        tx.execute("UPDATE documents SET ingestion_state='pending',indexed_passages=0,pdf_next_page=0,pdf_page_count=0,pdf_skipped_pages=0,error=NULL WHERE id=?1",[id])?;
         tx.commit()?;
         Ok(())
     }
 
     pub fn passages(&self, id: &str, page: Option<u32>) -> Result<Vec<Passage>, CoreError> {
         self.document(id)?;
-        let sql=format!("SELECT {PASSAGE_COLUMNS} FROM {PASSAGE_JOIN} WHERE d.id=?1 AND (?2 IS NULL OR p.page_number=?2) ORDER BY p.ordinal");
-        let mut statement = self.connection.prepare(&sql)?;
-        let items = statement
-            .query_map(params![id, page], passage_row)?
-            .collect::<Result<_, _>>()?;
+        let filter = if page.is_some() { "AND p.page_number=?2" } else { "" };
+        let sql=format!("SELECT {PASSAGE_COLUMNS} FROM {PASSAGE_JOIN} WHERE d.id=?1 {filter} ORDER BY p.ordinal");
+        let mut statement = self.connection.prepare_cached(&sql)?;
+        let rows = if let Some(number) = page {
+            statement.query_map(params![id, number], passage_row)?
+        } else {
+            statement.query_map([id], passage_row)?
+        };
+        let items = rows.collect::<Result<_, _>>()?;
         Ok(items)
     }
 
@@ -541,6 +643,18 @@ impl Store {
             })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(items)
+    }
+
+    /// The reading window spans PDF page breaks but stays in the cited edition.
+    pub fn reading_window(&self, id: &str) -> Result<Vec<Passage>, CoreError> {
+        let sql = format!(
+            "SELECT {PASSAGE_COLUMNS} FROM {PASSAGE_JOIN}
+             JOIN passages focus ON focus.id=?1 AND focus.edition_id=p.edition_id
+             WHERE p.ordinal BETWEEN focus.ordinal-1 AND focus.ordinal+1 ORDER BY p.ordinal"
+        );
+        let mut query = self.connection.prepare_cached(&sql)?;
+        let rows = query.query_map([id], passage_row)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     pub fn passage_context(&self, id: &str) -> Result<Vec<Passage>, CoreError> {
@@ -1339,34 +1453,9 @@ impl Store {
         document_id: &str,
     ) -> Result<ClassificationResult, CoreError> {
         let doc = self.document(document_id)?;
-        let categories = self.categories()?;
-        let mut stmt = self.connection.prepare(
-            "SELECT p.text FROM passages p JOIN document_editions e ON e.id = p.edition_id \
-             WHERE e.document_id = ?1 ORDER BY p.ordinal LIMIT 4",
-        )?;
-        let early_passages: Vec<String> = stmt
-            .query_map([document_id], |r| r.get(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        let result = auto_classification::classify_document(
-            document_id,
-            &doc.title,
-            &early_passages,
-            &categories,
-        );
-        // Only auto-assign if document is currently uncategorized and confidence is high
-        if doc.category_id.is_none() {
-            if let Some(assigned) = &result.assigned_category_id {
-                self.connection.execute(
-                    "UPDATE documents SET category_id = ?2, suggested_category_id = ?2, classification_confidence = ?3 WHERE id = ?1",
-                    params![document_id, assigned, result.confidence],
-                )?;
-            } else {
-                self.connection.execute(
-                    "UPDATE documents SET suggested_category_id = ?2, classification_confidence = ?3 WHERE id = ?1",
-                    params![document_id, result.suggested_category_id, result.confidence],
-                )?;
-            }
-        }
+        let tx = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let result = auto_classification::apply(&tx, document_id, &doc.title, doc.indexed_passages)?;
+        tx.commit()?;
         Ok(result)
     }
 
@@ -1639,6 +1728,10 @@ fn annotation_row(r: &Row<'_>) -> rusqlite::Result<Annotation> {
     })
 }
 
+fn execute_cached<P: rusqlite::Params>(tx: &Transaction<'_>, sql: &str, params: P) -> Result<usize, rusqlite::Error> {
+    tx.prepare_cached(sql)?.execute(params)
+}
+
 fn index_concepts(
     tx: &Transaction<'_>,
     passage: &str,
@@ -1653,18 +1746,18 @@ fn index_concepts(
     let phrases = concept_extraction::keyphrases(text);
     for phrase in &phrases {
         let id = format!("c:{}", phrase.canonical);
-        tx.execute(
+        execute_cached(tx, 
             "INSERT OR IGNORE INTO concepts(id,canonical_name,label) VALUES (?1,?2,?3)",
             params![id, phrase.canonical, phrase.label],
         )?;
         for alias in &phrase.aliases {
-            tx.execute(
+            execute_cached(tx, 
                 "INSERT OR IGNORE INTO concept_aliases(concept_id,alias) VALUES (?1,?2)",
                 params![id, alias],
             )?;
         }
         for (start, end) in &phrase.mentions {
-            tx.execute("INSERT OR IGNORE INTO concept_mentions(id,concept_id,passage_id,start_offset,end_offset) VALUES (?1,?2,?3,?4,?5)",params![format!("{passage}:{id}:{start}"),id,passage,start,end])?;
+            execute_cached(tx, "INSERT OR IGNORE INTO concept_mentions(id,concept_id,passage_id,start_offset,end_offset) VALUES (?1,?2,?3,?4,?5)",params![format!("{passage}:{id}:{start}"),id,passage,start,end])?;
         }
     }
     index_typed_assertions(tx, passage, edition, text, &phrases, relation_vocab)?;
@@ -1685,9 +1778,9 @@ fn index_concepts(
             );
             let (excerpt_quote, start_offset, end_offset) =
                 co_occurrence_excerpt(text, &source.mentions, &target.mentions);
-            tx.execute("INSERT OR IGNORE INTO relationships(id,source_concept_id,target_concept_id,relationship_type) VALUES (?1,?2,?3,'CO_OCCURS_WITH')",params![relationship,format!("c:{}",source.canonical),format!("c:{}",target.canonical)])?;
-            tx.execute("INSERT OR IGNORE INTO assertions(id,relationship_id,edition_id,verification_status,processing_version,provenance,claim_summary,confidence,subject_concept_id,predicate,object_concept_id,modality,negated,review_status) VALUES (?1,?2,?3,'observed-co-occurrence',?4,'deterministic',?5,1.0,?6,'CO_OCCURS_WITH',?7,'observed',0,'observed')",params![assertion,relationship,edition,PROCESSING_VERSION,claim_summary,format!("c:{}",source.canonical),format!("c:{}",target.canonical)])?;
-            tx.execute(
+            execute_cached(tx, "INSERT OR IGNORE INTO relationships(id,source_concept_id,target_concept_id,relationship_type) VALUES (?1,?2,?3,'CO_OCCURS_WITH')",params![relationship,format!("c:{}",source.canonical),format!("c:{}",target.canonical)])?;
+            execute_cached(tx, "INSERT OR IGNORE INTO assertions(id,relationship_id,edition_id,verification_status,processing_version,provenance,claim_summary,confidence,subject_concept_id,predicate,object_concept_id,modality,negated,review_status) VALUES (?1,?2,?3,'observed-co-occurrence',?4,'deterministic',?5,1.0,?6,'CO_OCCURS_WITH',?7,'observed',0,'observed')",params![assertion,relationship,edition,PROCESSING_VERSION,claim_summary,format!("c:{}",source.canonical),format!("c:{}",target.canonical)])?;
+            execute_cached(tx, 
                 "INSERT OR IGNORE INTO evidence(assertion_id,passage_id,excerpt_quote,start_offset,end_offset) VALUES (?1,?2,?3,?4,?5)",
                 params![assertion, passage, excerpt_quote, start_offset, end_offset],
             )?;
@@ -1712,12 +1805,12 @@ fn index_typed_assertions(
             phrase.canonical == cand.subject_canonical || phrase.canonical == cand.object_canonical
         }) {
             let id = format!("c:{}", phrase.canonical);
-            tx.execute(
+            execute_cached(tx, 
                 "INSERT OR IGNORE INTO concepts(id,canonical_name,label) VALUES (?1,?2,?3)",
                 params![id, phrase.canonical, phrase.label],
             )?;
             for (start, end) in &phrase.mentions {
-                tx.execute("INSERT OR IGNORE INTO concept_mentions(id,concept_id,passage_id,start_offset,end_offset) VALUES (?1,?2,?3,?4,?5)",params![format!("{passage}:{id}:{start}"),id,passage,start,end])?;
+                execute_cached(tx, "INSERT OR IGNORE INTO concept_mentions(id,concept_id,passage_id,start_offset,end_offset) VALUES (?1,?2,?3,?4,?5)",params![format!("{passage}:{id}:{start}"),id,passage,start,end])?;
             }
         }
         let rel_id = ensure_relationship(tx, &subj_id, &obj_id, &cand.predicate)?;
@@ -1743,7 +1836,7 @@ fn index_typed_assertions(
             .find(&cand.sentence_quote)
             .map(|s| (Some(s as u32), Some((s + cand.sentence_quote.len()) as u32)))
             .unwrap_or((None, None));
-        tx.execute(
+        execute_cached(tx, 
             "INSERT OR IGNORE INTO assertions(id,relationship_id,edition_id,verification_status,processing_version,provenance,claim_summary,confidence,subject_concept_id,predicate,object_concept_id,modality,negated,review_status) VALUES (?1,?2,?3,'observed-semantic',?4,'deterministic-linguistic',?5,0.85,?6,?7,?8,?9,?10,'observed')",
             params![
                 assertion_id,
@@ -1758,7 +1851,7 @@ fn index_typed_assertions(
                 i32::from(cand.negated),
             ],
         )?;
-        tx.execute(
+        execute_cached(tx, 
             "INSERT OR IGNORE INTO evidence(assertion_id,passage_id,excerpt_quote,start_offset,end_offset) VALUES (?1,?2,?3,?4,?5)",
             params![assertion_id, passage, cand.sentence_quote, start_offset, end_offset],
         )?;

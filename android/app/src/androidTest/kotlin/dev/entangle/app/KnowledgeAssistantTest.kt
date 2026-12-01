@@ -3,6 +3,7 @@ package dev.entangle.app
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -110,7 +111,8 @@ class KnowledgeAssistantTest {
         val texts =
             listOf(
                 "Radial nerve arises from posterior cord. Radial nerve supplies triceps brachii.",
-                "Radial nerve injury causes wrist drop. Radial nerve supplies triceps brachii.",
+                "Radial nerve injury causes wrist drop. Radial nerve supplies triceps brachii.\n\n" +
+                    "A separate chapter describes ankle mobility.",
             )
         val database = File(context.noBackupFilesDir, "knowledge/library.sqlite").apply { parentFile!!.mkdirs() }
         Engine.open(database.absolutePath).use { engine ->
@@ -153,15 +155,48 @@ class KnowledgeAssistantTest {
                 waitForTag("referenceResultsReady")
                 compose.onNodeWithTag("referenceList").performScrollToNode(hasTestTag(helpful))
                 compose.onNodeWithTag(helpful).assertIsOn()
-                compose.onNodeWithText("Close").performClick()
+                val read = "readRelated-${related.passage.id}"
+                val second = engine.passages(ids.last(), null)[1]
+                compose.onNodeWithTag("referenceList").performScrollToNode(hasTestTag(read))
+                compose.onNodeWithTag(read).performClick()
+                waitForTag("sheetPassage-${related.passage.id}")
+                pressEnabled("sheetNextPassage")
+                waitForTag("sheetPassage-${second.id}")
+                // Exploring another book in the sheet keeps its saved full-reader location intact.
+                assertTrue(engine.documents().first { it.id == ids.last() }.pageIndex == 0u)
+                pressEnabled("sheetPreviousPassage")
+                pressEnabled("sheetConnections")
+                val nestedRead = "readRelated-${passage.id}"
+                waitForTag("referenceResultsReady")
+                compose.onNodeWithTag("referenceList").performScrollToNode(hasTestTag(nestedRead))
+                compose.onNodeWithTag(nestedRead).performClick()
+                waitForTag("sheetPassage-${passage.id}")
+                compose.onNodeWithTag("referenceBack").performClick()
+                waitForTag("referenceList")
+                compose.onNodeWithTag("referenceBack").performClick()
+                waitForTag("sheetPassage-${related.passage.id}")
+                UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()).pressBack()
+                waitForTag("referenceList")
+                compose.onNodeWithTag("referenceList").performScrollToNode(hasTestTag(read))
+                compose.onNodeWithTag(read).performClick()
+                pressEnabled("sheetNextPassage")
+                compose.onNodeWithTag("referenceFullscreen").performClick()
+                compose.onNodeWithTag("referenceSheet").assertDoesNotExist()
+                waitForTag("passage-${second.id}")
                 compose.onNodeWithTag("readerBookSearch").performClick()
-                compose.onNodeWithTag("bookSearchQuery").performTextInput("Clinical findings")
-                compose.onNodeWithTag("switchBook-${ids.last()}").performClick()
+                compose.onNodeWithTag("bookSearchQuery").performTextInput(titles.first())
+                compose.onNodeWithTag("switchBook-${ids.first()}").performClick()
                 compose.onNodeWithTag("readerBookSearch").assertExists()
             } finally {
                 engine.documents().filter { it.id in ids }.forEach { engine.removeDocument(it.id) }
                 directory.deleteRecursively()
             }
         }
+    }
+
+    private fun pressEnabled(tag: String) {
+        val button = hasTestTag(tag) and isEnabled()
+        compose.waitUntil(10_000) { compose.onAllNodes(button).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(button).performClick()
     }
 }

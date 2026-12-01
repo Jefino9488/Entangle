@@ -197,13 +197,15 @@ class EntangleViewModel(
         }
         if (updated != null && (updated.indexedPassages != current?.indexedPassages || updated.ingestionState != current?.ingestionState)) {
             loadReaderData(updated.id)
+        } else if (updated != null && indexingChanged) {
+            loadPassageLinks()
         }
-        if (updated != null && indexingChanged) loadPassageLinks()
     }
 
     fun importDocument(
         uri: Uri,
         categoryId: String? = null,
+        onImported: (LibraryDocument) -> Unit = {},
     ) {
         if (mutableState.value.importing || mutableState.value.loading) return
         mutableState.update { it.copy(importing = true, error = null) }
@@ -214,6 +216,7 @@ class EntangleViewModel(
                     if (categoryId != null) repository.assignCategory(document.id, categoryId)
                     IngestionWorker.enqueue(getApplication(), document.id)
                     refreshLibrary()
+                    onImported(document)
                 }
             } finally {
                 mutableState.update { it.copy(importing = false) }
@@ -277,9 +280,15 @@ class EntangleViewModel(
                                 .orEmpty()
                         }
                     val pagePassages =
-                        mutableState.value.passages.filter {
-                            it.documentId == document.id &&
-                                it.pageNumber == document.pageIndex + 1
+                        if (document.mediaType == "application/pdf") {
+                            repository.passages(document.id, document.pageIndex + 1).also { passages ->
+                                val current = mutableState.value.selectedDocument
+                                if (current?.id == document.id && current.pageIndex == document.pageIndex) {
+                                    mutableState.update { it.copy(passages = passages) }
+                                }
+                            }
+                        } else {
+                            emptyList()
                         }
                     val bounds = if (document.mediaType == "application/pdf") loadPdfPassageBounds(document, pagePassages) else emptyList()
                     val current = mutableState.value.selectedDocument
@@ -373,8 +382,15 @@ class EntangleViewModel(
 
     fun findPassageRelations(passage: SourcePassage) {
         dismissWordLookup()
-        selectPassage(passage)
-        loadPassageRelations(passage, mutableState.value.readingSettings.otherBooksOnly)
+        val panel = mutableState.value.referencePanel
+        if (panel == null) selectPassage(passage)
+        val previous =
+            if (panel?.reviewLoading == true) {
+                panel.copy(reviewLoading = false, reviewRetryable = true, reviewNotice = "AI review paused.")
+            } else {
+                panel
+            }
+        loadPassageRelations(passage, mutableState.value.readingSettings.otherBooksOnly, previous)
     }
 
     fun toggleOtherBooks() {
@@ -382,12 +398,13 @@ class EntangleViewModel(
         val passage = panel.sourcePassage ?: return
         val otherBooksOnly = !panel.otherBooksOnly
         updateReadingSettings(mutableState.value.readingSettings.copy(otherBooksOnly = otherBooksOnly))
-        loadPassageRelations(passage, otherBooksOnly)
+        loadPassageRelations(passage, otherBooksOnly, panel.previous)
     }
 
     private fun loadPassageRelations(
         passage: SourcePassage,
         otherBooksOnly: Boolean,
+        previous: ReferencePanelState?,
     ) {
         referenceJob?.cancel()
         mutableState.update {
@@ -399,6 +416,7 @@ class EntangleViewModel(
                         selectedReferenceId = null,
                         isLoading = true,
                         sourcePassage = passage,
+                        previous = previous,
                         otherBooksOnly = otherBooksOnly,
                         feedbackSaving = feedbackWrites.filter { passage.id in it }.map { (it - passage.id).single() }.toSet(),
                     ),
@@ -408,6 +426,7 @@ class EntangleViewModel(
             viewModelScope.launch {
                 try {
                     val started = android.os.SystemClock.elapsedRealtime()
+                    val sourceConcepts = if (previous != null) repository.conceptsForPassage(passage.id) else emptyList()
                     val reviewCandidates =
                         connectionMutex.withLock {
                             val references = passageConnections.passageRelations(passage.id, otherBooksOnly)
@@ -424,6 +443,7 @@ class EntangleViewModel(
                             updateReferencePanel {
                                 it.copy(
                                     references = references,
+                                    sourceConcepts = sourceConcepts,
                                     isLoading = false,
                                     reviewLoading = candidates.isNotEmpty(),
                                     retrievalMillis = elapsed,
@@ -475,12 +495,13 @@ class EntangleViewModel(
         pair: Set<String>,
         update: (ReferencePanelState, String) -> ReferencePanelState,
     ) {
-        mutableState.update { state ->
-            val panel = state.referencePanel ?: return@update state
-            val source = panel.sourcePassage?.id ?: return@update state
-            if (source !in pair) return@update state
-            state.copy(referencePanel = update(panel, (pair - source).single()))
+        fun updateTrail(panel: ReferencePanelState): ReferencePanelState {
+            val previous = panel.previous?.let(::updateTrail)
+            val current = if (previous === panel.previous) panel else panel.copy(previous = previous)
+            val source = current.sourcePassage?.id ?: return current
+            return if (source in pair) update(current, (pair - source).single()) else current
         }
+        mutableState.update { it.copy(referencePanel = it.referencePanel?.let(::updateTrail)) }
     }
 
     fun stopPassageReview() {
@@ -706,11 +727,12 @@ class EntangleViewModel(
     }
 
     private suspend fun loadReaderData(id: String) {
-        val passages = repository.passages(id)
+        val document = mutableState.value.selectedDocument?.takeIf { it.id == id } ?: return
+        val passages = if (document.mediaType == "application/pdf") null else repository.passages(id)
         val sections = repository.sections(id)
         val annotations = repository.annotations(id)
         if (mutableState.value.selectedDocument?.id == id) {
-            mutableState.update { it.copy(passages = passages, sections = sections, annotations = annotations) }
+            mutableState.update { it.copy(passages = passages ?: it.passages, sections = sections, annotations = annotations) }
             loadPassageLinks()
         }
     }
@@ -833,7 +855,16 @@ class EntangleViewModel(
 
     fun selectReference(id: String) = mutableState.update { it.copy(referencePanel = it.referencePanel?.copy(selectedReferenceId = id)) }
 
-    fun backToReferences() = mutableState.update { it.copy(referencePanel = it.referencePanel?.copy(selectedReferenceId = null)) }
+    fun readInReferenceSheet(passage: SourcePassage) =
+        mutableState.update { it.copy(referencePanel = it.referencePanel?.copy(reading = passage)) }
+
+    suspend fun referenceReadingWindow(id: String): List<SourcePassage> = repository.readingWindow(id)
+
+    fun backToReferences() {
+        val panel = mutableState.value.referencePanel ?: return
+        if (panel.reading == null && panel.selectedReferenceId == null) referenceJob?.cancel()
+        mutableState.update { it.copy(referencePanel = panel.back()) }
+    }
 
     fun dismissReferences() {
         referenceJob?.cancel()

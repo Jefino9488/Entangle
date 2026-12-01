@@ -160,7 +160,19 @@ data class ReferencePanelState(
     val reviewRetryable: Boolean = false,
     val feedbackSaving: Set<String> = emptySet(),
     val feedbackNotice: String? = null,
-)
+    val reading: SourcePassage? = null,
+    val previous: ReferencePanelState? = null,
+    val sourceConcepts: List<KnowledgeConcept> = emptyList(),
+) {
+    val canGoBack: Boolean get() = reading != null || selectedReferenceId != null || previous != null
+
+    fun back(): ReferencePanelState? =
+        when {
+            reading != null -> copy(reading = null)
+            selectedReferenceId != null -> copy(selectedReferenceId = null)
+            else -> previous
+        }
+}
 
 data class WordDefinition(
     val meaning: String,

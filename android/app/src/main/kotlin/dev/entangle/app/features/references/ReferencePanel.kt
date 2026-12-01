@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material3.AlertDialog
@@ -62,9 +63,8 @@ fun ReferencePanel(
     onBackToList: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
-    onOpenSource: (String) -> Unit = {},
-    onRelatedRelations: (String) -> Unit = {},
-    onOpenCitation: (SourcePassage) -> Unit = {},
+    onOpenSource: (SourcePassage) -> Unit = {},
+    onRelatedRelations: (SourcePassage) -> Unit = {},
     concepts: List<KnowledgeConcept> = emptyList(),
     onOpenConcept: ((KnowledgeConcept) -> Unit)? = null,
     onSaveRelationship: (suspend (ReaderRelationship) -> Unit)? = null,
@@ -101,6 +101,11 @@ fun ReferencePanel(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (state.previous != null && selected == null) {
+                IconButton(onClick = onBackToList, modifier = Modifier.testTag("referenceBack")) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to previous view")
+                }
+            }
             Text(
                 if (selected == null) "Passage connections" else "Reference",
                 modifier = Modifier.weight(1f),
@@ -202,7 +207,6 @@ fun ReferencePanel(
                             onOpenSource,
                             onRelatedRelations,
                             null,
-                            onOpenCitation,
                             sourcePassage?.documentId,
                             onFeedback = onFeedback,
                             feedbackSaving = selected.id in state.feedbackSaving,
@@ -216,7 +220,6 @@ fun ReferencePanel(
                                 onOpenSource,
                                 onRelatedRelations,
                                 onSelectReference,
-                                onOpenCitation,
                                 sourcePassage?.documentId,
                                 modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp),
                                 onFeedback = onFeedback,
@@ -250,10 +253,9 @@ private fun BookVisibilityIcon(hidden: Boolean) {
 @Composable
 private fun RelatedPassage(
     reference: ContextualReference,
-    onOpenSource: (String) -> Unit,
-    onRelatedRelations: (String) -> Unit,
+    onOpenSource: (SourcePassage) -> Unit,
+    onRelatedRelations: (SourcePassage) -> Unit,
     onInspect: ((String) -> Unit)?,
-    onOpenCitation: (SourcePassage) -> Unit,
     currentBook: String? = null,
     modifier: Modifier = Modifier,
     onFeedback: ((String, ConnectionFeedback?) -> Unit)? = null,
@@ -293,7 +295,7 @@ private fun RelatedPassage(
                 overflow = TextOverflow.Ellipsis,
                 modifier =
                     Modifier.testTag("related-${reference.id}").pointerInput(reference.id) {
-                        detectTapGestures(onDoubleTap = { onRelatedRelations(reference.id) })
+                        detectTapGestures(onDoubleTap = { onRelatedRelations(reference.asPassage()) })
                     },
             )
         }
@@ -321,7 +323,7 @@ private fun RelatedPassage(
                     )
                     SelectionContainer { Text("“${citation.quote}”", style = MaterialTheme.typography.bodyMedium) }
                     TextButton(onClick = {
-                        onOpenCitation(citation.passage)
+                        onOpenSource(citation.passage)
                     }, modifier = Modifier.testTag("openCitation-${reference.id}-$index")) { Text("Open citation [${index + 1}]") }
                 }
             }
@@ -357,9 +359,28 @@ private fun RelatedPassage(
                     Text("Details")
                 }
             }
-            FilledTonalButton(onClick = { onOpenSource(reference.id) }, modifier = Modifier.testTag("readRelated-${reference.id}")) {
+            FilledTonalButton(
+                onClick = { onOpenSource(reference.asPassage()) },
+                modifier = Modifier.testTag("readRelated-${reference.id}"),
+            ) {
                 Text("Read book")
             }
         }
     }
 }
+
+private fun ContextualReference.asPassage(): SourcePassage =
+    context.firstOrNull { it.id == id } ?: SourcePassage(
+        id,
+        location.documentId,
+        documentTitle,
+        location.editionId.orEmpty(),
+        location.section,
+        location.pageNumber,
+        location.passageOrdinal,
+        excerpt,
+        location.startOffset,
+        location.endOffset,
+        location.extractionMethod,
+        location.processingVersion,
+    )

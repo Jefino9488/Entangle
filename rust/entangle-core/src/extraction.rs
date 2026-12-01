@@ -7,12 +7,9 @@ use pulldown_cmark::{Event, Parser};
 use scraper::{Html, Selector};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
-use std::ops::{Deref, DerefMut};
 
-const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_EXTRACTED_BYTES: usize = 64 * 1024 * 1024;
+
 const CHUNK_CHARACTERS: usize = 1600;
-const MAX_PASSAGES: usize = 10_000;
 
 #[derive(Debug)]
 pub(crate) struct ExtractedPassage {
@@ -24,70 +21,121 @@ pub(crate) struct ExtractedPassage {
     pub extraction_method: String,
 }
 
-#[derive(Default)]
-struct PassageBuffer {
-    values: Vec<ExtractedPassage>,
-    text_bytes: usize,
-}
+type PassageBuffer = Vec<ExtractedPassage>;
 
-impl PassageBuffer {
-    fn push(&mut self, passage: ExtractedPassage) -> Result<(), CoreError> {
-        if self.values.len() >= MAX_PASSAGES {
-            return Err(CoreError::Processing(
-                "This source exceeds the supported 10,000-passage indexing limit. Split it into smaller documents; the original local file remains available.".into(),
-            ));
+/// File-backed mapping avoids a source-sized heap allocation. Entangle's private
+/// import is immutable for its entire lifetime; host callers must likewise leave
+/// their input file unchanged until extraction finishes.
+pub(crate) fn visit_pdf_pages(
+    document: &Document,
+    first: u32,
+    mut visit: impl FnMut(u32, u32, String) -> Result<bool, CoreError>,
+) -> Result<(), CoreError> {
+    let file = File::open(&document.local_path)?;
+    // SAFETY: the imported file is not modified in place (see above).
+    let mapped = unsafe { memmap2::Mmap::map(&file)? };
+    let options = lopdf::LoadOptions::with_filter(|id, object| {
+        if let Ok(stream) = object.as_stream_mut() {
+            if stream.dict.get(b"Subtype").and_then(lopdf::Object::as_name).is_ok_and(|value| value == b"Image") {
+                // Keep the referenced XObject and its dictionary. The text interpreter
+                // follows Do operations; image pixels must never become content operators.
+                stream.dict.remove(b"Filter");
+                stream.dict.remove(b"DecodeParms");
+                stream.set_content(vec![b' ']);
+            }
         }
-        let text_bytes = self.text_bytes.saturating_add(passage.text.len());
-        if text_bytes > MAX_EXTRACTED_BYTES {
-            return Err(CoreError::Processing(
-                "Extracted text exceeds the 64 MiB processing budget.".into(),
-            ));
+        Some((id, object.clone()))
+    });
+    let mut doc = lopdf::Document::load_mem_with_options(&mapped, options).map_err(processing)?;
+    drop(mapped);
+    if doc.is_encrypted() {
+        return Err(CoreError::Processing("Unlock this PDF before importing it for indexing.".into()));
+    }
+    normalize_font_cmap_names(&mut doc);
+    let pages = doc.get_pages();
+    let total = u32::try_from(pages.len()).map_err(processing)?;
+    if total == 0 { return Err(CoreError::Processing("This PDF has no pages.".into())); }
+    let mut use_simple_decoder = false;
+    for &page in pages.keys().skip(first as usize) {
+        let mut text = String::new();
+        if !use_simple_decoder {
+            let mut output = pdf_extract::PlainTextOutput::new(&mut text);
+            // Some CJK font encodings are rejected by pdf-extract. lopdf has its
+            // own text decoder and can still expose the page's encoded text layer.
+            use_simple_decoder = !matches!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                || pdf_extract::output_doc_page(&doc, &mut output, page)
+            )), Ok(Ok(())));
         }
-        self.text_bytes = text_bytes;
-        self.values.push(passage);
-        Ok(())
+        if use_simple_decoder {
+            text.clear();
+            let mut decode_error = None;
+            for fragment in doc.extract_text_chunks(&[page]) {
+                match fragment {
+                    Ok(fragment) => text.push_str(&fragment),
+                    Err(error) => decode_error = Some(error),
+                }
+            }
+            // A full-page scan can contain an unmapped overlay font. Keep whatever
+            // text is decodable; a purely textual page with a decoder error is reported.
+            if text.is_empty() && doc.get_page_images(pages[&page]).is_ok_and(|images| images.is_empty()) {
+                if let Some(error) = decode_error { return Err(processing(error)); }
+            }
+        }
+        if !visit(page, total, text)? { break; }
+    }
+    Ok(())
+}
+
+/// Some ebook producers emit a PostScript identifier where the ToUnicode CMap
+/// header requires a literal name. Both Rust decoders then lose the mapping.
+/// Normalize only that declaration in the in-memory parser copy.
+fn normalize_font_cmap_names(doc: &mut lopdf::Document) {
+    let maps: std::collections::BTreeSet<_> = doc.objects.values().filter_map(|object| {
+        object.as_dict().ok()?.get(b"ToUnicode").ok()?.as_reference().ok()
+    }).collect();
+    for id in maps {
+        let Ok(stream) = doc.get_object_mut(id).and_then(lopdf::Object::as_stream_mut) else { continue };
+        let Ok(mut bytes) = stream.get_plain_content() else { continue };
+        let mut offset = 0;
+        let mut insertion = None;
+        for line in bytes.split_inclusive(|byte| *byte == b'\n') {
+            let Ok(line_str) = std::str::from_utf8(line) else { break };
+            let mut tokens = line_str.split_ascii_whitespace();
+            if let (Some("/CMapName"),Some(name),Some("def"),None) = (tokens.next(),tokens.next(),tokens.next(),tokens.next()) {
+                if name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) {
+                    let after_key = line_str.find("/CMapName").unwrap_or(0) + "/CMapName".len();
+                    insertion = line_str[after_key..].find(name).map(|pos| offset + after_key + pos);
+                }
+                break;
+            }
+            offset += line.len();
+        }
+        if let Some(position) = insertion {
+            bytes.insert(position,b'/');
+            stream.dict.remove(b"Filter");
+            stream.dict.remove(b"DecodeParms");
+            stream.set_content(bytes);
+        }
     }
 }
 
-impl Deref for PassageBuffer {
-    type Target = [ExtractedPassage];
-    fn deref(&self) -> &Self::Target {
-        &self.values
+pub(crate) fn pdf_passages(text: &str, page: u32, method: &str) -> Result<Vec<ExtractedPassage>, CoreError> {
+    let mut passages = Vec::new();
+    if !text.chars().any(char::is_alphabetic) || text.split_whitespace().all(|word| word.eq_ignore_ascii_case("page") || word.chars().all(|c| !c.is_alphabetic())) {
+        return Ok(passages);
     }
-}
-
-impl DerefMut for PassageBuffer {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.values
-    }
+    append_pdf_passages(&mut passages, text, Some(format!("Page {page}")), Some(page), method)?;
+    Ok(passages)
 }
 
 pub(crate) fn extract(document: &Document) -> Result<Vec<ExtractedPassage>, CoreError> {
-    let metadata = std::fs::metadata(&document.local_path)?;
-    if metadata.len() > MAX_FILE_BYTES {
-        return Err(CoreError::Processing("Indexing currently supports source files up to 64 MiB; the local file remains available to read.".into()));
-    }
     let mut passages = PassageBuffer::default();
     match document.media_type.as_str() {
         "application/pdf" => {
-            let doc = lopdf::Document::load(&document.local_path).map_err(processing)?;
-            if doc.is_encrypted() {
-                return Err(CoreError::Processing(
-                    "Unlock this PDF before importing it for indexing.".into(),
-                ));
-            }
-            for page in doc.get_pages().keys() {
-                let mut text = String::new();
-                let mut output = pdf_extract::PlainTextOutput::new(&mut text);
-                pdf_extract::output_doc_page(&doc, &mut output, *page).map_err(processing)?;
-                append_pdf_passages(
-                    &mut passages,
-                    &text,
-                    Some(format!("Page {page}")),
-                    Some(*page),
-                    "pdf-extract-0.12.1",
-                )?;
-            }
+            visit_pdf_pages(document, 0, |page, _, text| {
+                passages.extend(pdf_passages(&text, page, "pdf-extract-0.12.1")?);
+                Ok(true)
+            })?;
         }
         "application/epub+zip" => {
             check_archive(&document.local_path)?;
@@ -216,7 +264,7 @@ pub(crate) fn extract(document: &Document) -> Result<Vec<ExtractedPassage>, Core
     if passages.is_empty() {
         return Err(CoreError::Processing("No readable text was found. Image-only/scanned documents need OCR before knowledge indexing.".into()));
     }
-    Ok(passages.values)
+    Ok(passages)
 }
 
 fn processing(error: impl std::fmt::Display) -> CoreError {
@@ -360,7 +408,7 @@ fn append_pdf_passages(
     for paragraph in text.split_inclusive("\n\n") {
         let before = output.len();
         append_chunks(output, paragraph, section.clone(), page, method)?;
-        for passage in &mut output.values[before..] {
+        for passage in &mut output[before..] {
             passage.start_offset = passage.start_offset.map(|start| start + offset as u32);
             passage.end_offset = passage.end_offset.map(|end| end + offset as u32);
         }
@@ -376,11 +424,7 @@ fn append_chunks(
     page: Option<u32>,
     method: &str,
 ) -> Result<(), CoreError> {
-    if text.len() > MAX_EXTRACTED_BYTES {
-        return Err(CoreError::Processing(
-            "A source section exceeds the 64 MiB text budget.".into(),
-        ));
-    }
+    u32::try_from(text.len()).map_err(|_| CoreError::Processing("Section exceeds the supported UTF-8 offset range.".into()))?;
     let mut start = 0;
     while start < text.len() {
         let remainder = &text[start..];
@@ -408,7 +452,7 @@ fn append_chunks(
                 start_offset: Some((start + leading) as u32),
                 end_offset: Some((start + leading + cleaned.len()) as u32),
                 extraction_method: method.into(),
-            })?;
+            });
         }
         start = end;
     }

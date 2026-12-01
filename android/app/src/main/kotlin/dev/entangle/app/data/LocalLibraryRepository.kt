@@ -2,6 +2,7 @@ package dev.entangle.app.data
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import dev.entangle.app.domain.AssistantAnswer
 import dev.entangle.app.domain.CitationEvidence
@@ -159,6 +160,9 @@ class LocalLibraryRepository internal constructor(
             }
         }
 
+    suspend fun readingWindow(id: String): List<SourcePassage> =
+        withContext(Dispatchers.IO) { engine.readingWindow(id).map(PassageRecord::toDomain) }
+
     override suspend fun passageContext(id: String): List<SourcePassage> =
         withContext(Dispatchers.IO) {
             engine.passageContext(id).map(PassageRecord::toDomain)
@@ -216,17 +220,7 @@ class LocalLibraryRepository internal constructor(
                     ?.use { cursor ->
                         if (cursor.moveToFirst()) cursor.getString(0) else null
                     }?.takeIf { it.isNotBlank() } ?: "Imported document"
-            val extension = title.substringAfterLast('.', "").lowercase()
-            val mediaType =
-                when (extension) {
-                    "pdf" -> "application/pdf"
-                    "epub" -> "application/epub+zip"
-                    "txt" -> "text/plain"
-                    "md", "markdown" -> "text/markdown"
-                    "html", "htm" -> "text/html"
-                    "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                    else -> resolver.getType(uri) ?: "application/octet-stream"
-                }
+            val mediaType = documentTypeForName(title) ?: resolver.getType(uri) ?: "application/octet-stream"
             require(mediaType in supportedTypes) { "Choose a PDF, EPUB, text, Markdown, HTML, or DOCX document." }
             val id = UUID.randomUUID().toString()
             try {
@@ -251,7 +245,13 @@ class LocalLibraryRepository internal constructor(
 
     override suspend fun processDocument(id: String) =
         withContext(Dispatchers.IO) {
-            val progress = engine.processDocument(id, 32u)
+            val cursor = if (Build.VERSION.SDK_INT >= 35) engine.pdfExtractionCursor(id) else null
+            val progress =
+                if (Build.VERSION.SDK_INT >= 35 && cursor != null) {
+                    stagePdfText(engine, id, cursor)
+                } else {
+                    engine.processDocument(id, 64u)
+                }
             DocumentIngestionProgress(progress.state, progress.processed.toInt(), progress.total.toInt(), progress.error)
         }
 
@@ -262,9 +262,12 @@ class LocalLibraryRepository internal constructor(
 
     suspend fun retryDocument(id: String) = withContext(Dispatchers.IO) { engine.retryDocument(id) }
 
-    suspend fun passages(id: String): List<SourcePassage> =
+    suspend fun passages(
+        id: String,
+        page: Int? = null,
+    ): List<SourcePassage> =
         withContext(Dispatchers.IO) {
-            engine.passages(id, null).map(PassageRecord::toDomain)
+            engine.passages(id, page?.toUInt()).map(PassageRecord::toDomain)
         }
 
     suspend fun sections(id: String): List<DocumentSection> =
@@ -582,15 +585,20 @@ class LocalLibraryRepository internal constructor(
         }
 
     companion object {
-        val supportedTypes =
-            setOf(
-                "application/pdf",
-                "application/epub+zip",
-                "text/plain",
-                "text/markdown",
-                "text/html",
-                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        private val typesByExtension =
+            mapOf(
+                "pdf" to "application/pdf",
+                "epub" to "application/epub+zip",
+                "txt" to "text/plain",
+                "md" to "text/markdown",
+                "markdown" to "text/markdown",
+                "html" to "text/html",
+                "htm" to "text/html",
+                "docx" to "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             )
+        val supportedTypes = typesByExtension.values.toSet()
+
+        fun documentTypeForName(name: String): String? = typesByExtension[name.substringAfterLast('.', "").lowercase()]
     }
 
     suspend fun domainProfiles(): List<dev.entangle.app.domain.DomainProfile> =

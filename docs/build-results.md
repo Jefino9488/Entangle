@@ -1,5 +1,11 @@
 # Working MVP validation results
 
+## Discover, 2026-11-30
+
+On an Android 15 emulator, a live Z-Library search for “Alice in Wonderland” opened in the browser tab. Anna’s Archive requested manual browser verification. The automated navigation test intercepts the browser intent and checks the exact search and browse URLs for both catalogues, including Unicode and reserved characters.
+
+A free HTTPS transfer of *Alice’s Adventures in Wonderland* through Android DownloadManager produced a private library copy with the same SHA-256 as the source. The local index returned passages mentioning Alice. A separate transfer of an HTML page named as a PDF displayed a web-page warning and stayed out of the library. [Public-domain test source](https://raw.githubusercontent.com/GITenberg/Alice-s-Adventures-in-Wonderland_11/master/11-0.txt)
+
 ## Passage connections and feedback, 2026-11-30
 
 The schema v8 debug APK builds for arm64-v8a and x86_64. Verification included 135 passing Rust tests, six passing Android JVM tests and 15 passing instrumented tests on an API 35 x86_64 emulator. The optional genuine-model test requires a separately provisioned GGUF and was skipped in this run. Rust formatting, strict Clippy, ktlint and Android lint passed. Android lint reported 20 warnings and one hint.

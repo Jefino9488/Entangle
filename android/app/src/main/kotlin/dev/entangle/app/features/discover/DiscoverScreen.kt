@@ -1,0 +1,215 @@
+package dev.entangle.app.features.discover
+
+import android.app.DownloadManager
+import android.content.ActivityNotFoundException
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import dev.entangle.app.data.LocalLibraryRepository
+import kotlinx.coroutines.delay
+
+@Composable
+internal fun DiscoverScreen(
+    model: DiscoverViewModel,
+    importing: Boolean,
+    onImport: (Uri) -> Unit,
+    onPickFile: () -> Unit,
+) {
+    val state by model.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val focus = LocalFocusManager.current
+    val catalogueState = rememberSaveableStateHolder()
+    var downloads by rememberSaveable { mutableStateOf(false) }
+    var addLink by rememberSaveable { mutableStateOf(false) }
+    val open: (Uri) -> Unit = { uri ->
+        focus.clearFocus()
+        try {
+            CustomTabsIntent
+                .Builder()
+                .setShowTitle(true)
+                .build()
+                .launchUrl(context, uri)
+        } catch (_: ActivityNotFoundException) {
+            downloads = true
+            model.showNotice("Install or enable a web browser to open this catalogue.")
+        }
+    }
+    BackHandler(enabled = downloads && !addLink) { downloads = false }
+    if (addLink) {
+        DirectDownloadDialog(
+            onDismiss = { addLink = false },
+            onDownload = { url, name ->
+                addLink = false
+                downloads = true
+                model.download(url, name)
+            },
+        )
+    }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val hasActiveDownloads = state.downloads.any { it.active }
+    LaunchedEffect(downloads, lifecycle, hasActiveDownloads) {
+        if (downloads) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                model.refresh()
+                while (hasActiveDownloads) {
+                    delay(1500)
+                    model.refresh()
+                }
+            }
+        }
+    }
+    if (!downloads) {
+        catalogueState.SaveableStateProvider("catalogue") {
+            CatalogueScreen(model, open, onDownloads = { downloads = true }, onDownload = { file ->
+                downloads = true
+                model.download(file.url, file.filename)
+            })
+        }
+        return
+    }
+    LazyColumn(
+        Modifier.fillMaxSize().testTag("discoverScreen"),
+        contentPadding = PaddingValues(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Downloads",
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.headlineMedium.copy(fontFamily = FontFamily.Serif),
+                )
+                TextButton(onClick = { downloads = false }) { Text("Catalogue") }
+            }
+        }
+        state.notice?.let { notice ->
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(notice, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    TextButton(onClick = { model.showNotice(null) }) { Text("Dismiss") }
+                }
+            }
+        }
+        item {
+            TextButton(enabled = !state.queueing, onClick = { addLink = true }) { Text("Download from link") }
+        }
+        item { TextButton(enabled = !importing, onClick = onPickFile) { Text("Import a file from device") } }
+        if (state.downloads.isEmpty()) item { Text(if (state.queueing) "Queuing download…" else "No Entangle downloads yet.") }
+            items(state.downloads, key = { it.id }) { file ->
+                Column(Modifier.fillMaxWidth()) {
+                    Text(file.title, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        when (file.status) {
+                            DownloadManager.STATUS_SUCCESSFUL ->
+                                when {
+                                    file.webPageInsteadOfFile -> WEB_PAGE_MESSAGE
+                                    !file.canImport -> "Downloaded · Entangle cannot read this format."
+                                    else -> "Downloaded"
+                                }
+                            DownloadManager.STATUS_FAILED -> "Download failed. Open the book page for a fresh link."
+                            DownloadManager.STATUS_PAUSED -> "Waiting to resume"
+                            DownloadManager.STATUS_RUNNING ->
+                                if (file.total > 0) "Downloading · ${100 * file.received / file.total}%" else "Downloading"
+                            else -> "Queued"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (file.canImport) {
+                        TextButton(enabled = !importing, onClick = { model.addToLibrary(file, onImport) }) { Text("Add to library") }
+                    }
+                }
+            }
+    }
+}
+
+@Composable
+private fun DirectDownloadDialog(
+    onDismiss: () -> Unit,
+    onDownload: (String, String) -> Unit,
+) {
+    // Signed download links stay out of the Android saved-state bundle.
+    var link by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf("") }
+    var manuallyNamed by remember { mutableStateOf(false) }
+    val uri = directFileUri(link)
+    val validName = usableFilename(name)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Download from link") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    link,
+                    {
+                        link = it
+                        if (!manuallyNamed) {
+                            name =
+                                directFileUri(it)
+                                    ?.lastPathSegment
+                                    .orEmpty()
+                                    .takeIf(::usableFilename)
+                                    ?.takeIf { file -> LocalLibraryRepository.documentTypeForName(file) != null }
+                                    .orEmpty()
+                        }
+                    },
+                    label = { Text("Direct HTTPS file link") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    isError = link.isNotBlank() && uri == null,
+                    supportingText = { Text("For links requiring sign-in or a queue, download in the catalogue.") },
+                    modifier = Modifier.testTag("directFileLink"),
+                )
+                OutlinedTextField(
+                    name,
+                    {
+                        name = it
+                        manuallyNamed = it.isNotBlank()
+                    },
+                    label = { Text("File name with extension") },
+                    singleLine = true,
+                    isError = name.isNotEmpty() && !validName,
+                    modifier = Modifier.testTag("downloadFilename"),
+                )
+            }
+        },
+        confirmButton = {
+            Button(enabled = uri != null && validName, onClick = { onDownload(link, name) }) { Text("Download") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}

@@ -127,6 +127,12 @@ pub struct PassageLinkRecord {
     pub end_offset: u32,
 }
 #[derive(uniffi::Record)]
+pub struct PdfExtractionCursor {
+    pub local_path: String,
+    pub next_page: u32,
+}
+
+#[derive(uniffi::Record)]
 pub struct IngestionProgress {
     pub document_id: String,
     pub state: String,
@@ -763,6 +769,14 @@ impl Engine {
             })
             .collect())
     }
+    pub fn reading_window(&self, passage_id: String) -> Result<Vec<PassageRecord>, EngineError> {
+        Ok(self
+            .lock()?
+            .reading_window(&passage_id)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
     pub fn passage_context(&self, passage_id: String) -> Result<Vec<PassageRecord>, EngineError> {
         Ok(self
             .lock()?
@@ -813,6 +827,16 @@ impl Engine {
     pub fn backfill_passage_assertions(&self, limit: u32) -> Result<u32, EngineError> {
         Ok(self.lock()?.backfill_passage_assertions(limit)?)
     }
+    pub fn pdf_extraction_cursor(&self, document_id: String) -> Result<Option<PdfExtractionCursor>, EngineError> {
+        Ok(self.lock()?.pdf_extraction_cursor(&document_id)?.map(|(local_path,next_page)| PdfExtractionCursor {local_path, next_page}))
+    }
+    pub fn stage_pdf_pages(&self, document_id: String, first: u32, page_count: u32, pages: Vec<String>) -> Result<IngestionProgress, EngineError> {
+        Ok(self.lock()?.stage_pdf_pages(&document_id, first, page_count, &pages, "android-pdf-text-v1")?.into())
+    }
+    pub fn fail_pdf_extraction(&self, document_id: String, first: u32, message: String) -> Result<IngestionProgress, EngineError> {
+        Ok(self.lock()?.fail_pdf_extraction(&document_id, first, &message)?.into())
+    }
+
     pub fn process_document(
         &self,
         document_id: String,
@@ -1217,7 +1241,7 @@ mod tests {
         .unwrap();
 
         let engine = Engine::open(db.to_string_lossy().into_owned()).unwrap();
-        assert_eq!(engine.status().unwrap().schema_version, 8);
+        assert_eq!(engine.status().unwrap().schema_version, 9);
 
         engine
             .register_document(

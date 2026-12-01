@@ -2,11 +2,12 @@
 
 Entangle is an offline-first personal knowledge environment for textbooks, papers, references and notes. Read original pages, annotate them, and explore how different sources describe the same concept. A Rust engine maintains the local text index, concepts and evidence graph.
 
-All product screens operate on imported data. No sample library, demo passages, fabricated graph or canned assistant responses are shipped. Local reading needs no account. Optional OpenRouter review uses a user-entered API key; no key is supplied or bundled. There is no analytics or application-owned cloud backend.
+The reader, graph and assistant use your imported documents. No sample library, demo passages, fabricated graph or canned assistant responses are shipped. Local reading needs no account. Optional OpenRouter review uses a user-entered API key; no key is supplied or bundled. There is no analytics or application-owned cloud backend.
 
 ## Working MVP
 
 - **Home:** first-page bookshelf covers, recent reads, title search, persistent categories, and optional uncategorized imports. Android document picker imports PDF, EPUB, DOCX, UTF-8 text, Markdown and HTML into private storage. WorkManager schedules checkpointed extraction/indexing with pause/resume and retry.
+- **Discover** lets you search Anna’s Archive and Z-Library by title, author or ISBN, or browse either catalogue in a browser tab. Choose a free download offered on the book’s page. Each provider sets its speed, queues and sign-in requirements. Anna’s fast-download API requires paid membership. [Anna’s Archive API](https://annas-archive.gl/dyn/api/fast_download.json)
 - **Reader:** swipe left to turn a PDF page or right to draw the previous sheet back over the current page. The paper follows the drag and settles when released. The reader fits complete pages, supports 1–5× zoom and pan, and saves reading positions and annotations.
 - **Word lookup:** hold a word to see offline English definitions from Princeton WordNet 3.1 and matching excerpts from your books. Printed-word selection is available on Android 15/API 35+ for PDFs with selectable text. Text view supports lookup on earlier versions.
 - **Connections:** double-tap a passage to see how other passages describe relationships involving a shared concept. Open Details to inspect the quotes on both sides and jump to either source. Wording matches and optional OpenRouter review supplement the locally extracted relationships. Use the book filter to focus on other sources. Thumbs up and down move rated pairs up or down the next time their connections load. Repeated ratings between the same two books also help rank new passage pairs. Tap the selected thumb to clear the rating.
@@ -14,6 +15,12 @@ All product screens operate on imported data. No sample library, demo passages, 
 - **Ask library:** retrieve and compare exact passages across the library or a chosen set of books. Every source links to its location. Optionally import a supported GGUF for on-device answers that cite the retrieved passages.
 - **Settings:** persisted paper/light/night/system appearance, paper fold, screen-awake behavior, original PDF defaults, connection underlines, text size/typeface/spacing, and OpenRouter configuration with a free-model filter and encrypted BYOK storage.
 - **Storage:** Rust owns SQLite/FTS5 and transactional migrations through schema v8. Feedback stays in the private library. Existing passages gain typed assertion coverage in background batches while retaining their source and annotation identities.
+
+### Bringing a Discover download into your library
+
+For a browser download, return to Discover and choose **Import a file from device**. For a direct HTTPS file link, choose **Download from link**. Android transfers the file in the background. Open **Discover → Downloads** to see progress and choose **Add to library** when a supported document finishes downloading. Both paths make a private copy for reading and indexing.
+
+Discover’s download list shows transfers started with **Download from link**. Your browser keeps its own download history. On Android 10 and later the direct transfers are saved under `Downloads/Entangle/`, with a separate folder per transfer to preserve duplicate filenames. On Android 8 and 9 they use Entangle’s app-specific external downloads directory.
 
 ## Build and run
 

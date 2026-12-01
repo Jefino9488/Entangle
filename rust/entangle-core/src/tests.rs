@@ -187,21 +187,46 @@ fn pause_from_another_connection_during_extraction_is_preserved() {
 }
 
 #[test]
-fn passage_limit_is_visible_and_never_silently_truncates_a_ready_document() {
+fn large_passage_counts_are_fully_indexed() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(":memory:").unwrap();
-    register(
-        &mut store,
-        dir.path(),
-        "oversized",
-        &"Evidence.\n\n".repeat(10_001),
-    );
-    let progress = store.process_document("oversized", 32).unwrap();
-    assert_eq!(progress.state, "failed");
-    assert!(progress.error.unwrap().contains("10,000-passage"));
-    assert_eq!(progress.processed, 0);
-    assert_eq!(progress.total, 0);
-    assert!(store.passages("oversized", None).unwrap().is_empty());
+    register(&mut store, dir.path(), "long", &"Evidence.\n\n".repeat(10_001));
+    loop {
+        let progress = store.process_document("long", 128).unwrap();
+        assert!(progress.error.is_none());
+        if progress.state == "ready" { assert_eq!(progress.processed, 10_001); break }
+    }
+}
+
+#[test]
+fn pdf_page_checkpoint_survives_pause_reopen_duplicates_and_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let database = dir.path().join("checkpoint.sqlite");
+    let path = dir.path().join("book.pdf");
+    std::fs::write(&path, b"fixture").unwrap();
+    let mut store = Store::open(&database).unwrap();
+    register_file(&mut store, &path, "book", "application/pdf");
+    let first = vec!["First page about cells.".to_owned()];
+    let second = vec!["Second page about cells.".to_owned(), "12".to_owned()];
+    assert_eq!(store.stage_pdf_pages("book", 0, 3, &first,"android-pdf-text-v1").unwrap().state, "extracting");
+    assert_eq!(store.stage_pdf_pages("book", 0, 3, &first,"android-pdf-text-v1").unwrap().total,1);
+    assert_eq!(store.process_document("book",32).unwrap().state, "extracting");
+    store.set_ingestion_paused("book",true).unwrap();
+    assert_eq!(store.stage_pdf_pages("book",1,3,&second,"android-pdf-text-v1").unwrap().state,"paused");
+    drop(store);
+    let mut store=Store::open(&database).unwrap();
+    store.set_ingestion_paused("book",false).unwrap();
+    assert_eq!(store.pdf_extraction_cursor("book").unwrap().unwrap().1,1);
+    store.stage_pdf_pages("book",1,3,&second,"android-pdf-text-v1").unwrap();
+    let finished = store.process_document("book",32).unwrap();
+    assert_eq!(finished.state,"ready");
+    assert!(finished.error.unwrap().contains("1 page"));
+    let passages=store.passages("book",None).unwrap();
+    assert_eq!(passages.len(),2);
+    assert_eq!(passages[1].page_number,Some(2));
+    assert_eq!(passages[1].extraction_method,"android-pdf-text-v1");
+    store.retry_document("book").unwrap();
+    assert_eq!(store.pdf_extraction_cursor("book").unwrap().unwrap().1,0);
 }
 
 #[test]
@@ -213,7 +238,7 @@ fn migration_preserves_foundation_documents_and_unknown_schema_is_rejected() {
     old.execute_batch("INSERT INTO documents(id,title,local_path,media_type) VALUES ('d','Original','/original','text/plain'); INSERT INTO document_editions(id,document_id) VALUES ('d:initial','d'); INSERT INTO reading_positions(document_id,page_index,scroll_offset) VALUES ('d',8,321);").unwrap();
     drop(old);
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, 8);
+    assert_eq!(store.status().unwrap().schema_version, 9);
     assert_eq!(store.documents().unwrap()[0].scroll_offset, 321);
     let future = Connection::open(dir.path().join("future.sqlite")).unwrap();
     future.execute_batch("PRAGMA user_version=99;").unwrap();
@@ -234,7 +259,7 @@ fn concurrent_first_opens_migrate_the_same_database_once() {
                 scope.spawn(|| {
                     barrier.wait();
                     let store = Store::open(&path).unwrap();
-                    assert_eq!(store.status().unwrap().schema_version, 8);
+                    assert_eq!(store.status().unwrap().schema_version, 9);
                 })
             })
             .collect();
@@ -356,6 +381,12 @@ fn pdf_extraction_keeps_actual_page_numbers() {
     let pages = store.passages("pdf", None).unwrap();
     assert_eq!(pages.len(), 2);
     assert_eq!(pages[1].page_number, Some(2));
+    assert_eq!(store.passage_context(&pages[0].id).unwrap().len(), 1);
+    let window = store.reading_window(&pages[0].id).unwrap();
+    assert_eq!(window.len(), 2);
+    assert_eq!(window[1].id, pages[1].id);
+    assert_eq!(store.reading_window(&pages[1].id).unwrap()[0].id, pages[0].id);
+    assert!(store.reading_window("missing").unwrap().is_empty());
     assert!(store.search("wrist drop", Some("pdf"), 5).unwrap()[0]
         .text
         .contains("wrist drop"));
@@ -715,6 +746,10 @@ fn upgrading_and_backfilling_assertions_preserves_passages_and_annotations() {
         .execute_batch(
             "DELETE FROM assertions WHERE provenance='deterministic-linguistic';
          UPDATE relationships SET id='existing-relation' WHERE relationship_type='COORDINATES';
+         ALTER TABLE documents DROP COLUMN pdf_skipped_pages;
+         ALTER TABLE documents DROP COLUMN pdf_next_page;
+         ALTER TABLE documents DROP COLUMN pdf_page_count;
+         ALTER TABLE documents DROP COLUMN category_manual;
          DROP TABLE connection_feedback;
          DROP INDEX passages_needing_assertions;
          ALTER TABLE passages DROP COLUMN assertions_indexed;
@@ -729,7 +764,7 @@ fn upgrading_and_backfilling_assertions_preserves_passages_and_annotations() {
     drop(store);
 
     let mut upgraded = Store::open(&db).unwrap();
-    assert_eq!(upgraded.status().unwrap().schema_version, 8);
+    assert_eq!(upgraded.status().unwrap().schema_version, 9);
     assert_eq!(upgraded.backfill_passage_assertions(1).unwrap(), 1);
     assert_eq!(upgraded.backfill_passage_assertions(1).unwrap(), 0);
     assert_eq!(
@@ -840,7 +875,7 @@ fn migration_v5_to_v6_preserves_existing_graph_and_populates_defaults() {
     drop(old);
 
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, 8);
+    assert_eq!(store.status().unwrap().schema_version, 9);
     assert_eq!(store.graph("c:solar flares").unwrap().len(), 1);
 
     let assertions = store
@@ -1809,4 +1844,25 @@ fn knowledge_engine_v1_domains_autoclassification_acronyms_and_lenses() {
             confidence: 0.9,
         })
         .unwrap();
+}
+
+#[test]
+fn import_classifies_from_subject_titles_and_respects_manual_moves_and_removals() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(":memory:").unwrap();
+    let id = "KD_Tripathi_Pharmacological_Classification_of_Drugs";
+    register(&mut store, dir.path(), id, "Anatomy of the upper limb.");
+    assert_eq!(store.document(id).unwrap().category_id.as_deref(), Some("cat:medical:pharmacology"));
+    store.create_category("shelf", "Favourites").unwrap();
+    store.assign_category(id, Some("shelf")).unwrap();
+    finish(&mut store, id);
+    assert_eq!(store.document(id).unwrap().category_id.as_deref(), Some("shelf"));
+    store.assign_category(id, None).unwrap();
+    store.classify_document(id).unwrap();
+    assert!(store.document(id).unwrap().category_id.is_none());
+
+    let body = "First edition.\n\n".repeat(15) + &"Anatomy of the cranial nerve. The muscle, artery and vein pass through the plexus.\n\n".repeat(30);
+    register(&mut store, dir.path(), "volume", &body);
+    finish(&mut store, "volume");
+    assert_eq!(store.document("volume").unwrap().category_id.as_deref(), Some("cat:medical:anatomy"));
 }

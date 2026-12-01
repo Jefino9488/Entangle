@@ -1,0 +1,166 @@
+package dev.entangle.app.features.discover
+
+import android.app.Application
+import android.app.DownloadManager
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import dev.entangle.app.data.LocalLibraryRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.InputStream
+import java.util.UUID
+
+internal data class ArchiveDownload(
+    val id: Long,
+    val title: String,
+    val status: Int,
+    val received: Long,
+    val total: Long,
+    val mediaType: String?,
+) {
+    val active get() =
+        status == DownloadManager.STATUS_PENDING ||
+            status == DownloadManager.STATUS_RUNNING ||
+            status == DownloadManager.STATUS_PAUSED
+    val documentType get() = LocalLibraryRepository.documentTypeForName(title) ?: mediaType
+    val webPageInsteadOfFile get() = mediaType in htmlTypes && LocalLibraryRepository.documentTypeForName(title) != "text/html"
+    val canImport get() =
+        status == DownloadManager.STATUS_SUCCESSFUL &&
+            !webPageInsteadOfFile &&
+            documentType in LocalLibraryRepository.supportedTypes
+}
+
+internal const val WEB_PAGE_MESSAGE = "The link returned a web page. Download the file in the catalogue."
+private val htmlTypes = setOf("text/html", "application/xhtml+xml")
+private val htmlStart = Regex("""^\s*(?:<!doctype\s+html\b|<html\b|<head\b|<body\b)""", RegexOption.IGNORE_CASE)
+
+internal fun beginsWithWebPage(input: InputStream): Boolean {
+    val header = ByteArray(1024)
+    val count = input.buffered().read(header)
+    return count > 0 && htmlStart.containsMatchIn(String(header, 0, count, Charsets.UTF_8).removePrefix("\uFEFF"))
+}
+
+internal data class DiscoverState(
+    val queueing: Boolean = false,
+    val downloads: List<ArchiveDownload> = emptyList(),
+    val notice: String? = null,
+)
+
+internal class DiscoverViewModel(
+    application: Application,
+) : AndroidViewModel(application) {
+    var cachedPage: Pair<CatalogueRequest, CataloguePage>? = null
+    private val manager = application.getSystemService(DownloadManager::class.java)
+    private val mutableState = MutableStateFlow(DiscoverState())
+    val state = mutableState.asStateFlow()
+
+    fun showNotice(message: String?) = mutableState.update { it.copy(notice = message) }
+
+    fun download(
+        input: String,
+        filename: String,
+    ) {
+        val link = directFileUri(input) ?: return showNotice("Enter a direct HTTPS file link from the catalogue.")
+        if (!usableFilename(filename)) return showNotice("Enter a valid file name, including its extension.")
+        if (mutableState.value.queueing) return
+        mutableState.update { it.copy(queueing = true, notice = null) }
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    // A separate subdirectory per request preserves the name and supports duplicate downloads.
+                    val path = "Entangle/${UUID.randomUUID()}/${Uri.encode(filename)}"
+                    val request =
+                        DownloadManager
+                            .Request(link)
+                            .setTitle(filename)
+                            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, path)
+                    } else {
+                        request.setDestinationInExternalFilesDir(getApplication(), Environment.DIRECTORY_DOWNLOADS, path)
+                    }
+                    manager.enqueue(request)
+                }
+                refresh()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                showNotice("Android could not queue the download.")
+            } finally {
+                mutableState.update { it.copy(queueing = false) }
+            }
+        }
+    }
+
+    suspend fun refresh() {
+        try {
+            val rows =
+                withContext(Dispatchers.IO) {
+                    buildList {
+                        manager.query(DownloadManager.Query())?.use { cursor ->
+                            val id = cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_ID)
+                            val title = cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TITLE)
+                            val status = cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)
+                            val received = cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
+                            val total = cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
+                            val mediaType = cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_MEDIA_TYPE)
+                            while (cursor.moveToNext()) {
+                                add(
+                                    ArchiveDownload(
+                                        cursor.getLong(id),
+                                        cursor.getString(title).orEmpty(),
+                                        cursor.getInt(status),
+                                        cursor.getLong(received),
+                                        cursor.getLong(total),
+                                        cursor
+                                            .getString(mediaType)
+                                            ?.substringBefore(';')
+                                            ?.trim()
+                                            ?.lowercase(),
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+            mutableState.update { it.copy(downloads = rows) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            showNotice("Android could not read the download queue.")
+        }
+    }
+
+    fun addToLibrary(
+        file: ArchiveDownload,
+        onImport: (Uri) -> Unit,
+    ) {
+        viewModelScope.launch {
+            try {
+                val uri =
+                    withContext(Dispatchers.IO) {
+                        val uri = manager.getUriForDownloadedFile(file.id) ?: return@withContext null
+                        val input = getApplication<Application>().contentResolver.openInputStream(uri) ?: return@withContext null
+                        val webPage = input.use { file.documentType != "text/html" && beginsWithWebPage(it) }
+                        require(!file.webPageInsteadOfFile && !webPage) { WEB_PAGE_MESSAGE }
+                        uri
+                    }
+                if (uri == null) showNotice("This download is no longer available.") else onImport(uri)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: IllegalArgumentException) {
+                showNotice(error.message ?: "Android could not open the download.")
+            } catch (_: Exception) {
+                showNotice("Android could not open the downloaded file.")
+            }
+        }
+    }
+}

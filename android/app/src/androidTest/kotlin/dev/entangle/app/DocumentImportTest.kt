@@ -16,6 +16,7 @@ import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiSelector
 import androidx.test.uiautomator.Until
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Rule
 import org.junit.Test
@@ -31,7 +32,7 @@ class DocumentImportTest {
     fun documentPickerCopiesSourceAndPreviewWorksAfterSourceDeletion() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val resolver = instrumentation.context.contentResolver
-        val filename = "Entangle smoke ${UUID.randomUUID()}.txt"
+        val filename = "Biochemistry ${UUID.randomUUID()}.txt"
         val values =
             ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, filename)
@@ -49,7 +50,6 @@ class DocumentImportTest {
                     .contains(SemanticsProperties.Disabled)
             }
             compose.onNodeWithTag("importDocument").performClick()
-            compose.onNodeWithTag("addUncategorized").performClick()
             val device = UiDevice.getInstance(instrumentation)
             var file = device.wait(Until.findObject(By.text(filename)), 5_000)
             if (file == null) {
@@ -70,12 +70,21 @@ class DocumentImportTest {
                         document = engine.documents().find { it.title == filename }
                         document != null
                     }
-                    checkNotNull(document)
+                    val book = checkNotNull(document)
+                    assertEquals("Biochemistry", engine.categories().first { it.id == book.categoryId }.name)
+                    book
                 }
             resolver.delete(uri, null, null)
             compose.onNodeWithTag("document-${imported.id}").performScrollTo().performClick()
             compose.waitUntil(15_000) { compose.onAllNodesWithText("Evidence stays on this device.").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("Evidence stays on this device.").assertExists()
+            device.pressBack()
+            compose.onNodeWithTag("nav-History").performClick()
+            compose.waitUntil(10_000) { compose.onAllNodesWithTag("history-${imported.id}").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag("history-${imported.id}").performClick()
+            compose.waitUntil(10_000) { compose.onAllNodesWithText("Evidence stays on this device.").fetchSemanticsNodes().isNotEmpty() }
+            device.pressBack()
+            compose.onNodeWithTag("readingHistory").assertExists()
         } finally {
             resolver.delete(uri, null, null)
             val context = instrumentation.targetContext

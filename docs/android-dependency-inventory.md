@@ -13,6 +13,7 @@ Resolved runtime/test coordinates and locally cached Maven POM license declarati
 | androidx.arch.core:core-common:2.2.0 | runtime + test | The Apache Software License, Version 2.0 |
 | androidx.arch.core:core-runtime:2.2.0 | runtime + test | The Apache Software License, Version 2.0 |
 | androidx.autofill:autofill:1.0.0 | runtime + test | The Apache Software License, Version 2.0 |
+| androidx.browser:browser:1.9.0 | runtime | The Apache Software License, Version 2.0 |
 | androidx.collection:collection-jvm:1.5.0 | runtime + test | The Apache Software License, Version 2.0 |
 | androidx.collection:collection-ktx:1.5.0 | runtime + test | The Apache Software License, Version 2.0 |
 | androidx.collection:collection:1.5.0 | runtime + test | The Apache Software License, Version 2.0 |

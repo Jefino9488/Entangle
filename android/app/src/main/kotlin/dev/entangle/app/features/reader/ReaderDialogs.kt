@@ -87,8 +87,7 @@ internal fun ReaderSearchDialog(
 @Composable
 internal fun ReaderContentsDialog(
     sections: List<DocumentSection>,
-    passages: List<SourcePassage>,
-    onJump: (SourcePassage) -> Unit,
+    onSection: (DocumentSection) -> Unit,
     onDismiss: () -> Unit,
 ) {
     AlertDialog(
@@ -98,8 +97,7 @@ internal fun ReaderContentsDialog(
             LazyColumn(Modifier.heightIn(max = 480.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (sections.isEmpty()) item { Text("No section headings were extracted from this document.") }
                 items(sections) { section ->
-                    val passage = passages.find { it.ordinal == section.ordinal } ?: passages.find { it.ordinal >= section.ordinal }
-                    TextButton(onClick = { passage?.let(onJump) }, enabled = passage != null, modifier = Modifier.fillMaxWidth()) {
+                    TextButton(onClick = { onSection(section) }, modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.fillMaxWidth()) {
                             Text(section.title)
                             Text(

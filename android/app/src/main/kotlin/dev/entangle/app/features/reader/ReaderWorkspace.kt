@@ -2,6 +2,7 @@ package dev.entangle.app.features.reader
 
 import android.graphics.Bitmap
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -36,6 +37,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -53,6 +55,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -74,6 +77,7 @@ import dev.entangle.app.domain.ReaderAnnotation
 import dev.entangle.app.domain.ReaderRelationship
 import dev.entangle.app.domain.SourcePassage
 import dev.entangle.app.features.references.ReferencePanel
+import dev.entangle.app.features.references.ReferenceReadingPane
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
@@ -113,6 +117,8 @@ fun ReaderWorkspace(
     onStopReview: () -> Unit = {},
     onRetryReview: () -> Unit = {},
     onConnectionFeedback: ((String, ConnectionFeedback?) -> Unit)? = null,
+    onReadReference: (SourcePassage) -> Unit = {},
+    loadReferenceWindow: suspend (String) -> List<SourcePassage> = { emptyList() },
 ) {
     val document = state.selectedDocument
     var dialog by rememberSaveable(document?.id) { mutableStateOf<String?>(null) }
@@ -322,8 +328,10 @@ fun ReaderWorkspace(
     }
     if (panel != null) {
         val maxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.88f).dp
+        val sheetScreens = rememberSaveableStateHolder()
         ModalBottomSheet(
             onDismissRequest = onReferenceDismiss,
+            properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             modifier = Modifier.testTag("referenceSheet"),
             dragHandle = {
@@ -335,76 +343,53 @@ fun ReaderWorkspace(
                 )
             },
         ) {
-            ReferencePanel(
-                panel,
-                onReferenceSelect,
-                onReferenceBack,
-                onReferenceDismiss,
-                Modifier.fillMaxWidth().heightIn(max = maxSheetHeight),
-                onOpenSource = { id ->
-                    val reference = panel.references.find { it.id == id }
-                    val book = state.documents.find { it.id == reference?.location?.documentId }
-                    if (book != null && reference != null) {
-                        val source =
-                            SourcePassage(
-                                reference.id,
-                                book.id,
-                                book.title,
-                                reference.location.editionId ?: "",
-                                reference.location.section,
-                                reference.location.pageNumber,
-                                reference.location.passageOrdinal,
-                                reference.excerpt,
-                                reference.location.startOffset,
-                                reference.location.endOffset,
-                                reference.location.extractionMethod,
-                                reference.location.processingVersion,
-                            )
+            BackHandler { if (panel.canGoBack) onReferenceBack() else onReferenceDismiss() }
+            val reading = panel.reading
+            val pane = Modifier.fillMaxWidth().heightIn(max = maxSheetHeight)
+            if (reading != null) {
+                ReferenceReadingPane(
+                    reading,
+                    state.documents.find { it.id == reading.documentId },
+                    state.readingSettings,
+                    loadReferenceWindow,
+                    onReadReference,
+                    onPassageRelations,
+                    onReferenceBack,
+                    onReferenceDismiss,
+                    onFullscreen = { passage ->
                         onReferenceDismiss()
-                        onJumpToPassage(source)
-                    }
-                },
-                onOpenCitation = { source ->
-                    onReferenceDismiss()
-                    onJumpToPassage(source)
-                },
-                concepts = state.selectedConcepts.takeIf { state.selectedPassage?.id == panel.sourcePassage?.id }.orEmpty(),
-                onOpenConcept =
-                    onOpenKnowledge?.let { open ->
-                        { concept ->
-                            onReferenceDismiss()
-                            open(concept)
-                        }
+                        onJumpToPassage(passage)
                     },
-                onSaveRelationship = onSaveRelationship,
-                onToggleOtherBooks = onToggleOtherBooks,
-                onStopReview = onStopReview,
-                onRetryReview = onRetryReview,
-                onFeedback = onConnectionFeedback,
-                onRelatedRelations = { id ->
-                    val reference = panel.references.find { it.id == id }
-                    if (reference !=
-                        null
-                    ) {
-                        onPassageRelations(
-                            SourcePassage(
-                                reference.id,
-                                reference.location.documentId,
-                                reference.documentTitle,
-                                reference.location.editionId ?: "",
-                                reference.location.section,
-                                reference.location.pageNumber,
-                                reference.location.passageOrdinal,
-                                reference.excerpt,
-                                reference.location.startOffset,
-                                reference.location.endOffset,
-                                reference.location.extractionMethod,
-                                reference.location.processingVersion,
-                            ),
-                        )
-                    }
-                },
-            )
+                    modifier = pane,
+                )
+            } else {
+                val resultKey = listOf(panel.sourcePassage?.id ?: panel.concept, panel.selectedReferenceId).joinToString("/")
+                sheetScreens.SaveableStateProvider(resultKey) {
+                    ReferencePanel(
+                        panel,
+                        onReferenceSelect,
+                        onReferenceBack,
+                        onReferenceDismiss,
+                        pane,
+                        onOpenSource = onReadReference,
+                        onRelatedRelations = onPassageRelations,
+                        concepts =
+                            if (state.selectedPassage?.id == panel.sourcePassage?.id) state.selectedConcepts else panel.sourceConcepts,
+                        onOpenConcept =
+                            onOpenKnowledge?.let { open ->
+                                { concept ->
+                                    onReferenceDismiss()
+                                    open(concept)
+                                }
+                            },
+                        onSaveRelationship = onSaveRelationship,
+                        onToggleOtherBooks = onToggleOtherBooks,
+                        onStopReview = onStopReview,
+                        onRetryReview = onRetryReview,
+                        onFeedback = onConnectionFeedback,
+                    )
+                }
+            }
         }
     }
     state.wordLookup?.let { lookup ->
@@ -431,10 +416,11 @@ fun ReaderWorkspace(
                     null
             })
         "contents" ->
-            ReaderContentsDialog(state.sections, state.passages, {
-                onJumpToPassage(it)
+            ReaderContentsDialog(state.sections, onSection = { section ->
+                val passage = state.passages.find { it.ordinal == section.ordinal }
+                if (passage != null) onJumpToPassage(passage) else onPageChange(section.pageNumber?.minus(1) ?: section.ordinal)
                 dialog = null
-            }, { dialog = null })
+            }, onDismiss = { dialog = null })
         "annotations" ->
             ReaderAnnotationsDialog(state.annotations, { annotation ->
                 val passage = state.passages.find { it.id == annotation.passageId }

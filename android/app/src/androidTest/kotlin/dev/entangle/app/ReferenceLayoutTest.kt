@@ -111,6 +111,7 @@ class ReferenceLayoutTest {
                 mutableStateOf(
                     AppState(
                         loading = false,
+                        documents = listOf(fixture.document(fixture.primaryId), fixture.document(fixture.secondaryId)),
                         selectedDocument = fixture.document(fixture.primaryId),
                         passages = passages,
                         preview = fixture.preview(),
@@ -140,7 +141,7 @@ class ReferenceLayoutTest {
                             state.value = state.value.copy(referencePanel = state.value.referencePanel!!.copy(selectedReferenceId = id))
                         },
                         {
-                            state.value = state.value.copy(referencePanel = state.value.referencePanel!!.copy(selectedReferenceId = null))
+                            state.value = state.value.copy(referencePanel = state.value.referencePanel!!.back())
                         },
                         { state.value = state.value.copy(referencePanel = null) },
                         {},
@@ -150,6 +151,10 @@ class ReferenceLayoutTest {
                                     referencePanel = ReferencePanelState("Connections", references, null, sourcePassage = source),
                                 )
                         },
+                        onReadReference = { source ->
+                            state.value = state.value.copy(referencePanel = state.value.referencePanel!!.copy(reading = source))
+                        },
+                        loadReferenceWindow = { id -> fixture.engine.readingWindow(id).map { it.domain() } },
                     )
                 }
             }
@@ -162,6 +167,12 @@ class ReferenceLayoutTest {
             compose.onNodeWithTag("referenceSheet").assertExists()
             compose.onNodeWithTag("referenceList").performScrollToNode(hasTestTag("open-${references.first().id}"))
             compose.onNodeWithTag("open-${references.first().id}").performClick()
+            compose.onNodeWithTag("referencePreview").assertExists()
+            val read = "readRelated-${references.first().id}"
+            compose.onNodeWithTag("referencePreview").performScrollToNode(hasTestTag(read))
+            compose.onNodeWithTag(read).performClick()
+            compose.onNodeWithTag("sheetPassage-${references.first().id}").assertExists()
+            compose.onNodeWithTag("referenceBack").performClick()
             compose.onNodeWithTag("referencePreview").assertExists()
             compose.onNodeWithTag("referenceBack").performClick()
             compose.onNodeWithTag("referenceList").assertExists()

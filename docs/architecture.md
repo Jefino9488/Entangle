@@ -35,7 +35,7 @@ Parsing/indexing bounds are 64 MiB sources, 64 MiB extracted text, 10,000 passag
 
 PDF pages are rendered with Android PdfRenderer; each bitmap is bounded to 4.5 million pixels (~18 MB RGBA) and native page/file/renderer handles are closed. Reflow formats use actual extracted passages. The reader supports contents, search, exact text selection, notes/highlights/bookmarks and persistent source locations.
 
-Home/Reader/Settings use bottom navigation on compact windows and a rail on wider windows. Navigation is hidden while reading. Complete pages share a fit/zoom/pan transform with their original-coordinate dotted underlines. All widths use an independent reference bottom sheet opened by a passage double-tap. List/preview navigation and dismissal preserve the primary page, zoom and scroll; the explicit “Read book” action follows a source. PDF paragraph boundaries retain exact page-relative byte offsets. Settings are stored separately in private Android preferences; categories and recent-read metadata remain in Rust-owned SQLite.
+Home, Discover, Reader and Settings use bottom navigation on compact windows and a rail on wider windows. Navigation is hidden while reading. Complete pages share a fit/zoom/pan transform with their original-coordinate dotted underlines. All widths use an independent reference bottom sheet opened by a passage double-tap. List/preview navigation and dismissal preserve the primary page, zoom and scroll; the explicit “Read book” action follows a source. PDF paragraph boundaries retain exact page-relative byte offsets. Settings are stored separately in private Android preferences; categories and recent-read metadata remain in Rust-owned SQLite.
 
 ## Concepts and graph
 

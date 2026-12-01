@@ -110,9 +110,9 @@ fn f1_sqlite_fts5_persistence_and_reopen() {
     assert!(status.fts5_enabled);
 
     let categories = reopened.categories().expect("categories");
-    assert_eq!(categories.len(), 1);
-    assert_eq!(categories[0].id, "cat-systems");
-    assert_eq!(categories[0].name, "Systems Engineering");
+    let systems = categories.iter().find(|c| c.id == "cat-systems").expect("manual shelf survived reopen");
+    assert_eq!(systems.name, "Systems Engineering");
+    assert!(categories.iter().any(|c| c.name == "Notes & Essays"));
 
     let docs = reopened.documents().expect("documents");
     assert_eq!(docs.len(), 1);

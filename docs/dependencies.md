@@ -10,6 +10,7 @@ Reviewed 2026-11-21. Kotlin/Android dependencies are explicitly versioned or sel
 | Kotlin / Compose compiler | 2.2.20 | Apache-2.0 | Android application/compiler |
 | Compose BOM | 2025.08.01 | Apache-2.0 | Compose UI, Material 3, responsive window classes and UI tests |
 | AndroidX Activity | 1.10.1 | Apache-2.0 | SAF document/model picker |
+| AndroidX Browser | 1.9.0 | Apache-2.0 | Custom Tabs for catalogue search and provider-managed downloads |
 | AndroidX Lifecycle | 2.9.4 | Apache-2.0 | ViewModel/SavedStateHandle/flows |
 | AndroidX Navigation | 2.9.4 | Apache-2.0 | Actual library/reader/knowledge/assistant/settings routes |
 | AndroidX WorkManager | 2.10.4 | Apache-2.0 | Checkpointed local ingestion scheduling |

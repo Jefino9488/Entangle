@@ -1,6 +1,7 @@
 package dev.entangle.app.ui
 
 import android.graphics.Bitmap
+import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -15,7 +16,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -39,7 +39,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -53,18 +52,20 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.entangle.app.core.AppState
 import dev.entangle.app.core.EntangleViewModel
 import dev.entangle.app.data.loadDocumentPreview
 import dev.entangle.app.domain.LibraryDocument
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 @Composable
 internal fun HomeScreen(
     state: AppState,
     viewModel: EntangleViewModel,
-    widthClass: WindowWidthSizeClass,
-    onImport: (String?) -> Unit,
+    onImport: () -> Unit,
     onOpen: (LibraryDocument) -> Unit,
     onKnowledge: () -> Unit,
     onAssistant: () -> Unit,
@@ -75,7 +76,6 @@ internal fun HomeScreen(
         if (!state.loading && filter != "all" && filter != "none" && state.categories.none { it.id == filter }) filter = "all"
     }
     var createCategory by rememberSaveable { mutableStateOf(false) }
-    var addBook by rememberSaveable { mutableStateOf(false) }
     var categoryName by rememberSaveable { mutableStateOf("") }
     var deletingId by rememberSaveable { mutableStateOf<String?>(null) }
     var assigningId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -100,37 +100,31 @@ internal fun HomeScreen(
             dismissButton = { TextButton(onClick = { createCategory = false }) { Text("Cancel") } },
         )
     }
-    if (addBook || assigning != null) {
+    if (assigning != null) {
         AlertDialog(
             onDismissRequest = {
-                addBook = false
                 assigningId = null
             },
-            title = { Text(if (assigning == null) "Add a book" else "Move to category") },
+            title = { Text("Move to category") },
             text = {
                 LazyColumn {
                     item { Text("Choose a category, or keep the book uncategorized.", style = MaterialTheme.typography.bodyMedium) }
                     item {
                         TextButton(onClick = {
-                            if (assigning == null) onImport(null) else viewModel.assignCategory(assigning, null)
-                            addBook = false
+                            viewModel.assignCategory(assigning, null)
                             assigningId = null
-                        }, modifier = Modifier.testTag("addUncategorized")) { Text("Without category") }
+                        }, modifier = Modifier.testTag("moveUncategorized")) { Text("Without category") }
                     }
                     items(state.categories, key = { it.id }) { category ->
                         TextButton(onClick = {
-                            if (assigning == null) onImport(category.id) else viewModel.assignCategory(assigning, category.id)
-                            addBook = false
+                            viewModel.assignCategory(assigning, category.id)
                             assigningId = null
                         }) { Text(category.name) }
                     }
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    addBook = false
-                    assigningId = null
-                }) { Text("Cancel") }
+                TextButton(onClick = { assigningId = null }) { Text("Cancel") }
             },
         )
     }
@@ -157,22 +151,9 @@ internal fun HomeScreen(
                     else -> book.categoryId == filter
                 }
         }
-    val recent =
-        state.documents
-            .filter { it.lastReadAt != null }
-            .sortedByDescending { it.lastReadAt }
-            .take(8)
-    val columns =
-        if (widthClass == WindowWidthSizeClass.Compact) {
-            2
-        } else if (widthClass == WindowWidthSizeClass.Medium) {
-            3
-        } else {
-            5
-        }
     LazyColumn(
         Modifier.fillMaxSize().testTag("homeLibrary"),
-        contentPadding = PaddingValues(24.dp),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(22.dp),
     ) {
         item {
@@ -182,9 +163,7 @@ internal fun HomeScreen(
                     Text("Your library", style = MaterialTheme.typography.headlineLarge.copy(fontFamily = FontFamily.Serif))
                 }
                 IconButton(
-                    onClick = {
-                        addBook = true
-                    },
+                    onClick = onImport,
                     enabled = !state.loading && !state.importing,
                     modifier =
                         Modifier.testTag(
@@ -215,32 +194,6 @@ internal fun HomeScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator()
                     Text(if (state.importing) "Adding your book…" else "Opening library…")
-                }
-            }
-        }
-        if (recent.isNotEmpty() && query.isBlank() && filter == "all") {
-            item {
-                Text("Continue reading", style = MaterialTheme.typography.titleLarge.copy(fontFamily = FontFamily.Serif))
-                Spacer(Modifier.height(12.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                    items(recent, key = { it.id }) { book ->
-                        Column(Modifier.width(138.dp).clickable { onOpen(book) }.testTag("recent-${book.id}")) {
-                            BookCover(book)
-                            Spacer(Modifier.height(8.dp))
-                            Text(book.title, style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                if (book.mediaType ==
-                                    "application/pdf"
-                                ) {
-                                    "Page ${book.pageIndex + 1}"
-                                } else {
-                                    "Passage ${book.pageIndex + 1}"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
                 }
             }
         }
@@ -291,25 +244,26 @@ internal fun HomeScreen(
                         if (query.isNotBlank()) "No book names match “$query”." else "Add a PDF, EPUB or document to begin reading.",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (query.isBlank()) Button(onClick = { onImport(filter.takeIf { it != "all" && it != "none" }) }) { Text("Add book") }
+                    if (query.isBlank()) Button(onClick = onImport) { Text("Add book") }
                 }
             }
         }
-        items(books.chunked(columns), key = { it.first().id }) { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+        items(books.chunked(3), key = { it.first().id }) { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 row.forEach { book ->
                     Column(Modifier.weight(1f)) {
                         Column(Modifier.clickable { onOpen(book) }.testTag("document-${book.id}")) {
                             BookCover(book)
                             Spacer(Modifier.height(10.dp))
-                            Text(book.title, style = MaterialTheme.typography.titleSmall)
+                            Text(book.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 if (book.ingestionState ==
                                     "ready"
                                 ) {
-                                    book.mediaType.substringAfterLast('/').uppercase()
+                                    state.categories.find { it.id == book.categoryId }?.name
+                                        ?: book.mediaType.substringAfterLast('/').uppercase()
                                 } else {
                                     when (book.ingestionState) {
                                         "failed" -> "Indexing failed"
@@ -392,19 +346,53 @@ internal fun HomeScreen(
                                 )
                             }
                         }
-                        book.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                        book.error?.let { message ->
+                            Text(
+                                message,
+                                color =
+                                    if (book.ingestionState ==
+                                        "failed"
+                                    ) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
-                repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
     }
 }
 
+private val coverSlots = Semaphore(2)
+private val covers =
+    object : LruCache<String, Bitmap>(6 * 1024 * 1024) {
+        override fun sizeOf(
+            key: String,
+            value: Bitmap,
+        ): Int = value.allocationByteCount
+    }
+
 @Composable
-private fun BookCover(book: LibraryDocument) {
+internal fun BookCover(book: LibraryDocument) {
     val bitmap by produceState<Bitmap?>(null, book.id, book.localPath) {
-        if (book.mediaType == "application/pdf") value = runCatching { loadDocumentPreview(book, 0, 280).bitmap }.getOrNull()
+        if (book.mediaType == "application/pdf") {
+            value = covers.get(book.localPath) ?: coverSlots.withPermit {
+                covers.get(book.localPath) ?: try {
+                    loadDocumentPreview(book, 0, 280).bitmap?.also { covers.put(book.localPath, it) }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        }
     }
     Surface(
         shape = RoundedCornerShape(4.dp),
@@ -430,7 +418,9 @@ private fun BookCover(book: LibraryDocument) {
                 ) {
                     Text(
                         book.title,
-                        style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Serif),
+                        style = MaterialTheme.typography.titleSmall.copy(fontFamily = FontFamily.Serif),
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
                     Spacer(Modifier.height(12.dp))
