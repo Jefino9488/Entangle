@@ -228,6 +228,8 @@ fun EntangleApp(
                                 onStopReview = viewModel::stopPassageReview,
                                 onRetryReview = viewModel::retryPassageReview,
                                 onConnectionFeedback = viewModel::setConnectionFeedback,
+                                onSelectReferenceGroup = viewModel::selectReferenceGroup,
+                                onSaveResearchTrail = viewModel::saveCurrentResearchTrail,
                                 onOpenSettings = { navigate(Destination.Settings) },
                                 onOpenKnowledge = openKnowledge,
                                 onSaveRelationship = viewModel::saveReaderRelationship,

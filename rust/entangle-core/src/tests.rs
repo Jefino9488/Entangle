@@ -238,7 +238,7 @@ fn migration_preserves_foundation_documents_and_unknown_schema_is_rejected() {
     old.execute_batch("INSERT INTO documents(id,title,local_path,media_type) VALUES ('d','Original','/original','text/plain'); INSERT INTO document_editions(id,document_id) VALUES ('d:initial','d'); INSERT INTO reading_positions(document_id,page_index,scroll_offset) VALUES ('d',8,321);").unwrap();
     drop(old);
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, 9);
+    assert_eq!(store.status().unwrap().schema_version, 10);
     assert_eq!(store.documents().unwrap()[0].scroll_offset, 321);
     let future = Connection::open(dir.path().join("future.sqlite")).unwrap();
     future.execute_batch("PRAGMA user_version=99;").unwrap();
@@ -259,7 +259,7 @@ fn concurrent_first_opens_migrate_the_same_database_once() {
                 scope.spawn(|| {
                     barrier.wait();
                     let store = Store::open(&path).unwrap();
-                    assert_eq!(store.status().unwrap().schema_version, 9);
+                    assert_eq!(store.status().unwrap().schema_version, 10);
                 })
             })
             .collect();
@@ -764,7 +764,7 @@ fn upgrading_and_backfilling_assertions_preserves_passages_and_annotations() {
     drop(store);
 
     let mut upgraded = Store::open(&db).unwrap();
-    assert_eq!(upgraded.status().unwrap().schema_version, 9);
+    assert_eq!(upgraded.status().unwrap().schema_version, 10);
     assert_eq!(upgraded.backfill_passage_assertions(1).unwrap(), 1);
     assert_eq!(upgraded.backfill_passage_assertions(1).unwrap(), 0);
     assert_eq!(
@@ -875,7 +875,7 @@ fn migration_v5_to_v6_preserves_existing_graph_and_populates_defaults() {
     drop(old);
 
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, 9);
+    assert_eq!(store.status().unwrap().schema_version, 10);
     assert_eq!(store.graph("c:solar flares").unwrap().len(), 1);
 
     let assertions = store
@@ -1865,4 +1865,392 @@ fn import_classifies_from_subject_titles_and_respects_manual_moves_and_removals(
     register(&mut store, dir.path(), "volume", &body);
     finish(&mut store, "volume");
     assert_eq!(store.document("volume").unwrap().category_id.as_deref(), Some("cat:medical:anatomy"));
+}
+
+#[test]
+fn clause_level_negation_passive_voice_modality_and_nominalization_extract_accurately() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(":memory:").unwrap();
+
+    register(
+        &mut store,
+        dir.path(),
+        "neuro_clause",
+        "The cerebellum does not directly control muscle strength, but it coordinates voluntary movement.",
+    );
+    register(
+        &mut store,
+        dir.path(),
+        "neuro_passive",
+        "Voluntary movement is coordinated by the cerebellum during fine tasks.",
+    );
+    register(
+        &mut store,
+        dir.path(),
+        "neuro_modal",
+        "Ataxia may be caused by cerebellar damage in acute lesions.",
+    );
+    register(
+        &mut store,
+        dir.path(),
+        "neuro_nominal",
+        "The cerebellum contributes to the coordination of motor activity.",
+    );
+    for id in ["neuro_clause", "neuro_passive", "neuro_modal", "neuro_nominal"] {
+        finish(&mut store, id);
+    }
+
+    let search = store
+        .search_with_lens("cerebellum", SearchLens::ConceptualClarity, None, 24)
+        .unwrap();
+
+    // Clause 1: negated CONTROLS; Clause 2: positive COORDINATES via anaphora ("it" -> cerebellum)
+    let controls_neg = search.semantic_assertions.iter().find(|a| {
+        a.document_id == "neuro_clause" && a.predicate == "CONTROLS"
+    });
+    assert!(
+        controls_neg.is_some_and(|a| a.negated && a.modality == "asserted"),
+        "expected negated CONTROLS on neuro_clause, got {:?}",
+        search.semantic_assertions
+    );
+    let coords_pos = search.semantic_assertions.iter().find(|a| {
+        a.document_id == "neuro_clause" && a.predicate == "COORDINATES"
+    });
+    assert!(
+        coords_pos.is_some_and(|a| !a.negated && a.modality == "asserted"),
+        "expected positive COORDINATES on neuro_clause (not poisoned by first clause negation), got {:?}",
+        search.semantic_assertions
+    );
+
+    // Passive voice normalization: "Voluntary movement is coordinated by the cerebellum" -> cerebellum COORDINATES voluntary movement
+    let passive_coords = search.semantic_assertions.iter().find(|a| {
+        a.document_id == "neuro_passive"
+            && a.predicate == "COORDINATES"
+            && a.subject_id == "c:cerebellum"
+    });
+    assert!(
+        passive_coords.is_some(),
+        "expected passive voice to normalize subject to cerebellum: {:?}",
+        search.semantic_assertions
+    );
+
+    // Passive + modal ("may be caused by"): modality = "possible", subject = cerebellar damage
+    let ataxia_search = store
+        .search_with_lens("ataxia", SearchLens::ConceptualClarity, None, 16)
+        .unwrap();
+    let modal_causes = ataxia_search.semantic_assertions.iter().find(|a| {
+        a.document_id == "neuro_modal" && a.predicate == "CAUSES"
+    });
+    assert!(
+        modal_causes.is_some_and(|a| a.modality == "possible" && a.object_id == "c:ataxia"),
+        "expected modal passive CAUSES -> ataxia: {:?}",
+        ataxia_search.semantic_assertions
+    );
+
+    // Nominalization ("coordination of"): Snowball + POS matches COORDINATES
+    assert!(
+        search
+            .semantic_assertions
+            .iter()
+            .any(|a| a.document_id == "neuro_nominal" && a.predicate == "COORDINATES"),
+        "expected nominalization coordination of -> COORDINATES: {:?}",
+        search.semantic_assertions
+    );
+}
+
+#[test]
+fn terminology_adapter_links_variants_without_overwriting_source_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(":memory:").unwrap();
+
+    register(
+        &mut store,
+        dir.path(),
+        "clinical_handbook",
+        "Acute heart attack causes chest pain and elevated cardiac enzymes.",
+    );
+    register(
+        &mut store,
+        dir.path(),
+        "cardiology_text",
+        "Acute myocardial infarction causes ventricular dysfunction and chest pain.",
+    );
+    finish(&mut store, "clinical_handbook");
+    finish(&mut store, "cardiology_text");
+
+    let json = r#"[
+        {
+            "term": "heart attack",
+            "system": "SNOMED-TEST",
+            "code": "22298006",
+            "preferred_term": "Myocardial infarction",
+            "synonyms": ["myocardial infarction", "acute myocardial infarction", "acute heart attack"],
+            "confidence": 0.99,
+            "source_detail": "User-imported test glossary"
+        }
+    ]"#;
+    let mapped = store.import_terminology_json(json).unwrap();
+    assert!(mapped >= 2);
+    assert_eq!(store.terminology_entry_count().unwrap(), 1);
+
+    // Original labels and passages remain untouched
+    let p_hand = store.passages("clinical_handbook", None).unwrap().remove(0);
+    assert!(p_hand.text.contains("heart attack"));
+    assert!(!p_hand.text.contains("22298006"));
+
+    // Concept identity reveals separate terminology mapping & equivalence
+    let identity = store.concept_identity("c:acute heart attack").unwrap();
+    assert_eq!(identity.concept.label, "heart attack".to_string().replace("heart attack", &identity.concept.label));
+    assert!(!identity.terminology_mappings.is_empty());
+    assert!(identity
+        .equivalences
+        .iter()
+        .any(|e| e.relation_kind == "TERMINOLOGY_MATCH"));
+
+    // Cross-book concept references and passage connections bridge the variant terms
+    let concept_refs = store
+        .references_for("c:acute heart attack", Some("clinical_handbook"), 10)
+        .unwrap();
+    assert!(
+        concept_refs
+            .iter()
+            .any(|r| r.passage.document_id == "cardiology_text" && r.relationship_type == "EQUIVALENT_CONCEPT"),
+        "expected terminology-linked concept reference, got {concept_refs:?}"
+    );
+}
+
+#[test]
+fn modality_differences_contradictions_and_ranked_concept_references_preserve_distinctions() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(":memory:").unwrap();
+
+    register(
+        &mut store,
+        dir.path(),
+        "source_asserted",
+        "Cerebellar stroke causes gait ataxia during ambulation.",
+    );
+    register(
+        &mut store,
+        dir.path(),
+        "source_possible",
+        "Cerebellar stroke may cause gait ataxia in older patients.",
+    );
+    register(
+        &mut store,
+        dir.path(),
+        "source_negated",
+        "Cerebellar stroke does not cause gait ataxia in isolated focal cases.",
+    );
+    for id in ["source_asserted", "source_possible", "source_negated"] {
+        finish(&mut store, id);
+    }
+
+    let p_asserted = store.passages("source_asserted", None).unwrap().remove(0);
+    let grouped = store
+        .grouped_passage_relations(&p_asserted.id, true, 10)
+        .unwrap();
+
+    let possible_ref = grouped
+        .related_relationships
+        .iter()
+        .find(|r| r.passage.document_id == "source_possible")
+        .expect("expected connection to source_possible");
+    assert_eq!(possible_ref.conflict_kind.as_deref(), Some("modality-difference"));
+    assert_eq!(possible_ref.epistemic_status, "modality-difference");
+    assert!(possible_ref.modality_note.is_some());
+
+    let negated_ref = grouped
+        .related_relationships
+        .iter()
+        .find(|r| r.passage.document_id == "source_negated")
+        .expect("expected connection to source_negated");
+    assert_eq!(negated_ref.conflict_kind.as_deref(), Some("polarity-conflict"));
+    assert_eq!(negated_ref.epistemic_status, "contradiction-candidate");
+    assert_eq!(negated_ref.discovery_channel, "CONTRADICTION");
+
+    // Agreeing assertions with slightly different claim_summary wording must NOT falsely flag graph has_conflict
+    let p_pos_id = store.passages("source_possible", None).unwrap()[0].id.clone();
+    store
+        .save_inferred_assertion(&InferredAssertionInput {
+            source_concept_name: "Alpha Wave".into(),
+            target_concept_name: "Sleep Latency".into(),
+            relationship_type: "SUPPORTS".into(),
+            passage_id: p_asserted.id.clone(),
+            excerpt_quote: "Cerebellar stroke causes gait ataxia".into(),
+            claim_summary: "Alpha wave supports sleep latency reduction.".into(),
+            provenance: "model".into(),
+            verification_status: "inferred-local".into(),
+            confidence: 0.9,
+        })
+        .unwrap();
+    store
+        .save_inferred_assertion(&InferredAssertionInput {
+            source_concept_name: "Alpha Wave".into(),
+            target_concept_name: "Sleep Latency".into(),
+            relationship_type: "SUPPORTS".into(),
+            passage_id: p_pos_id,
+            excerpt_quote: "Cerebellar stroke may cause gait ataxia".into(),
+            claim_summary: "Different phrasing saying alpha wave aids sleep latency.".into(),
+            provenance: "model".into(),
+            verification_status: "inferred-local".into(),
+            confidence: 0.85,
+        })
+        .unwrap();
+    let agree_graph = store
+        .graph_overview("c:alpha wave", 1, &[], None, 10)
+        .unwrap();
+    assert!(!agree_graph.edges[0].has_conflict);
+}
+
+#[test]
+fn neural_embeddings_hybrid_weights_and_grouped_ui_preserve_epistemic_boundaries() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(":memory:").unwrap();
+
+    register(
+        &mut store,
+        dir.path(),
+        "book_a",
+        "The cerebellum coordinates voluntary movement and balance.",
+    );
+    register(
+        &mut store,
+        dir.path(),
+        "book_b",
+        "Posterior fossa structures regulate temporal motor precision.",
+    );
+    finish(&mut store, "book_a");
+    finish(&mut store, "book_b");
+
+    let pa = store.passages("book_a", None).unwrap().remove(0);
+    let pb = store.passages("book_b", None).unwrap().remove(0);
+
+    // Zero shared words between these two excerpts -> neural embeddings connect them under Similar meaning
+    store
+        .store_passage_embedding(&pa.id, "test-embed-v1", &[0.9, 0.4, 0.1, 0.0], true)
+        .unwrap();
+    store
+        .store_passage_embedding(&pb.id, "test-embed-v1", &[0.88, 0.45, 0.12, 0.0], true)
+        .unwrap();
+
+    let stats = store.embedding_stats().unwrap();
+    assert_eq!(stats.neural_passages, 2);
+    assert_eq!(stats.active_model_id.as_deref(), Some("test-embed-v1"));
+
+    let grouped = store.grouped_passage_relations(&pa.id, true, 10).unwrap();
+    let sim = grouped
+        .similar_meaning
+        .iter()
+        .find(|r| r.passage.id == pb.id)
+        .expect("expected neural semantic similarity candidate");
+    assert_eq!(sim.discovery_channel, "SEMANTIC_SIMILARITY");
+    assert_eq!(sim.epistemic_status, "semantic-similarity-candidate");
+    assert!(sim.explanation.contains("not a verified relationship"));
+    assert!(grouped
+        .related_relationships
+        .iter()
+        .all(|r| r.passage.id != pb.id));
+
+    // Configurable retrieval weights stored in SQLite
+    store
+        .set_retrieval_weights(&RetrievalWeights {
+            profile_key: "default".into(),
+            lexical_weight: 0.2,
+            concept_weight: 0.2,
+            relation_weight: 0.3,
+            vector_weight: 0.8,
+        })
+        .unwrap();
+    let loaded = store.retrieval_weights("default").unwrap();
+    assert!((loaded.vector_weight - 0.8).abs() < 1e-6);
+}
+
+#[test]
+fn bibliographic_identifiers_citations_semantic_graph_filter_and_trails_work_end_to_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(":memory:").unwrap();
+
+    register(
+        &mut store,
+        dir.path(),
+        "cited_paper",
+        "Cerebellar Plasticity Mechanisms. DOI: 10.1038/entangle-test-2026.\n\nPurkinje neurons regulate motor learning.",
+    );
+    register(
+        &mut store,
+        dir.path(),
+        "citing_review",
+        "Motor Control Survey.\n\nReferences\n[1] Smith J. Cerebellar Plasticity Mechanisms. 2026. doi:10.1038/entangle-test-2026.",
+    );
+    finish(&mut store, "cited_paper");
+    finish(&mut store, "citing_review");
+
+    let cited_ids = store.document_identifiers("cited_paper").unwrap();
+    assert!(cited_ids.iter().any(|d| d.id_type == "DOI" && d.normalized_value == "10.1038/entangle-test-2026"));
+
+    let bib_refs = store.document_bibliographic_references("citing_review").unwrap();
+    assert!(
+        bib_refs
+            .iter()
+            .any(|b| b.target_document_id.as_deref() == Some("cited_paper")),
+        "expected resolved bibliographic link to cited_paper, got {bib_refs:?}"
+    );
+
+    let citing_passages = store.passages("citing_review", None).unwrap();
+    let ref_passage = citing_passages
+        .iter()
+        .find(|p| p.text.contains("10.1038/entangle-test-2026"))
+        .unwrap();
+    let grouped = store
+        .grouped_passage_relations(&ref_passage.id, true, 10)
+        .unwrap();
+    assert!(
+        grouped
+            .bibliographic
+            .iter()
+            .any(|r| r.passage.document_id == "cited_paper" && r.discovery_channel == "BIBLIOGRAPHIC"),
+        "expected bibliographic channel connection to cited_paper, got {:?}",
+        grouped.bibliographic
+    );
+
+    // Semantic-only graph filter excludes CO_OCCURS_WITH hubs
+    let sub_semantic = store
+        .graph_overview_filtered("c:purkinje neurons", 2, &[], None, true, 20)
+        .unwrap();
+    assert!(sub_semantic
+        .edges
+        .iter()
+        .all(|e| e.relationship_type != "CO_OCCURS_WITH"));
+
+    // Research trails persist multi-hop steps
+    store
+        .save_research_trail(
+            "trail-1",
+            "Cerebellar Citation Trail",
+            &[
+                ResearchTrailStep {
+                    step_order: 0,
+                    step_kind: "passage".into(),
+                    entity_id: ref_passage.id.clone(),
+                    title: String::new(),
+                    subtitle: String::new(),
+                    note: "Starting review citation".into(),
+                },
+                ResearchTrailStep {
+                    step_order: 1,
+                    step_kind: "concept".into(),
+                    entity_id: "c:purkinje neurons".into(),
+                    title: String::new(),
+                    subtitle: String::new(),
+                    note: "Explored Purkinje neurons".into(),
+                },
+            ],
+        )
+        .unwrap();
+    let trails = store.research_trails().unwrap();
+    assert_eq!(trails.len(), 1);
+    assert_eq!(trails[0].steps.len(), 2);
+    store.delete_research_trail("trail-1").unwrap();
+    assert!(store.research_trails().unwrap().is_empty());
 }

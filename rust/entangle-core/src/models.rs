@@ -79,6 +79,15 @@ pub struct Concept {
     pub mention_count: u32,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScoreBreakdown {
+    pub lexical: f64,
+    pub concept: f64,
+    pub relation: f64,
+    pub vector: f64,
+    pub bibliographic: f64,
+}
+
 #[derive(Debug, Clone)]
 pub struct Reference {
     pub passage: Passage,
@@ -90,6 +99,22 @@ pub struct Reference {
     pub score: f64,
     pub evidence: Vec<ReferenceEvidence>,
     pub feedback: Option<ConnectionFeedback>,
+    pub discovery_channel: String,
+    pub epistemic_status: String,
+    pub conflict_kind: Option<String>,
+    pub modality_note: Option<String>,
+    pub score_breakdown: Option<ScoreBreakdown>,
+}
+
+#[derive(Debug, Clone)]
+pub struct GroupedReferences {
+    pub source_passage: Passage,
+    pub source_concepts: Vec<Concept>,
+    pub related_relationships: Vec<Reference>,
+    pub same_concept: Vec<Reference>,
+    pub similar_meaning: Vec<Reference>,
+    pub same_phrase: Vec<Reference>,
+    pub bibliographic: Vec<Reference>,
 }
 
 #[derive(Debug, Clone)]
@@ -382,6 +407,7 @@ pub struct SemanticAssertionItem {
     pub object_label: String,
     pub modality: String,
     pub negated: bool,
+    pub condition_text: String,
     pub review_status: String,
     pub provenance: String,
     pub confidence: f64,
@@ -400,4 +426,124 @@ pub struct MultiLensSearchResult {
     pub occurrences: Vec<Passage>,
     pub concept_matches: Vec<Concept>,
     pub semantic_assertions: Vec<SemanticAssertionItem>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RetrievalWeights {
+    pub profile_key: String,
+    pub lexical_weight: f64,
+    pub concept_weight: f64,
+    pub relation_weight: f64,
+    pub vector_weight: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TerminologyMappingInput {
+    pub term: String,
+    pub system: String,
+    pub code: String,
+    pub preferred_term: String,
+    pub synonyms: Vec<String>,
+    pub confidence: f64,
+    pub source_detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TerminologyMapping {
+    pub id: String,
+    pub concept_id: String,
+    pub system: String,
+    pub code: String,
+    pub preferred_term: String,
+    pub confidence: f64,
+    pub provenance: String,
+    pub source_detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConceptEquivalence {
+    pub id: String,
+    pub source_concept_id: String,
+    pub target_concept_id: String,
+    pub target_label: String,
+    pub relation_kind: String,
+    pub confidence: f64,
+    pub provenance: String,
+    pub evidence_note: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConceptIdentity {
+    pub concept: Concept,
+    pub aliases: Vec<String>,
+    pub terminology_mappings: Vec<TerminologyMapping>,
+    pub equivalences: Vec<ConceptEquivalence>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PredicateRule {
+    pub id: String,
+    pub surface_form: String,
+    pub canonical_predicate: String,
+    pub inverse_predicate: Option<String>,
+    pub opposite_predicate: Option<String>,
+    pub domain_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocumentIdentifier {
+    pub id: String,
+    pub document_id: String,
+    pub id_type: String,
+    pub id_value: String,
+    pub normalized_value: String,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BibliographicReference {
+    pub id: String,
+    pub source_document_id: String,
+    pub source_document_title: String,
+    pub source_passage_id: Option<String>,
+    pub raw_citation: String,
+    pub cited_title: Option<String>,
+    pub cited_authors: Option<String>,
+    pub cited_year: Option<String>,
+    pub cited_doi: Option<String>,
+    pub cited_pmid: Option<String>,
+    pub cited_isbn: Option<String>,
+    pub cited_arxiv: Option<String>,
+    pub target_document_id: Option<String>,
+    pub target_document_title: Option<String>,
+    pub match_method: Option<String>,
+    pub match_confidence: f64,
+    pub start_offset: Option<u32>,
+    pub end_offset: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbeddingStats {
+    pub total_passages: u32,
+    pub embedded_passages: u32,
+    pub neural_passages: u32,
+    pub active_model_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResearchTrailStep {
+    pub step_order: u32,
+    pub step_kind: String,
+    pub entity_id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResearchTrail {
+    pub id: String,
+    pub title: String,
+    pub created_at: String,
+    pub steps: Vec<ResearchTrailStep>,
 }

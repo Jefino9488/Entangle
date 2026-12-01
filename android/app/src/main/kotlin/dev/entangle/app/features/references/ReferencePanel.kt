@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
@@ -49,6 +50,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.entangle.app.domain.ConnectionFeedback
+import dev.entangle.app.domain.ConnectionGroup
 import dev.entangle.app.domain.ContextualReference
 import dev.entangle.app.domain.KnowledgeConcept
 import dev.entangle.app.domain.ReaderRelationship
@@ -72,6 +74,8 @@ fun ReferencePanel(
     onStopReview: () -> Unit = {},
     onRetryReview: () -> Unit = {},
     onFeedback: ((String, ConnectionFeedback?) -> Unit)? = null,
+    onSelectGroup: (ConnectionGroup) -> Unit = {},
+    onSaveTrail: () -> Unit = {},
 ) {
     val selected = state.references.find { it.id == state.selectedReferenceId }
     val sourcePassage = state.sourcePassage
@@ -155,6 +159,47 @@ fun ReferencePanel(
                     val location = sourcePassage.pageNumber?.let { "p. $it" } ?: "passage"
                     Text(if (showSource) "Hide source" else "Source · $location", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+                if (state.previous != null) {
+                    TextButton(onClick = onSaveTrail, modifier = Modifier.testTag("saveResearchTrail")) {
+                        Text("Save trail (${state.trailDepth()})")
+                    }
+                }
+            }
+            if (state.previous != null) {
+                Text(
+                    state.breadcrumbTitles().joinToString(" → "),
+                    Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            state.trailNotice?.let { notice ->
+                Text(
+                    notice,
+                    Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            val grouped = state.grouped
+            if (grouped != null && !state.isLoading) {
+                LazyRow(
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(ConnectionGroup.entries, key = { it.name }) { group ->
+                        val count = grouped.countForGroup(group)
+                        FilterChip(
+                            selected = state.selectedGroup == group,
+                            onClick = { onSelectGroup(group) },
+                            label = { Text("${group.label} ($count)") },
+                            modifier = Modifier.testTag("group-${group.name}"),
+                        )
+                    }
+                }
             }
         }
         if (state.reviewLoading || state.reviewNotice != null) {
@@ -212,21 +257,69 @@ fun ReferencePanel(
                             feedbackSaving = selected.id in state.feedbackSaving,
                         )
                     }
-                else ->
-                    items(state.references, key = { it.id }) { reference ->
-                        Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.medium) {
-                            RelatedPassage(
-                                reference,
-                                onOpenSource,
-                                onRelatedRelations,
-                                onSelectReference,
-                                sourcePassage?.documentId,
-                                modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp),
-                                onFeedback = onFeedback,
-                                feedbackSaving = reference.id in state.feedbackSaving,
-                            )
+                else -> {
+                    val grouped = state.grouped
+                    if (grouped != null) {
+                        val sections: List<Pair<ConnectionGroup, List<ContextualReference>>> =
+                            if (state.selectedGroup == ConnectionGroup.ALL) {
+                                listOf(
+                                    ConnectionGroup.RELATIONSHIPS to grouped.relatedRelationships,
+                                    ConnectionGroup.SAME_CONCEPT to grouped.sameConcept,
+                                    ConnectionGroup.SIMILAR_MEANING to grouped.similarMeaning,
+                                    ConnectionGroup.SAME_PHRASE to grouped.samePhrase,
+                                    ConnectionGroup.BIBLIOGRAPHIC to grouped.bibliographic,
+                                ).filter { it.second.isNotEmpty() }
+                            } else {
+                                val itemsForTab = grouped.itemsForGroup(state.selectedGroup)
+                                if (itemsForTab.isEmpty()) emptyList() else listOf(state.selectedGroup to itemsForTab)
+                            }
+                        if (sections.isEmpty()) {
+                            item {
+                                Text("No matches in ${state.selectedGroup.label.lowercase()}.", Modifier.padding(vertical = 12.dp))
+                            }
+                        } else {
+                            sections.forEach { (group, groupRefs) ->
+                                item(key = "header-${group.name}") {
+                                    Text(
+                                        "${group.label} (${groupRefs.size})",
+                                        Modifier.padding(top = 6.dp, bottom = 2.dp),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                                items(groupRefs, key = { "${group.name}:${it.id}" }) { reference ->
+                                    Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.medium) {
+                                        RelatedPassage(
+                                            reference,
+                                            onOpenSource,
+                                            onRelatedRelations,
+                                            onSelectReference,
+                                            sourcePassage?.documentId,
+                                            modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp),
+                                            onFeedback = onFeedback,
+                                            feedbackSaving = reference.id in state.feedbackSaving,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        items(state.references, key = { it.id }) { reference ->
+                            Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.medium) {
+                                RelatedPassage(
+                                    reference,
+                                    onOpenSource,
+                                    onRelatedRelations,
+                                    onSelectReference,
+                                    sourcePassage?.documentId,
+                                    modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp),
+                                    onFeedback = onFeedback,
+                                    feedbackSaving = reference.id in state.feedbackSaving,
+                                )
+                            }
                         }
                     }
+                }
             }
         }
     }
@@ -262,15 +355,35 @@ private fun RelatedPassage(
     feedbackSaving: Boolean = false,
 ) {
     val ai = reference.reviewModel != null
-    val typed = reference.relationshipType == "TYPED_ASSERTION_CONNECTION"
+    val typed =
+        reference.relationshipType == "TYPED_ASSERTION_CONNECTION" ||
+            reference.discoveryChannel == "TYPED_ASSERTION" ||
+            reference.discoveryChannel == "CONTRADICTION"
     val location = reference.location.pageNumber?.let { "Page $it" } ?: "Passage ${reference.location.passageOrdinal + 1}"
     val origin = if (currentBook == reference.location.documentId) "This book" else "Other book"
+    val epistemicBadge =
+        when {
+            reference.conflictKind == "polarity-conflict" -> "Contradiction candidate"
+            reference.conflictKind == "modality-difference" -> "Modality differs"
+            reference.discoveryChannel == "SEMANTIC_SIMILARITY" -> "Similar meaning · Not a verified relationship"
+            reference.epistemicStatus == "verified-assertion" -> "Verified assertion"
+            reference.discoveryChannel == "BIBLIOGRAPHIC" -> "Scholarly citation"
+            reference.epistemicStatus == "observed-assertion" || typed -> "Observed assertion"
+            reference.discoveryChannel == "CONCEPT_MATCH" -> "Same concept"
+            else -> "Lexical wording match"
+        }
     val status =
         when {
-            ai -> "AI reviewed · quotes checked"
-            typed -> "$origin · Source relationships"
-            currentBook != null -> "$origin · Local match"
-            else -> "Local match"
+            ai -> "AI reviewed · quotes checked · $epistemicBadge"
+            currentBook != null -> "$origin · $epistemicBadge"
+            else -> epistemicBadge
+        }
+    val statusColor =
+        when {
+            reference.conflictKind == "polarity-conflict" -> MaterialTheme.colorScheme.error
+            reference.conflictKind == "modality-difference" -> MaterialTheme.colorScheme.tertiary
+            reference.discoveryChannel == "SEMANTIC_SIMILARITY" -> MaterialTheme.colorScheme.secondary
+            else -> MaterialTheme.colorScheme.primary
         }
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -283,7 +396,10 @@ private fun RelatedPassage(
             )
             Text(location, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Text(status, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+        Text(status, style = MaterialTheme.typography.labelSmall, color = statusColor)
+        reference.modalityNote?.let { note ->
+            Text(note, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
+        }
         if (ai || typed) {
             Text(reference.explanation, Modifier.testTag("explanation-${reference.id}"), style = MaterialTheme.typography.bodyMedium)
         }

@@ -381,6 +381,109 @@ pub fn generate_answer(
     parse_grounded_response(&output, &citations)
 }
 
+/// Generate L2-normalized embedding vectors for a batch of texts using a user-selected GGUF model.
+///
+/// Shares the single-session lock, cancellation flag, mmap policy, and RAII cleanup envelope.
+pub fn embed_texts(
+    model_path: impl AsRef<Path>,
+    texts: &[String],
+) -> Result<Vec<Vec<f32>>, InferenceError> {
+    if texts.is_empty() {
+        return Ok(Vec::new());
+    }
+    validate_model_file(&model_path)?;
+    let _permit = GENERATION_LOCK
+        .try_lock()
+        .map_err(|_| InferenceError::Busy)?;
+    CANCELLED.store(false, Ordering::Release);
+    let started = Instant::now();
+    let mut backend = LlamaBackend::init().map_err(runtime_error)?;
+    backend.void_logs();
+    let model_params = LlamaModelParams::default()
+        .with_n_gpu_layers(0)
+        .with_use_mmap(true)
+        .with_use_mlock(false);
+    let model =
+        LlamaModel::load_from_file(&backend, model_path, &model_params).map_err(runtime_error)?;
+    check_request(started)?;
+    if model.n_params() > 800_000_000 {
+        return Err(InferenceError::ModelFile(
+            "Choose a model with at most 800 million parameters for this device budget".into(),
+        ));
+    }
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get().min(4) as i32)
+        .unwrap_or(2);
+    let embed_ctx = 512_u32;
+    let parameters = LlamaContextParams::default()
+        .with_n_ctx(NonZeroU32::new(embed_ctx))
+        .with_n_batch(embed_ctx)
+        .with_n_ubatch(embed_ctx)
+        .with_n_threads(threads)
+        .with_n_threads_batch(threads)
+        .with_embeddings(true);
+    let mut context = model
+        .new_context(&backend, parameters)
+        .map_err(runtime_error)?;
+    let mut batch = LlamaBatch::new(embed_ctx as usize, 1);
+    let mut vectors = Vec::with_capacity(texts.len());
+
+    for text in texts {
+        check_request(started)?;
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            let dim = usize::try_from(model.n_embd_out().max(1)).unwrap_or(1);
+            vectors.push(vec![0.0_f32; dim]);
+            continue;
+        }
+        let mut tokens = model.vocab().tokenize(trimmed.as_bytes(), true, true);
+        if tokens.is_empty() {
+            let dim = usize::try_from(model.n_embd_out().max(1)).unwrap_or(1);
+            vectors.push(vec![0.0_f32; dim]);
+            continue;
+        }
+        tokens.truncate(embed_ctx as usize - 4);
+        context.clear_kv_cache();
+        batch.clear();
+        for (idx, token) in tokens.iter().enumerate() {
+            batch
+                .add(*token, idx as i32, &[0], true)
+                .map_err(runtime_error)?;
+        }
+        context.decode(&mut batch).map_err(runtime_error)?;
+
+        let mut vec = match context.embeddings_seq_ith(0) {
+            Ok(slice) => slice.to_vec(),
+            Err(_) => {
+                // Pooling type NONE: average token embeddings across the sequence.
+                let first = context.embeddings_ith(0).map_err(runtime_error)?;
+                let mut acc = vec![0.0_f32; first.len()];
+                for idx in 0..tokens.len() {
+                    if let Ok(tok_emb) = context.embeddings_ith(idx as i32) {
+                        for (a, b) in acc.iter_mut().zip(tok_emb.iter()) {
+                            *a += *b;
+                        }
+                    }
+                }
+                let inv = 1.0 / (tokens.len().max(1) as f32);
+                for v in &mut acc {
+                    *v *= inv;
+                }
+                acc
+            }
+        };
+        let norm: f32 = vec.iter().map(|v| v * v).sum::<f32>().sqrt();
+        if norm > 1e-12 {
+            for v in &mut vec {
+                *v /= norm;
+            }
+        }
+        vectors.push(vec);
+    }
+
+    Ok(vectors)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

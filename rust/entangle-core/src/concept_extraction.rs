@@ -1,7 +1,9 @@
-//! Deterministic, domain-independent observed keyphrases. No semantic claim is fabricated.
+//! Deterministic, library-backed keyphrase and POS-filtered concept extraction.
+use english_pos_tagger::Tagger;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 use unicode_segmentation::UnicodeSegmentation;
+use wordnet_lemmatizer::{Lemmatizer, Pos};
 use yake_rust::{Config, StopWords};
 
 type Candidate = (String, Vec<String>, Vec<(u32, u32)>, f64);
@@ -47,6 +49,17 @@ pub fn extract_keyphrases_upgraded_n(text: &str, limit: usize) -> Vec<BenchmarkK
 
     let passage_tokens = tokenize_passage(text);
     let stop = stopwords();
+    let pos_by_word = pos_tags_for_passage(text);
+    let mut passage_sw = yake_stopwords().clone();
+    for (word, tags) in &pos_by_word {
+        // Any word that acts solely as a finite/non-gerund verb, modal, preposition,
+        // conjunction, determiner, pronoun, or adverb in this passage acts as a phrase boundary.
+        let is_non_nominal = tags.iter().all(|tag| is_boundary_pos(tag));
+        if is_non_nominal {
+            passage_sw.insert(word.clone());
+        }
+    }
+
     let has_valid_content = passage_tokens.iter().any(|(_, _, word, lower)| {
         word.chars().any(char::is_alphabetic)
             && lower.chars().count() >= 3
@@ -58,7 +71,7 @@ pub fn extract_keyphrases_upgraded_n(text: &str, limit: usize) -> Vec<BenchmarkK
 
     let candidate_budget = limit.max(DEFAULT_KEYPHRASE_LIMIT).saturating_mul(4).max(48);
     let mut finite_items: Vec<_> =
-        yake_rust::get_n_best(candidate_budget, text, yake_stopwords(), yake_config())
+        yake_rust::get_n_best(candidate_budget, text, &passage_sw, yake_config())
             .into_iter()
             .filter(|item| item.score.is_finite())
             .collect();
@@ -84,6 +97,11 @@ pub fn extract_keyphrases_upgraded_n(text: &str, limit: usize) -> Vec<BenchmarkK
                     || stop.contains(tok.as_str())
             })
         {
+            continue;
+        }
+
+        // Reject candidates containing non-nominal boundary tokens or lacking any nominal head.
+        if !has_nominal_pos(&cand_tokens, &pos_by_word) {
             continue;
         }
 
@@ -347,6 +365,173 @@ pub(crate) fn searchable_terms(query: &str) -> Vec<String> {
         .collect()
 }
 
+pub(crate) fn pos_tagger() -> &'static Tagger {
+    static TAGGER: OnceLock<Tagger> = OnceLock::new();
+    TAGGER.get_or_init(Tagger::new)
+}
+
+fn wordnet_lemmatizer() -> &'static Lemmatizer {
+    static LEMMATIZER: OnceLock<Lemmatizer> = OnceLock::new();
+    LEMMATIZER.get_or_init(Lemmatizer::embedded)
+}
+
+pub(crate) fn tag_sentence_disambiguated(sentence: &str) -> Vec<english_pos_tagger::Token> {
+    let mut tokens = pos_tagger().tag_sentence(sentence);
+    let wn = wordnet_lemmatizer();
+
+    // 0. Correct unknown-word Brill VBP/VB guesses when WordNet classifies the token
+    //    strictly as a noun (never a verb), e.g. "causes gait(VBP->NN) ataxia".
+    for tok in &mut tokens {
+        let is_bare_verb_guess = matches!(tok.pos.as_deref(), Some("VBP" | "VB"));
+        let is_primary_aux = matches!(tok.lemma.as_deref(), Some("be" | "do" | "have"));
+        if is_bare_verb_guess && !is_primary_aux {
+            let lower = tok.value.to_lowercase();
+            if wn.morphy(&lower, Pos::Verb).is_none() && wn.morphy(&lower, Pos::Noun).is_some() {
+                tok.pos = Some("NN".to_string());
+                tok.lemma = wn.morphy(&lower, Pos::Noun);
+            }
+        }
+    }
+
+    // 1. Auxiliary + optional adverbs (`RB`) + ambiguous base-form noun (`NN`) -> bare infinitive `VB`
+    //    (e.g. "does not directly control ...", "may cause ...", "can inhibit ...").
+    for idx in 0..tokens.len() {
+        let is_aux = tokens[idx].pos.as_deref() == Some("MD")
+            || matches!(
+                tokens[idx].lemma.as_deref(),
+                Some("do" | "does" | "did")
+            )
+            || matches!(
+                tokens[idx].value.to_lowercase().as_str(),
+                "do" | "does" | "did"
+            );
+        if !is_aux {
+            continue;
+        }
+        let mut cursor = idx + 1;
+        while cursor < tokens.len()
+            && tokens[cursor]
+                .pos
+                .as_deref()
+                .is_some_and(|p| p == "RB" || p == "RBR" || p == "RBS")
+        {
+            cursor += 1;
+        }
+        let followed_by_obj = tokens.get(cursor + 1).is_some_and(|next| {
+            next.pos.as_deref().is_some_and(|p| {
+                p.starts_with("NN") || p.starts_with("JJ") || matches!(p, "DT" | "PRP" | "IN")
+            })
+        });
+        if let Some(target) = tokens.get_mut(cursor) {
+            let cur_pos = target.pos.as_deref().unwrap_or("");
+            let lower = target.value.to_lowercase();
+            if matches!(cur_pos, "NN" | "NNS" | "JJ") && followed_by_obj {
+                if let Some(v_lemma) = wn.morphy(&lower, Pos::Verb) {
+                    target.pos = Some("VB".to_string());
+                    target.lemma = Some(v_lemma);
+                }
+            }
+        }
+    }
+
+    let has_finite_verb = tokens.iter().any(|t| {
+        matches!(
+            t.pos.as_deref(),
+            Some("VB" | "VBD" | "VBP" | "VBZ" | "MD")
+        )
+    });
+    if !has_finite_verb {
+        // 2. If a clause/sentence still has no tagged finite verb, disambiguate a candidate
+        //    plural-looking or -ed/-s token (NNS/JJ/NN) that is a valid WordNet verb and follows a nominal token.
+        for idx in 1..tokens.len() {
+            let prev_is_noun = tokens[idx - 1]
+                .pos
+                .as_deref()
+                .is_some_and(|p| p.starts_with("NN") || matches!(p, "PRP" | "DT"));
+            let cur_pos = tokens[idx].pos.as_deref().unwrap_or("");
+            let lower = tokens[idx].value.to_lowercase();
+            let looks_inflected_verb = (cur_pos == "NNS" && lower.ends_with('s'))
+                || (matches!(cur_pos, "NN" | "JJ") && (lower.ends_with("ed") || lower.ends_with("es")));
+            let followed_by_nominal = tokens.get(idx + 1).is_some_and(|next| {
+                next.pos.as_deref().is_some_and(|p| {
+                    p.starts_with("NN")
+                        || p.starts_with("JJ")
+                        || matches!(p, "DT" | "PRP" | "PRP$" | "IN" | "VBG" | "RB")
+                })
+            });
+            if prev_is_noun && looks_inflected_verb && followed_by_nominal {
+                if let Some(v_lemma) = wn.morphy(&lower, Pos::Verb) {
+                    tokens[idx].pos = Some(if lower.ends_with("ed") {
+                        "VBD".to_string()
+                    } else {
+                        "VBZ".to_string()
+                    });
+                    tokens[idx].lemma = Some(v_lemma);
+                    break;
+                }
+            }
+        }
+    }
+    tokens
+}
+
+fn pos_tags_for_passage(text: &str) -> BTreeMap<String, Vec<String>> {
+    let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (_, sentence) in text.split_sentence_bound_indices() {
+        let trimmed = sentence.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        for tok in tag_sentence_disambiguated(trimmed) {
+            if let Some(pos) = tok.pos {
+                map.entry(tok.value.to_lowercase()).or_default().push(pos);
+            }
+        }
+    }
+    map
+}
+
+fn is_boundary_pos(tag: &str) -> bool {
+    matches!(
+        tag,
+        "VB" | "VBD"
+            | "VBP"
+            | "VBZ"
+            | "MD"
+            | "IN"
+            | "CC"
+            | "DT"
+            | "PDT"
+            | "PRP"
+            | "PRP$"
+            | "WDT"
+            | "WP"
+            | "WP$"
+            | "WRB"
+            | "RB"
+            | "RBR"
+            | "RBS"
+            | "TO"
+            | "RP"
+            | "EX"
+    )
+}
+
+fn has_nominal_pos(cand_tokens: &[String], pos_by_word: &BTreeMap<String, Vec<String>>) -> bool {
+    let no_boundary = cand_tokens.iter().all(|tok| {
+        pos_by_word
+            .get(tok)
+            .is_none_or(|tags| !tags.iter().all(|t| is_boundary_pos(t)))
+    });
+    let has_head = cand_tokens.iter().any(|tok| match pos_by_word.get(tok) {
+        Some(tags) => tags
+            .iter()
+            .any(|tag| tag.starts_with("NN") || tag.starts_with("JJ") || tag == "VBG" || tag == "CD"),
+        None => true,
+    });
+    no_boundary && has_head
+}
+
 fn yake_stopwords() -> &'static StopWords {
     static YAKE_STOPWORDS: OnceLock<StopWords> = OnceLock::new();
     YAKE_STOPWORDS.get_or_init(|| {
@@ -365,6 +550,7 @@ fn yake_config() -> &'static Config {
             ngrams: 3,
             window_size: 1,
             minimum_chars: 3,
+            remove_duplicates: false,
             ..Config::default()
         };
         for ch in [';', '‘', '’', '“', '”', '—', '–', '…', '•', '·', '°', '§'] {
@@ -376,10 +562,13 @@ fn yake_config() -> &'static Config {
 
 fn stopwords() -> &'static BTreeSet<&'static str> {
     static WORDS: OnceLock<BTreeSet<&'static str>> = OnceLock::new();
-    WORDS.get_or_init(|| STOPWORDS.split_whitespace().collect())
+    WORDS.get_or_init(|| {
+        stop_words::get(stop_words::Language::English)
+            .iter()
+            .copied()
+            .collect()
+    })
 }
-
-const STOPWORDS: &str = "note notes term terms example examples figure figures table tables page chapter due occur occurs common a about above across after again against all also am an and any are around as at be because been before being below between both but by can cannot could did do does doing down during each either else enough especially even ever every few first for from further generally get give given had has have having here how however i if in into is it its itself just keep last least less like made make many may might more most much must my near need neither never next no nor not now of off often on once one only or other our out over own part per perhaps provide provides rather really said same second see several should since so some such than that the their them themselves then there these they thing this those through thus to too under until up upon use used using usually very was we well were what when where whether which while who whom whose why will with within without would yet you your yours arises supplies describes explained explains describe located contains include includes including refers called known causes associated regulates coordinates inhibits treats implements supports contradicts affects controls produces requires influences depends";
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SemanticCandidate {
@@ -388,7 +577,11 @@ pub(crate) struct SemanticCandidate {
     pub object_canonical: String,
     pub negated: bool,
     pub modality: String,
+    pub condition_text: String,
     pub sentence_quote: String,
+    pub quote_start: u32,
+    pub quote_end: u32,
+    pub passive_normalized: bool,
 }
 
 type AcronymPair = (String, String, String, Vec<(u32, u32)>);
@@ -486,118 +679,47 @@ fn extract_acronym_pairs(
     pairs
 }
 
-/// Extracts deterministic semantic assertion candidates from sentences using configurable relation vocab.
-pub(crate) fn extract_semantic_candidates(
+pub(crate) fn extract_semantic_candidates_with_rules(
     text: &str,
     concepts: &[Keyphrase],
     relation_vocab: &[String],
+    predicate_rules: &[crate::models::PredicateRule],
 ) -> Vec<SemanticCandidate> {
-    if concepts.len() < 2 {
-        return Vec::new();
-    }
-    let mut predicates: Vec<String> = relation_vocab
-        .iter()
-        .map(|p| p.replace('_', " ").to_lowercase())
-        .collect();
-    for fallback in [
-        "causes",
-        "cause",
-        "regulates",
-        "regulate",
-        "coordinates",
-        "coordinate",
-        "inhibits",
-        "inhibit",
-        "treats",
-        "treat",
-        "produces",
-        "produce",
-        "implements",
-        "depends on",
-        "supports",
-        "contradicts",
-        "part of",
-        "affects",
-        "controls",
-        "influences",
-    ] {
-        if !predicates.iter().any(|p| p == fallback) {
-            predicates.push(fallback.to_string());
-        }
-    }
+    crate::clause_extraction::extract_clause_candidates(
+        text,
+        concepts,
+        relation_vocab,
+        predicate_rules,
+    )
+}
 
-    let mut out = Vec::new();
-    for (sentence_start, sentence) in text.split_sentence_bound_indices() {
-        let trimmed = sentence.trim();
-        if trimmed.split_whitespace().count() < 5 {
-            continue;
-        }
-        let lower = format!(" {} ", trimmed.to_lowercase());
-        let negated = [
-            " not ",
-            " no ",
-            " never ",
-            " without ",
-            " cannot ",
-            " fails to ",
-            " does not ",
-            " do not ",
-        ]
-        .iter()
-        .any(|m| lower.contains(m));
-        let modality = if [" may ", " might ", " could ", " possibly ", " sometimes "]
-            .iter()
-            .any(|m| lower.contains(m))
-        {
-            "possible"
-        } else if [" likely ", " often ", " usually "]
-            .iter()
-            .any(|m| lower.contains(m))
-        {
-            "probable"
-        } else {
-            "asserted"
-        };
+/// Computes a WordNet-morphy lemmatized key for equivalence linking
+/// without mutating the concept's observed canonical name or label.
+pub(crate) fn morphological_key(phrase: &str) -> String {
+    let lemmatizer = wordnet_lemmatizer();
+    phrase
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|tok| !tok.is_empty())
+        .map(|tok| {
+            let lower = tok.to_lowercase();
+            lemmatizer.lemmatize(&lower, Pos::Noun)
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
 
-        // Use indexed UTF-8 spans so aliases and Unicode case conversion cannot shift offsets.
-        let sentence_end = sentence_start + sentence.len();
-        let mut present = concepts
-            .iter()
-            .flat_map(|concept| {
-                concept
-                    .mentions
-                    .iter()
-                    .map(move |&(start, end)| (start as usize, end as usize, concept))
-            })
-            .filter(|(start, end, _)| *start >= sentence_start && *end <= sentence_end)
-            .collect::<Vec<_>>();
-        present.sort_by_key(|(start, end, _)| (*start, std::cmp::Reverse(*end)));
-        for pair in present.windows(2) {
-            let (_, start_between, subj) = pair[0];
-            let (end_between, _, obj) = pair[1];
-            if start_between >= end_between || subj.canonical == obj.canonical {
-                continue;
-            }
-            let between = text[start_between..end_between].to_lowercase();
-            let words = between.unicode_words().collect::<Vec<_>>();
-            for pred in &predicates {
-                let tokens = pred.split_whitespace().collect::<Vec<_>>();
-                if !tokens.is_empty() && words.windows(tokens.len()).any(|window| window == tokens)
-                {
-                    out.push(SemanticCandidate {
-                        subject_canonical: subj.canonical.clone(),
-                        predicate: pred.replace(' ', "_").to_uppercase(),
-                        object_canonical: obj.canonical.clone(),
-                        negated,
-                        modality: modality.to_string(),
-                        sentence_quote: trimmed.to_string(),
-                    });
-                    break;
-                }
-            }
-        }
+pub(crate) fn lemmatize_verb(word: &str) -> String {
+    let lower = word.to_lowercase();
+    let wn = wordnet_lemmatizer().lemmatize(&lower, Pos::Verb);
+    if wn != lower {
+        return wn;
     }
-    out
+    let tagged = pos_tagger().tag_sentence(&lower);
+    tagged
+        .first()
+        .and_then(|t| t.lemma.as_deref())
+        .map(str::to_lowercase)
+        .unwrap_or(lower)
 }
 
 #[cfg(test)]

@@ -71,6 +71,7 @@ import androidx.compose.ui.unit.dp
 import dev.entangle.app.core.AppState
 import dev.entangle.app.data.loadDocumentPreview
 import dev.entangle.app.domain.ConnectionFeedback
+import dev.entangle.app.domain.ConnectionGroup
 import dev.entangle.app.domain.KnowledgeConcept
 import dev.entangle.app.domain.LibraryDocument
 import dev.entangle.app.domain.ReaderAnnotation
@@ -117,6 +118,8 @@ fun ReaderWorkspace(
     onStopReview: () -> Unit = {},
     onRetryReview: () -> Unit = {},
     onConnectionFeedback: ((String, ConnectionFeedback?) -> Unit)? = null,
+    onSelectReferenceGroup: (ConnectionGroup) -> Unit = {},
+    onSaveResearchTrail: () -> Unit = {},
     onReadReference: (SourcePassage) -> Unit = {},
     loadReferenceWindow: suspend (String) -> List<SourcePassage> = { emptyList() },
 ) {
@@ -387,6 +390,8 @@ fun ReaderWorkspace(
                         onStopReview = onStopReview,
                         onRetryReview = onRetryReview,
                         onFeedback = onConnectionFeedback,
+                        onSelectGroup = onSelectReferenceGroup,
+                        onSaveTrail = onSaveResearchTrail,
                     )
                 }
             }

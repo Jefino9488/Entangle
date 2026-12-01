@@ -455,7 +455,7 @@ fn f1_t1_01_fresh_db_status_v6_and_fts5_enabled() {
     let engine = Engine::open(temp.db_path("fresh.sqlite")).expect("open fresh db");
     let status = engine.status().expect("status");
     assert!(!status.engine_version.is_empty());
-    assert_eq!(status.schema_version, 9);
+    assert_eq!(status.schema_version, 10);
     assert_eq!(status.document_count, 0);
     assert!(status.fts5_enabled);
 }
@@ -536,7 +536,7 @@ VALUES ('doc-v1:p:0', 'doc-v1:initial', 'Turbines', 1, 0, 44, 'Geothermal turbin
 
     let v1_engine = Engine::open(v1_db).expect("migrate v1 to v6");
     let v1_status = v1_engine.status().expect("v1 status");
-    assert_eq!(v1_status.schema_version, 9);
+    assert_eq!(v1_status.schema_version, 10);
     assert_eq!(v1_status.document_count, 1);
     assert!(v1_status.fts5_enabled);
     let v1_docs = v1_engine.documents().expect("v1 docs");
@@ -585,7 +585,7 @@ VALUES ('ann-v5', 'doc-v5', 'doc-v5:p:0', 3, 'note', 'basalt strata', 'Legacy v5
     run_sqlite3(&v5_db, &v5_sql);
 
     let v5_engine = Engine::open(v5_db).expect("migrate v5 to v6");
-    assert_eq!(v5_engine.status().expect("v5 status").schema_version, 9);
+    assert_eq!(v5_engine.status().expect("v5 status").schema_version, 10);
     assert_eq!(v5_engine.categories().expect("v5 cats").len(), 1);
     assert_eq!(
         v5_engine.annotations("doc-v5".to_string()).unwrap().len(),
@@ -4437,7 +4437,7 @@ VALUES ('a:ocean-1', 'doc-ocean:p:0');
     run_sqlite3(&db_str, &sql);
 
     let engine = Engine::open(db_str).expect("open upgraded DB");
-    assert_eq!(engine.status().unwrap().schema_version, 9);
+    assert_eq!(engine.status().unwrap().schema_version, 10);
 
     // Add a typed v6 assertion on top of the migrated v5 passage.
     add_edge(

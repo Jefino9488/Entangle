@@ -1,5 +1,7 @@
 package dev.entangle.app.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -40,6 +42,10 @@ internal fun SettingsScreen(
 ) {
     val settings = state.readingSettings
     var removing by rememberSaveable { mutableStateOf<String?>(null) }
+    val terminologyPicker =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) viewModel.importTerminology(uri)
+        }
     val category = state.categories.find { it.id == removing }
     if (category != null) {
         AlertDialog(
@@ -179,6 +185,78 @@ internal fun SettingsScreen(
                     Text(item.name, Modifier.weight(1f))
                     TextButton(onClick = { removing = item.id }) { Text("Remove") }
                 }
+            }
+        }
+        item { HorizontalDivider() }
+        item {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Knowledge & retrieval", style = MaterialTheme.typography.titleMedium)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Terminology glossary", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "${state.terminologyEntryCount} glossary entries loaded",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            terminologyPicker.launch(
+                                arrayOf("application/json", "text/tab-separated-values", "text/plain", "*/*"),
+                            )
+                        },
+                        modifier = Modifier.testTag("importTerminologyButton"),
+                    ) {
+                        Text("Import JSON/TSV")
+                    }
+                }
+                state.terminologyNotice?.let { notice ->
+                    Text(notice, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Semantic embeddings", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "${state.embeddingStats.neuralPassages}/${state.embeddingStats.totalPassages} neural · " +
+                                "${state.embeddingStats.embeddedPassages} total indexed",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (state.model != null) {
+                        TextButton(
+                            onClick = { viewModel.indexPassagesWithGgufEmbeddings() },
+                            enabled = !state.embeddingRunning,
+                            modifier = Modifier.testTag("indexGgufEmbeddingsButton"),
+                        ) {
+                            Text(if (state.embeddingRunning) "Indexing…" else "Index GGUF")
+                        }
+                    }
+                }
+                val weights = state.retrievalWeights
+                Text(
+                    "Hybrid weights · Lexical ${"%.2f".format(weights.lexicalWeight)} · " +
+                        "Concept ${"%.2f".format(weights.conceptWeight)} · " +
+                        "Relation ${"%.2f".format(weights.relationWeight)} · " +
+                        "Vector ${"%.2f".format(weights.vectorWeight)}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Slider(
+                    value = weights.relationWeight.toFloat(),
+                    onValueChange = { value ->
+                        viewModel.updateRetrievalWeights(weights.copy(relationWeight = value.toDouble()))
+                    },
+                    valueRange = 0f..1f,
+                )
+                Slider(
+                    value = weights.vectorWeight.toFloat(),
+                    onValueChange = { value ->
+                        viewModel.updateRetrievalWeights(weights.copy(vectorWeight = value.toDouble()))
+                    },
+                    valueRange = 0f..1f,
+                )
             }
         }
         item { HorizontalDivider() }

@@ -102,6 +102,25 @@ data class SourceLocation(
     val passageOrdinal: Int = 0,
 )
 
+data class ScoreBreakdown(
+    val lexical: Double = 0.0,
+    val concept: Double = 0.0,
+    val relation: Double = 0.0,
+    val vector: Double = 0.0,
+    val bibliographic: Double = 0.0,
+)
+
+enum class ConnectionGroup(
+    val label: String,
+) {
+    ALL("All"),
+    RELATIONSHIPS("Related relationships"),
+    SAME_CONCEPT("Same concept"),
+    SIMILAR_MEANING("Similar meaning"),
+    SAME_PHRASE("Same phrase"),
+    BIBLIOGRAPHIC("References"),
+}
+
 data class ContextualReference(
     val id: String,
     val documentTitle: String,
@@ -115,7 +134,49 @@ data class ContextualReference(
     val citations: List<CitationEvidence> = emptyList(),
     val reviewModel: String? = null,
     val feedback: ConnectionFeedback? = null,
+    val discoveryChannel: String = "LEXICAL",
+    val epistemicStatus: String = "observed-lexical",
+    val conflictKind: String? = null,
+    val modalityNote: String? = null,
+    val scoreBreakdown: ScoreBreakdown? = null,
 )
+
+data class GroupedReferences(
+    val sourcePassage: SourcePassage,
+    val sourceConcepts: List<KnowledgeConcept> = emptyList(),
+    val relatedRelationships: List<ContextualReference> = emptyList(),
+    val sameConcept: List<ContextualReference> = emptyList(),
+    val similarMeaning: List<ContextualReference> = emptyList(),
+    val samePhrase: List<ContextualReference> = emptyList(),
+    val bibliographic: List<ContextualReference> = emptyList(),
+) {
+    fun itemsForGroup(group: ConnectionGroup): List<ContextualReference> =
+        when (group) {
+            ConnectionGroup.ALL ->
+                (relatedRelationships + sameConcept + similarMeaning + samePhrase + bibliographic)
+                    .distinctBy { "${it.id}:${it.discoveryChannel}" }
+            ConnectionGroup.RELATIONSHIPS -> relatedRelationships
+            ConnectionGroup.SAME_CONCEPT -> sameConcept
+            ConnectionGroup.SIMILAR_MEANING -> similarMeaning
+            ConnectionGroup.SAME_PHRASE -> samePhrase
+            ConnectionGroup.BIBLIOGRAPHIC -> bibliographic
+        }
+
+    fun countForGroup(group: ConnectionGroup): Int =
+        when (group) {
+            ConnectionGroup.ALL ->
+                relatedRelationships.size +
+                    sameConcept.size +
+                    similarMeaning.size +
+                    samePhrase.size +
+                    bibliographic.size
+            ConnectionGroup.RELATIONSHIPS -> relatedRelationships.size
+            ConnectionGroup.SAME_CONCEPT -> sameConcept.size
+            ConnectionGroup.SIMILAR_MEANING -> similarMeaning.size
+            ConnectionGroup.SAME_PHRASE -> samePhrase.size
+            ConnectionGroup.BIBLIOGRAPHIC -> bibliographic.size
+        }
+}
 
 enum class ConnectionFeedback { HELPFUL, UNHELPFUL }
 
@@ -163,6 +224,9 @@ data class ReferencePanelState(
     val reading: SourcePassage? = null,
     val previous: ReferencePanelState? = null,
     val sourceConcepts: List<KnowledgeConcept> = emptyList(),
+    val grouped: GroupedReferences? = null,
+    val selectedGroup: ConnectionGroup = ConnectionGroup.ALL,
+    val trailNotice: String? = null,
 ) {
     val canGoBack: Boolean get() = reading != null || selectedReferenceId != null || previous != null
 
@@ -172,6 +236,29 @@ data class ReferencePanelState(
             selectedReferenceId != null -> copy(selectedReferenceId = null)
             else -> previous
         }
+
+    fun trailDepth(): Int = 1 + (previous?.trailDepth() ?: 0)
+
+    fun breadcrumbTitles(): List<String> = (previous?.breadcrumbTitles() ?: emptyList()) + concept
+
+    fun withUpdatedReference(
+        targetId: String,
+        transform: (ContextualReference) -> ContextualReference,
+    ): ReferencePanelState =
+        copy(
+            references = references.map { if (it.id == targetId) transform(it) else it },
+            grouped =
+                grouped?.let { g ->
+                    fun mapList(list: List<ContextualReference>) = list.map { if (it.id == targetId) transform(it) else it }
+                    g.copy(
+                        relatedRelationships = mapList(g.relatedRelationships),
+                        sameConcept = mapList(g.sameConcept),
+                        similarMeaning = mapList(g.similarMeaning),
+                        samePhrase = mapList(g.samePhrase),
+                        bibliographic = mapList(g.bibliographic),
+                    )
+                },
+        )
 }
 
 data class WordDefinition(
@@ -202,6 +289,12 @@ interface PassageConnectionRepository {
         id: String,
         otherBooksOnly: Boolean,
     ): List<ContextualReference>
+
+    suspend fun groupedPassageRelations(
+        id: String,
+        otherBooksOnly: Boolean,
+        limitPerGroup: Int = 8,
+    ): GroupedReferences? = null
 
     suspend fun passageContext(id: String): List<SourcePassage>
 
@@ -275,6 +368,7 @@ data class SemanticAssertion(
     val objectLabel: String,
     val modality: String,
     val negated: Boolean,
+    val conditionText: String = "",
     val reviewStatus: String,
     val provenance: String,
     val confidence: Double,
@@ -292,4 +386,47 @@ data class MultiLensSearchResult(
     val occurrences: List<SourcePassage>,
     val conceptMatches: List<KnowledgeConcept>,
     val semanticAssertions: List<SemanticAssertion>,
+)
+
+data class RetrievalWeights(
+    val profileKey: String = "default",
+    val lexicalWeight: Double = 0.25,
+    val conceptWeight: Double = 0.25,
+    val relationWeight: Double = 0.30,
+    val vectorWeight: Double = 0.20,
+)
+
+data class EmbeddingStats(
+    val totalPassages: Int = 0,
+    val embeddedPassages: Int = 0,
+    val neuralPassages: Int = 0,
+    val activeModelId: String? = null,
+)
+
+data class DocumentIdentifier(
+    val id: String,
+    val documentId: String,
+    val idType: String,
+    val idValue: String,
+    val normalizedValue: String,
+    val source: String,
+)
+
+data class BibliographicReference(
+    val id: String,
+    val sourceDocumentId: String,
+    val sourceDocumentTitle: String,
+    val sourcePassageId: String?,
+    val rawCitation: String,
+    val citedTitle: String?,
+    val citedAuthors: String?,
+    val citedYear: String?,
+    val citedDoi: String?,
+    val citedPmid: String?,
+    val citedIsbn: String?,
+    val citedArxiv: String?,
+    val targetDocumentId: String?,
+    val targetDocumentTitle: String?,
+    val matchMethod: String?,
+    val matchConfidence: Double,
 )

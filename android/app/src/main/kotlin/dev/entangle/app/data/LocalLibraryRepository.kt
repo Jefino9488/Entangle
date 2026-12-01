@@ -5,13 +5,19 @@ import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
 import dev.entangle.app.domain.AssistantAnswer
+import dev.entangle.app.domain.BibliographicReference
 import dev.entangle.app.domain.CitationEvidence
+import dev.entangle.app.domain.ConceptEquivalence
+import dev.entangle.app.domain.ConceptIdentity
 import dev.entangle.app.domain.ConnectionFeedback
 import dev.entangle.app.domain.ContextualReference
+import dev.entangle.app.domain.DocumentIdentifier
 import dev.entangle.app.domain.DocumentIngestionProcessor
 import dev.entangle.app.domain.DocumentIngestionProgress
 import dev.entangle.app.domain.DocumentRepository
 import dev.entangle.app.domain.DocumentSection
+import dev.entangle.app.domain.EmbeddingStats
+import dev.entangle.app.domain.GroupedReferences
 import dev.entangle.app.domain.KnowledgeCatalog
 import dev.entangle.app.domain.KnowledgeConcept
 import dev.entangle.app.domain.KnowledgeEvidence
@@ -29,19 +35,36 @@ import dev.entangle.app.domain.RankedKnowledgeConcept
 import dev.entangle.app.domain.ReaderAnnotation
 import dev.entangle.app.domain.ReaderRelationship
 import dev.entangle.app.domain.ReferenceRepository
+import dev.entangle.app.domain.ResearchTrail
+import dev.entangle.app.domain.ResearchTrailStep
+import dev.entangle.app.domain.RetrievalWeights
+import dev.entangle.app.domain.ScoreBreakdown
 import dev.entangle.app.domain.SourceLocation
 import dev.entangle.app.domain.SourcePassage
+import dev.entangle.app.domain.TerminologyMapping
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import uniffi.entangle_android.AnnotationRecord
+import uniffi.entangle_android.BibliographicReferenceRecord
+import uniffi.entangle_android.ConceptEquivalenceRecord
+import uniffi.entangle_android.ConceptIdentityRecord
 import uniffi.entangle_android.ConceptRecord
+import uniffi.entangle_android.DocumentIdentifierRecord
+import uniffi.entangle_android.EmbeddingStatsRecord
 import uniffi.entangle_android.Engine
 import uniffi.entangle_android.EngineStatus
 import uniffi.entangle_android.GraphEdgeSummaryRecord
+import uniffi.entangle_android.GroupedReferencesRecord
 import uniffi.entangle_android.PassageRecord
 import uniffi.entangle_android.ReaderAssertionInput
+import uniffi.entangle_android.ReferenceRecord
+import uniffi.entangle_android.ResearchTrailRecord
+import uniffi.entangle_android.ResearchTrailStepRecord
+import uniffi.entangle_android.RetrievalWeightsRecord
+import uniffi.entangle_android.ScoreBreakdownRecord
+import uniffi.entangle_android.TerminologyMappingRecord
 import uniffi.entangle_android.generateLocalAnswer
 import uniffi.entangle_android.validateLocalModel
 import java.io.File
@@ -118,46 +141,16 @@ class LocalLibraryRepository internal constructor(
                     ).distinctBy { it.passage.id }
                         .take(12)
                 }
-            ranked.map { reference ->
-                val p = reference.passage
-                ContextualReference(
-                    p.id,
-                    p.documentTitle,
-                    SourceLocation(
-                        p.documentId,
-                        p.editionId,
-                        p.section,
-                        p.pageNumber?.toInt(),
-                        p.startOffset?.toInt(),
-                        p.endOffset?.toInt(),
-                        p.extractionMethod,
-                        p.processingVersion,
-                        p.ordinal.toInt(),
-                    ),
-                    p.text,
-                    reference.explanation,
-                    reference.relationshipType,
-                    reference.verificationStatus,
-                    context = reference.context.map(PassageRecord::toDomain),
-                    score = reference.score,
-                    citations =
-                        reference.evidence.map {
-                            CitationEvidence(
-                                it.passage.toDomain(),
-                                it.quote,
-                                it.startOffset.toInt(),
-                                it.endOffset.toInt(),
-                                it.fromReadingPassage,
-                            )
-                        },
-                    feedback =
-                        when (reference.feedback) {
-                            NativeConnectionFeedback.HELPFUL -> ConnectionFeedback.HELPFUL
-                            NativeConnectionFeedback.UNHELPFUL -> ConnectionFeedback.UNHELPFUL
-                            null -> null
-                        },
-                )
-            }
+            ranked.map(ReferenceRecord::toDomain)
+        }
+
+    override suspend fun groupedPassageRelations(
+        id: String,
+        otherBooksOnly: Boolean,
+        limitPerGroup: Int,
+    ): GroupedReferences =
+        withContext(Dispatchers.IO) {
+            engine.groupedPassageRelations(id, otherBooksOnly, limitPerGroup.coerceAtLeast(1).toUInt()).toDomain()
         }
 
     suspend fun readingWindow(id: String): List<SourcePassage> =
@@ -298,28 +291,7 @@ class LocalLibraryRepository internal constructor(
         sourceDocumentId: String?,
     ): List<ContextualReference> =
         withContext(Dispatchers.IO) {
-            engine.referencesFor(conceptId, sourceDocumentId, 40u).map { reference ->
-                val passage = reference.passage
-                ContextualReference(
-                    passage.id,
-                    passage.documentTitle,
-                    SourceLocation(
-                        passage.documentId,
-                        passage.editionId,
-                        passage.section,
-                        passage.pageNumber?.toInt(),
-                        passage.startOffset?.toInt(),
-                        passage.endOffset?.toInt(),
-                        passage.extractionMethod,
-                        passage.processingVersion,
-                        passage.ordinal.toInt(),
-                    ),
-                    passage.text,
-                    reference.explanation,
-                    reference.relationshipType,
-                    reference.verificationStatus,
-                )
-            }
+            engine.referencesFor(conceptId, sourceDocumentId, 40u).map(ReferenceRecord::toDomain)
         }
 
     suspend fun knowledgeCatalog(): KnowledgeCatalog =
@@ -335,9 +307,18 @@ class LocalLibraryRepository internal constructor(
         depth: Int,
         relation: KnowledgeRelation?,
         provenance: String?,
+        excludeCoOccurrence: Boolean = false,
     ): KnowledgeNeighborhood =
         withContext(Dispatchers.IO) {
-            val overview = engine.graphOverview(conceptId, depth.toUInt(), listOfNotNull(relation?.name), provenance, 16u)
+            val overview =
+                engine.graphOverviewFiltered(
+                    conceptId,
+                    depth.toUInt(),
+                    listOfNotNull(relation?.name),
+                    provenance,
+                    excludeCoOccurrence,
+                    16u,
+                )
             val concepts = overview.nodes.map { it.concept.toDomain() }
             val byId = concepts.associateBy { it.id }
             KnowledgeNeighborhood(concepts, overview.edges.map { it.toDomain(byId) }, overview.truncated)
@@ -347,9 +328,10 @@ class LocalLibraryRepository internal constructor(
         originId: String,
         targetId: String,
         relation: KnowledgeRelation?,
+        excludeCoOccurrence: Boolean = false,
     ): KnowledgePath? =
         withContext(Dispatchers.IO) {
-            val path = engine.graphPathOverview(originId, targetId, listOfNotNull(relation?.name))
+            val path = engine.graphPathOverviewFiltered(originId, targetId, listOfNotNull(relation?.name), excludeCoOccurrence)
             if (!path.found) return@withContext null
             val concepts = path.concepts.map(ConceptRecord::toDomain)
             val byId = concepts.associateBy { it.id }
@@ -703,6 +685,126 @@ class LocalLibraryRepository internal constructor(
     ) = withContext(Dispatchers.IO) {
         engine.reviewAssertion(assertionId, decision, notes)
     }
+
+    suspend fun importTerminologyUri(uri: Uri): Int =
+        withContext(Dispatchers.IO) {
+            val text =
+                context.contentResolver
+                    .openInputStream(uri)
+                    ?.bufferedReader()
+                    ?.use { it.readText() }
+                    ?: error("Unable to open terminology glossary file.")
+            val trimmed = text.trimStart()
+            val count =
+                if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
+                    engine.importTerminologyJson(text)
+                } else {
+                    engine.importTerminologyTsv(text)
+                }
+            count.toInt()
+        }
+
+    suspend fun terminologyEntryCount(): Int =
+        withContext(Dispatchers.IO) {
+            engine.terminologyEntryCount().toInt()
+        }
+
+    suspend fun conceptIdentity(conceptId: String): ConceptIdentity =
+        withContext(Dispatchers.IO) {
+            engine.conceptIdentity(conceptId).toDomain()
+        }
+
+    suspend fun linkConceptEquivalence(
+        sourceConceptId: String,
+        targetConceptId: String,
+        relationKind: String = "EXACT",
+        provenance: String = "reader",
+        evidenceNote: String = "",
+    ) = withContext(Dispatchers.IO) {
+        engine.linkConceptEquivalence(sourceConceptId, targetConceptId, relationKind, provenance, evidenceNote)
+    }
+
+    suspend fun documentIdentifiers(documentId: String): List<DocumentIdentifier> =
+        withContext(Dispatchers.IO) {
+            engine.documentIdentifiers(documentId).map(DocumentIdentifierRecord::toDomain)
+        }
+
+    suspend fun documentBibliographicReferences(documentId: String): List<BibliographicReference> =
+        withContext(Dispatchers.IO) {
+            engine.documentBibliographicReferences(documentId).map(BibliographicReferenceRecord::toDomain)
+        }
+
+    suspend fun importBibliography(
+        documentId: String,
+        rawBibliography: String,
+    ): Int =
+        withContext(Dispatchers.IO) {
+            engine.importBibliography(documentId, rawBibliography).toInt()
+        }
+
+    suspend fun embedPassagesWithGguf(
+        modelPath: String,
+        modelId: String,
+        documentId: String? = null,
+        limit: Int = 64,
+    ): Int =
+        withContext(Dispatchers.IO) {
+            engine.embedPassagesWithGguf(modelPath, modelId, documentId, limit.coerceAtLeast(1).toUInt()).toInt()
+        }
+
+    suspend fun embeddingStats(): EmbeddingStats =
+        withContext(Dispatchers.IO) {
+            engine.embeddingStats().toDomain()
+        }
+
+    suspend fun retrievalWeights(profileKey: String = "default"): RetrievalWeights =
+        withContext(Dispatchers.IO) {
+            engine.retrievalWeights(profileKey).toDomain()
+        }
+
+    suspend fun setRetrievalWeights(weights: RetrievalWeights) =
+        withContext(Dispatchers.IO) {
+            engine.setRetrievalWeights(
+                RetrievalWeightsRecord(
+                    profileKey = weights.profileKey,
+                    lexicalWeight = weights.lexicalWeight,
+                    conceptWeight = weights.conceptWeight,
+                    relationWeight = weights.relationWeight,
+                    vectorWeight = weights.vectorWeight,
+                ),
+            )
+        }
+
+    suspend fun saveResearchTrail(
+        id: String,
+        title: String,
+        steps: List<ResearchTrailStep>,
+    ) = withContext(Dispatchers.IO) {
+        engine.saveResearchTrail(
+            id,
+            title,
+            steps.map {
+                ResearchTrailStepRecord(
+                    stepOrder = it.stepOrder.toUInt(),
+                    stepKind = it.stepKind,
+                    entityId = it.entityId,
+                    title = it.title,
+                    subtitle = it.subtitle,
+                    note = it.note,
+                )
+            },
+        )
+    }
+
+    suspend fun researchTrails(): List<ResearchTrail> =
+        withContext(Dispatchers.IO) {
+            engine.researchTrails().map(ResearchTrailRecord::toDomain)
+        }
+
+    suspend fun deleteResearchTrail(id: String) =
+        withContext(Dispatchers.IO) {
+            engine.deleteResearchTrail(id)
+        }
 }
 
 data class LocalModelInfo(
@@ -733,6 +835,7 @@ private fun uniffi.entangle_android.SemanticAssertionRecord.toDomain() =
         objectLabel = objectLabel,
         modality = modality,
         negated = negated,
+        conditionText = conditionText,
         reviewStatus = reviewStatus,
         provenance = provenance,
         confidence = confidence,
@@ -759,3 +862,127 @@ private fun PassageRecord.toDomain() =
         extractionMethod,
         processingVersion,
     )
+
+private fun ScoreBreakdownRecord.toDomain() =
+    ScoreBreakdown(
+        lexical = lexical,
+        concept = concept,
+        relation = relation,
+        vector = vector,
+        bibliographic = bibliographic,
+    )
+
+private fun ReferenceRecord.toDomain(): ContextualReference =
+    ContextualReference(
+        id = passage.id,
+        documentTitle = passage.documentTitle,
+        location =
+            SourceLocation(
+                passage.documentId,
+                passage.editionId,
+                passage.section,
+                passage.pageNumber?.toInt(),
+                passage.startOffset?.toInt(),
+                passage.endOffset?.toInt(),
+                passage.extractionMethod,
+                passage.processingVersion,
+                passage.ordinal.toInt(),
+            ),
+        excerpt = passage.text,
+        explanation = explanation,
+        relationshipType = relationshipType,
+        verificationStatus = verificationStatus,
+        context = context.map(PassageRecord::toDomain),
+        score = score,
+        citations =
+            evidence.map {
+                CitationEvidence(
+                    it.passage.toDomain(),
+                    it.quote,
+                    it.startOffset.toInt(),
+                    it.endOffset.toInt(),
+                    it.fromReadingPassage,
+                )
+            },
+        feedback =
+            when (feedback) {
+                NativeConnectionFeedback.HELPFUL -> ConnectionFeedback.HELPFUL
+                NativeConnectionFeedback.UNHELPFUL -> ConnectionFeedback.UNHELPFUL
+                null -> null
+            },
+        discoveryChannel = discoveryChannel,
+        epistemicStatus = epistemicStatus,
+        conflictKind = conflictKind,
+        modalityNote = modalityNote,
+        scoreBreakdown = scoreBreakdown?.toDomain(),
+    )
+
+private fun GroupedReferencesRecord.toDomain() =
+    GroupedReferences(
+        sourcePassage = sourcePassage.toDomain(),
+        sourceConcepts = sourceConcepts.map(ConceptRecord::toDomain),
+        relatedRelationships = relatedRelationships.map(ReferenceRecord::toDomain),
+        sameConcept = sameConcept.map(ReferenceRecord::toDomain),
+        similarMeaning = similarMeaning.map(ReferenceRecord::toDomain),
+        samePhrase = samePhrase.map(ReferenceRecord::toDomain),
+        bibliographic = bibliographic.map(ReferenceRecord::toDomain),
+    )
+
+private fun TerminologyMappingRecord.toDomain() =
+    TerminologyMapping(id, conceptId, system, code, preferredTerm, confidence, provenance, sourceDetail)
+
+private fun ConceptEquivalenceRecord.toDomain() =
+    ConceptEquivalence(
+        id = id,
+        sourceConceptId = sourceConceptId,
+        targetConceptId = targetConceptId,
+        targetLabel = targetLabel,
+        relationKind = relationKind,
+        confidence = confidence,
+        provenance = provenance,
+        evidenceNote = evidenceNote,
+    )
+
+private fun ConceptIdentityRecord.toDomain() =
+    ConceptIdentity(
+        concept = concept.toDomain(),
+        aliases = aliases,
+        terminologyMappings = terminologyMappings.map(TerminologyMappingRecord::toDomain),
+        equivalences = equivalences.map(ConceptEquivalenceRecord::toDomain),
+    )
+
+private fun DocumentIdentifierRecord.toDomain() = DocumentIdentifier(id, documentId, idType, idValue, normalizedValue, source)
+
+private fun BibliographicReferenceRecord.toDomain() =
+    BibliographicReference(
+        id = id,
+        sourceDocumentId = sourceDocumentId,
+        sourceDocumentTitle = sourceDocumentTitle,
+        sourcePassageId = sourcePassageId,
+        rawCitation = rawCitation,
+        citedTitle = citedTitle,
+        citedAuthors = citedAuthors,
+        citedYear = citedYear,
+        citedDoi = citedDoi,
+        citedPmid = citedPmid,
+        citedIsbn = citedIsbn,
+        citedArxiv = citedArxiv,
+        targetDocumentId = targetDocumentId,
+        targetDocumentTitle = targetDocumentTitle,
+        matchMethod = matchMethod,
+        matchConfidence = matchConfidence,
+    )
+
+private fun EmbeddingStatsRecord.toDomain() =
+    EmbeddingStats(
+        totalPassages = totalPassages.toInt(),
+        embeddedPassages = embeddedPassages.toInt(),
+        neuralPassages = neuralPassages.toInt(),
+        activeModelId = activeModelId,
+    )
+
+private fun RetrievalWeightsRecord.toDomain() = RetrievalWeights(profileKey, lexicalWeight, conceptWeight, relationWeight, vectorWeight)
+
+private fun ResearchTrailStepRecord.toDomain() = ResearchTrailStep(stepOrder.toInt(), stepKind, entityId, title, subtitle, note)
+
+private fun ResearchTrailRecord.toDomain() = ResearchTrail(id, title, createdAt, steps.map(ResearchTrailStepRecord::toDomain))

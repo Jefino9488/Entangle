@@ -1,11 +1,15 @@
 //! Android-independent local document indexing, retrieval and provenance storage.
 mod auto_classification;
+mod bibliography;
+mod clause_extraction;
 mod concept_extraction;
 mod extraction;
 mod graph;
 mod models;
 mod passage_connections;
 mod relevance;
+mod semantic;
+mod terminology;
 pub use concept_extraction::{
     domain_agnostic_stopwords, extract_keyphrases_legacy, extract_keyphrases_legacy_n,
     extract_keyphrases_upgraded, extract_keyphrases_upgraded_n, resolve_spans_for_candidate,
@@ -20,8 +24,8 @@ use std::path::Path;
 use std::time::Duration;
 use thiserror::Error;
 
-const CURRENT_SCHEMA_VERSION: i32 = 9;
-const PROCESSING_VERSION: &str = "entangle-keyphrases-v3";
+const CURRENT_SCHEMA_VERSION: i32 = 10;
+const PROCESSING_VERSION: &str = "entangle-keyphrases-v4";
 const INSERT_QUEUED_PASSAGE: &str = "INSERT INTO extraction_queue(document_id,ordinal,section,page_number,text,start_offset,end_offset,extraction_method) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)";
 const PASSAGE_COLUMNS: &str = "p.id,d.id,d.title,p.edition_id,p.section,p.page_number,p.ordinal,p.text,p.start_offset,p.end_offset,p.extraction_method,p.processing_version";
 const PASSAGE_JOIN: &str = "passages p JOIN document_editions e ON e.id=p.edition_id JOIN documents d ON d.id=e.document_id";
@@ -111,6 +115,17 @@ impl Store {
                 for (id, title, passages) in old_books {
                     auto_classification::apply(&tx, &id, &title, passages)?;
                 }
+            }
+            if version < 10 {
+                let has_condition_col: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('assertions') WHERE name='condition_text')",
+                    [],
+                    |r| r.get(0),
+                )?;
+                if !has_condition_col {
+                    tx.execute("ALTER TABLE assertions ADD COLUMN condition_text TEXT NOT NULL DEFAULT ''", [])?;
+                }
+                tx.execute_batch(include_str!("migration_v10.sql"))?;
             }
             tx.commit()?;
         }
@@ -426,6 +441,7 @@ impl Store {
             return self.progress(id);
         }
         let relation_vocab = self.active_relation_vocab();
+        let predicate_rules = terminology::load_predicate_rules(&self.connection)?;
         let tx = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current: String = tx.query_row("SELECT ingestion_state FROM documents WHERE id=?1", [id], |row| row.get(0))?;
         if matches!(current.as_str(), "paused" | "ready" | "failed") {
@@ -453,13 +469,34 @@ impl Store {
         for (ordinal, passage) in &batch {
             let passage_id = format!("{id}:p:{ordinal}");
             tx.execute("INSERT INTO passages(id,edition_id,section,page_number,text,start_offset,end_offset,extraction_method,processing_version,ordinal,assertions_indexed) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,1)",params![passage_id,edition,passage.section,passage.page_number,passage.text,passage.start_offset,passage.end_offset,passage.extraction_method,PROCESSING_VERSION,ordinal])?;
-            index_concepts(&tx, &passage_id, &edition, &passage.text, &relation_vocab)?;
+            index_concepts(
+                &tx,
+                id,
+                &passage_id,
+                &edition,
+                &passage.text,
+                &relation_vocab,
+                &predicate_rules,
+            )?;
+            bibliography::index_passage_bibliography_tx(
+                &tx,
+                id,
+                &document.title,
+                &passage_id,
+                *ordinal,
+                passage.section.as_deref(),
+                &passage.text,
+            )?;
+            semantic::index_distributional_embedding_tx(&tx, &passage_id, &passage.text)?;
             tx.execute(
                 "DELETE FROM extraction_queue WHERE document_id=?1 AND ordinal=?2",
                 params![id, ordinal],
             )?;
         }
         tx.execute("UPDATE documents SET indexed_passages=indexed_passages+?2,ingestion_state=CASE WHEN pdf_next_page<pdf_page_count THEN 'extracting' WHEN EXISTS(SELECT 1 FROM extraction_queue WHERE document_id=?1) THEN 'indexing' ELSE 'ready' END, error=CASE WHEN pdf_next_page=pdf_page_count AND pdf_skipped_pages>0 AND NOT EXISTS(SELECT 1 FROM extraction_queue WHERE document_id=?1) THEN printf('%d pages without indexable text were skipped.', pdf_skipped_pages) ELSE NULL END WHERE id=?1",params![id,batch.len() as u32])?;
+        if !batch.is_empty() {
+            bibliography::resolve_bibliographic_links_tx(&tx)?;
+        }
         tx.commit()?;
         self.invalidate_caches();
         let progress = self.progress(id)?;
@@ -719,143 +756,90 @@ impl Store {
         let Some(source) = source_context.iter().find(|p| p.id == passage_id) else {
             return Ok(Vec::new());
         };
-        let source_wording = relevance::surface_terms(&source.text);
-        let focus_terms = source_wording.keys().cloned().collect::<BTreeSet<_>>();
-        if focus_terms.len() < 2 {
+        if relevance::terms(&source.text).len() < 2 {
             return Ok(Vec::new());
         }
-        let total: f64 = self
-            .connection
-            .query_row("SELECT count(*) FROM passages", [], |r| r.get::<_, u32>(0))?
-            as f64;
-        let mut weights = BTreeMap::new();
-        let mut vocabulary = self
-            .connection
-            .prepare("SELECT doc FROM passage_terms WHERE term=?1")?;
-        for term in &focus_terms {
-            let frequency = vocabulary
-                .query_row([term], |r| r.get::<_, u32>(0))
-                .optional()?
-                .unwrap_or(0) as f64;
-            weights.insert(
-                term.clone(),
-                (1.0 + (total - frequency + 0.5) / (frequency + 0.5)).ln(),
+        let weights = semantic::load_retrieval_weights(&self.connection, "default");
+        let mut ranked_map = self.assertion_connections(source, other_books_only)?;
+        for reference in ranked_map.values_mut() {
+            self.enrich_hybrid_breakdown(source, reference, &weights)?;
+        }
+
+        let already_seen: BTreeSet<String> = ranked_map.keys().cloned().collect();
+        for reference in
+            self.lexical_candidates(source, other_books_only, &already_seen, &weights)?
+        {
+            ranked_map
+                .entry(reference.passage.id.clone())
+                .or_insert(reference);
+        }
+
+        for reference in
+            bibliography::bibliographic_connections(&self.connection, source, other_books_only)?
+        {
+            ranked_map
+                .entry(reference.passage.id.clone())
+                .or_insert(reference);
+        }
+
+        for hit in semantic::semantic_similar_passages(
+            &self.connection,
+            source,
+            other_books_only,
+            8,
+        )? {
+            // In flat `scoped_passage_relations`, only promote neural embeddings (or distributional hits
+            // backed by multi-term overlap) so isolated single-word coincidences never pass the gate.
+            if !hit.is_neural || ranked_map.contains_key(&hit.passage.id) {
+                continue;
+            }
+            let c_score =
+                semantic::concept_overlap_score(&self.connection, &source.id, &hit.passage.id)?;
+            let score = weights.vector_weight * hit.similarity + weights.concept_weight * c_score;
+            ranked_map.insert(
+                hit.passage.id.clone(),
+                Reference {
+                    passage: hit.passage,
+                    concept_id: String::new(),
+                    relationship_type: "SEMANTIC_SIMILARITY".into(),
+                    explanation: if hit.is_neural {
+                        format!(
+                            "Similar meaning detected ({}, cosine {:.2}) — not a verified relationship.",
+                            hit.model_id, hit.similarity
+                        )
+                    } else {
+                        format!(
+                            "Similar context detected ({}, cosine {:.2}) — not a verified relationship.",
+                            hit.model_id, hit.similarity
+                        )
+                    },
+                    verification_status: if hit.is_neural {
+                        "semantic-embedding-candidate".into()
+                    } else {
+                        "semantic-distributional-candidate".into()
+                    },
+                    context: Vec::new(),
+                    score,
+                    evidence: Vec::new(),
+                    feedback: None,
+                    discovery_channel: "SEMANTIC_SIMILARITY".into(),
+                    epistemic_status: "semantic-similarity-candidate".into(),
+                    conflict_kind: None,
+                    modality_note: Some("Similarity candidate, not an asserted claim".into()),
+                    score_breakdown: Some(ScoreBreakdown {
+                        lexical: 0.0,
+                        concept: c_score,
+                        relation: 0.0,
+                        vector: hit.similarity,
+                        bibliographic: 0.0,
+                    }),
+                },
             );
         }
-        let mut ranked_terms: Vec<_> = weights.iter().collect();
-        ranked_terms.sort_by(|a, b| b.1.total_cmp(a.1).then_with(|| a.0.cmp(b.0)));
-        let word_expression = ranked_terms
-            .into_iter()
-            .take(18)
-            .map(|(term, _)| format!("\"{}\"*", term.replace('"', "")))
-            .collect::<Vec<_>>()
-            .join(" OR ");
-        let mut phrases: Vec<_> = relevance::phrases(&source.text)
-            .into_iter()
-            .filter_map(|phrase| {
-                let strongest = phrase
-                    .iter()
-                    .filter_map(|word| weights.get(relevance::normalized(word)).copied())
-                    .fold(0.0, f64::max);
-                (strongest >= (total / 2.5).ln().clamp(0.0, 4.4)).then_some((phrase, strongest))
-            })
-            .collect();
-        phrases.sort_by(|(a, aw), (b, bw)| {
-            bw.total_cmp(aw)
-                .then_with(|| b.len().cmp(&a.len()))
-                .then_with(|| a.cmp(b))
-        });
-        phrases.truncate(8);
-        let phrase_expression = phrases
-            .iter()
-            .map(|(phrase, _)| relevance::phrase_search(phrase))
-            .collect::<Vec<_>>()
-            .join(" OR ");
-        let sql = format!(
-            "SELECT {PASSAGE_COLUMNS} FROM {PASSAGE_JOIN} JOIN passages_fts f ON p.rowid=f.rowid
-            WHERE passages_fts MATCH ?1 AND p.id<>?2 AND (?3 IS NULL OR d.id<>?3)
-            ORDER BY bm25(passages_fts),d.title,p.ordinal LIMIT ?4"
-        );
-        let mut query = self.connection.prepare(&sql)?;
-        let excluded_document = other_books_only.then_some(&source.document_id);
-        let mut candidates = BTreeMap::new();
-        for (expression, limit) in [
-            (
-                word_expression.as_str(),
-                if focus_terms.len() >= 4 { 64 } else { 0 },
-            ),
-            (phrase_expression.as_str(), 36),
-        ] {
-            if expression.is_empty() || limit == 0 {
-                continue;
-            }
-            for row in query.query_map(
-                params![expression, passage_id, excluded_document, limit],
-                passage_row,
-            )? {
-                let passage = row?;
-                candidates.entry(passage.id.clone()).or_insert(passage);
-            }
-        }
-        let mut ranked = self.assertion_connections(source, other_books_only)?;
-        for candidate in candidates.into_values() {
-            if ranked.contains_key(&candidate.id) {
-                continue;
-            }
-            let candidate_terms = relevance::terms(&candidate.text);
-            let contextual = relevance::score_terms(&focus_terms, &candidate_terms, &weights);
-            let matched = if let Some(score) = contextual {
-                let mut shared = focus_terms
-                    .intersection(&candidate_terms)
-                    .collect::<Vec<_>>();
-                shared.sort_by(|a, b| weights[*b].total_cmp(&weights[*a]).then_with(|| a.cmp(b)));
-                let shared = shared
-                    .into_iter()
-                    .take(6)
-                    .map(|key| source_wording[key].as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                Some((score, shared, "CONTEXTUAL_TEXT_MATCH"))
-            } else if !phrases.is_empty() {
-                let candidate_phrases = relevance::phrases(&candidate.text);
-                phrases
-                    .iter()
-                    .filter(|(phrase, _)| candidate_phrases.contains(phrase))
-                    .max_by(|(a, aw), (b, bw)| a.len().cmp(&b.len()).then_with(|| aw.total_cmp(bw)))
-                    .map(|(phrase, rarity)| {
-                        let score =
-                            0.11 + (phrase.len() - 2) as f64 * 0.045 + rarity.min(10.0) * 0.012;
-                        (score, phrase.join(" "), "SHARED_PHRASE")
-                    })
-            } else {
-                None
-            };
-            if let Some((score, explanation, relationship_type)) = matched {
-                ranked.insert(
-                    candidate.id.clone(),
-                    Reference {
-                        context: Vec::new(),
-                        passage: candidate,
-                        score,
-                        concept_id: String::new(),
-                        relationship_type: relationship_type.into(),
-                        explanation,
-                        verification_status: "contextual-match-unreviewed".into(),
-                        evidence: Vec::new(),
-                        feedback: None,
-                    },
-                );
-            }
-        }
-        let mut ranked: Vec<_> = ranked.into_values().collect();
+
+        let mut ranked: Vec<_> = ranked_map.into_values().collect();
         self.apply_connection_feedback(source, &mut ranked)?;
-        ranked.sort_by(|a, b| {
-            b.score
-                .total_cmp(&a.score)
-                .then_with(|| a.passage.document_title.cmp(&b.passage.document_title))
-                .then_with(|| a.passage.ordinal.cmp(&b.passage.ordinal))
-                .then_with(|| a.passage.id.cmp(&b.passage.id))
-        });
+        passage_connections::sort_references(&mut ranked);
         ranked.truncate(16);
         for reference in &mut ranked {
             reference.context = self.passage_context(&reference.passage.id)?;
@@ -890,26 +874,164 @@ impl Store {
         let Some(label) = label else {
             return Ok(Vec::new());
         };
-        let sql=format!("SELECT DISTINCT {PASSAGE_COLUMNS} FROM {PASSAGE_JOIN} JOIN concept_mentions m ON m.passage_id=p.id WHERE m.concept_id=?1 AND (?2 IS NULL OR d.id<>?2) ORDER BY d.id,p.ordinal LIMIT ?3");
-        let mut statement = self.connection.prepare(&sql)?;
-        let passages = statement
-            .query_map(
-                params![concept_id, source_document_id, limit.clamp(1, 100)],
-                passage_row,
-            )?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(passages
+        let equivs = terminology::equivalent_concepts(&self.connection, concept_id)?;
+        let cap = limit.clamp(1, 100) as usize;
+        let fetch_cap = cap.saturating_mul(4).min(200);
+
+        // Fetch mentions of this concept and its terminology/acronym/morphological equivalents,
+        // along with mention count in each passage and whether grounded typed assertions exist.
+        let sql = format!(
+            "SELECT {PASSAGE_COLUMNS}, m.concept_id, c.label, count(m.id) AS m_cnt,
+                    EXISTS(
+                        SELECT 1 FROM evidence ev
+                        JOIN assertions a ON a.id = ev.assertion_id
+                        JOIN relationships r ON r.id = a.relationship_id
+                        WHERE ev.passage_id = p.id
+                          AND r.relationship_type <> 'CO_OCCURS_WITH'
+                          AND a.review_status <> 'rejected'
+                          AND (r.source_concept_id = m.concept_id OR r.target_concept_id = m.concept_id)
+                    ) AS has_typed
+             FROM {PASSAGE_JOIN}
+             JOIN concept_mentions m ON m.passage_id = p.id
+             JOIN concepts c ON c.id = m.concept_id
+             WHERE m.concept_id = ?1 AND (?2 IS NULL OR d.id <> ?2)
+             GROUP BY p.id, m.concept_id
+             LIMIT ?3"
+        );
+        let mut stmt = self.connection.prepare(&sql)?;
+
+        struct ScoredCandidate {
+            passage: Passage,
+            matched_concept_id: String,
+            matched_label: String,
+            eq_reason: String,
+            is_exact: bool,
+            raw_score: f64,
+        }
+
+        let mut by_passage: BTreeMap<String, ScoredCandidate> = BTreeMap::new();
+        for (cid, (reason, eq_conf)) in &equivs {
+            let rows = stmt
+                .query_map(params![cid, source_document_id, fetch_cap as u32], |r| {
+                    Ok((
+                        passage_row(r)?,
+                        r.get::<_, String>(12)?,
+                        r.get::<_, String>(13)?,
+                        r.get::<_, u32>(14)?,
+                        r.get::<_, bool>(15)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+
+            for (passage, m_cid, m_label, mention_count, has_typed) in rows {
+                let is_exact = m_cid == concept_id;
+                let word_count = passage.text.split_whitespace().count();
+                // POS-assisted definitional/explanatory quality: copula ("is/are") + concept near start
+                let definitional_bonus = if is_definitional_passage(&passage.text, &m_label) {
+                    0.45
+                } else {
+                    0.0
+                };
+                let assertion_bonus = if has_typed { 0.35 } else { 0.0 };
+                let substance_bonus = ((word_count.min(120) as f64) / 120.0) * 0.25;
+                let salience_bonus = (f64::from(mention_count).ln_1p()) * 0.20;
+                let score = (if is_exact { 1.0 } else { 0.80 * eq_conf })
+                    + definitional_bonus
+                    + assertion_bonus
+                    + substance_bonus
+                    + salience_bonus;
+
+                let replace = by_passage
+                    .get(&passage.id)
+                    .is_none_or(|prev| score > prev.raw_score);
+                if replace {
+                    by_passage.insert(
+                        passage.id.clone(),
+                        ScoredCandidate {
+                            passage,
+                            matched_concept_id: m_cid,
+                            matched_label: m_label,
+                            eq_reason: reason.clone(),
+                            is_exact,
+                            raw_score: score,
+                        },
+                    );
+                }
+            }
+        }
+
+        // Rank with source diversity: surface strongest hit per document before second hit from same book.
+        let mut per_doc: BTreeMap<String, Vec<ScoredCandidate>> = BTreeMap::new();
+        for cand in by_passage.into_values() {
+            per_doc
+                .entry(cand.passage.document_id.clone())
+                .or_default()
+                .push(cand);
+        }
+        for list in per_doc.values_mut() {
+            list.sort_by(|a, b| {
+                b.raw_score
+                    .total_cmp(&a.raw_score)
+                    .then_with(|| a.passage.ordinal.cmp(&b.passage.ordinal))
+            });
+        }
+        let mut round_robin: Vec<(usize, ScoredCandidate)> = Vec::new();
+        for list in per_doc.into_values() {
+            for (rank_in_doc, cand) in list.into_iter().enumerate() {
+                round_robin.push((rank_in_doc, cand));
+            }
+        }
+        round_robin.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| b.1.raw_score.total_cmp(&a.1.raw_score))
+                .then_with(|| a.1.passage.document_title.cmp(&b.1.passage.document_title))
+                .then_with(|| a.1.passage.ordinal.cmp(&b.1.passage.ordinal))
+        });
+
+        Ok(round_robin
             .into_iter()
-            .map(|passage| Reference {
-                passage,
-                concept_id: concept_id.into(),
-                relationship_type: "SAME_CONCEPT".into(),
-                explanation: format!("This source contains an observed mention of ‘{label}’."),
-                verification_status: "observed-text-mention".into(),
-                context: Vec::new(),
-                score: 0.0,
-                evidence: Vec::new(),
-                feedback: None,
+            .take(cap)
+            .map(|(_, cand)| {
+                let (rel_type, explanation, epistemic_status, ver_status) = if cand.is_exact {
+                    (
+                        "SAME_CONCEPT",
+                        format!("This source contains an observed mention of ‘{label}’."),
+                        "observed-concept-mention",
+                        "observed-text-mention",
+                    )
+                } else {
+                    (
+                        "EQUIVALENT_CONCEPT",
+                        format!(
+                            "Mentions ‘{}’ (linked to ‘{label}’: {}).",
+                            cand.matched_label, cand.eq_reason
+                        ),
+                        "equivalent-concept-mention",
+                        "terminology-linked-mention",
+                    )
+                };
+                Reference {
+                    passage: cand.passage,
+                    concept_id: cand.matched_concept_id,
+                    relationship_type: rel_type.into(),
+                    explanation,
+                    verification_status: ver_status.into(),
+                    context: Vec::new(),
+                    score: cand.raw_score,
+                    evidence: Vec::new(),
+                    feedback: None,
+                    discovery_channel: "SAME_CONCEPT".into(),
+                    epistemic_status: epistemic_status.into(),
+                    conflict_kind: None,
+                    modality_note: (!cand.is_exact).then_some(cand.eq_reason),
+                    score_breakdown: Some(ScoreBreakdown {
+                        lexical: 0.0,
+                        concept: cand.raw_score,
+                        relation: 0.0,
+                        vector: 0.0,
+                        bibliographic: 0.0,
+                    }),
+                }
             })
             .collect())
     }
@@ -985,6 +1107,28 @@ impl Store {
         })
     }
 
+    pub fn graph_overview_filtered(
+        &self,
+        concept_id: &str,
+        depth: u32,
+        relationship_types: &[String],
+        provenance_filter: Option<&str>,
+        exclude_co_occurrence: bool,
+        limit: u32,
+    ) -> Result<GraphSubgraph, CoreError> {
+        self.with_graph_projection(|projection| {
+            projection.graph_neighborhood_filtered(
+                None,
+                concept_id,
+                depth,
+                relationship_types,
+                provenance_filter,
+                exclude_co_occurrence,
+                limit,
+            )
+        })
+    }
+
     pub fn shortest_path(
         &self,
         source_concept_id: &str,
@@ -997,6 +1141,24 @@ impl Store {
                 source_concept_id,
                 target_concept_id,
                 relationship_types,
+            )
+        })
+    }
+
+    pub fn graph_path_overview_filtered(
+        &self,
+        source_concept_id: &str,
+        target_concept_id: &str,
+        relationship_types: &[String],
+        exclude_co_occurrence: bool,
+    ) -> Result<GraphPath, CoreError> {
+        self.with_graph_projection(|projection| {
+            projection.shortest_path_filtered(
+                None,
+                source_concept_id,
+                target_concept_id,
+                relationship_types,
+                exclude_co_occurrence,
             )
         })
     }
@@ -1482,7 +1644,7 @@ impl Store {
                     "SELECT a.id, COALESCE(a.subject_concept_id, r.source_concept_id), \
                      cs.label, COALESCE(a.predicate, r.relationship_type), \
                      COALESCE(a.object_concept_id, r.target_concept_id), co.label, \
-                     a.modality, a.negated, a.review_status, a.provenance, a.confidence, \
+                     a.modality, a.negated, a.condition_text, a.review_status, a.provenance, a.confidence, \
                      a.claim_summary, d.id, d.title, p.id, p.page_number, ev.excerpt_quote \
                      FROM assertions a \
                      JOIN relationships r ON r.id = a.relationship_id \
@@ -1506,15 +1668,16 @@ impl Store {
                         object_label: r.get(5)?,
                         modality: r.get(6)?,
                         negated: r.get::<_, i32>(7)? != 0,
-                        review_status: r.get(8)?,
-                        provenance: r.get(9)?,
-                        confidence: r.get(10)?,
-                        claim_summary: r.get(11)?,
-                        document_id: r.get(12)?,
-                        document_title: r.get(13)?,
-                        passage_id: r.get(14)?,
-                        page_number: r.get(15)?,
-                        excerpt_quote: r.get(16)?,
+                        condition_text: r.get(8)?,
+                        review_status: r.get(9)?,
+                        provenance: r.get(10)?,
+                        confidence: r.get(11)?,
+                        claim_summary: r.get(12)?,
+                        document_id: r.get(13)?,
+                        document_title: r.get(14)?,
+                        passage_id: r.get(15)?,
+                        page_number: r.get(16)?,
+                        excerpt_quote: r.get(17)?,
                     })
                 })?;
                 for row in rows {
@@ -1531,7 +1694,7 @@ impl Store {
                     "SELECT a.id, COALESCE(a.subject_concept_id, r.source_concept_id), \
                      cs.label, COALESCE(a.predicate, r.relationship_type), \
                      COALESCE(a.object_concept_id, r.target_concept_id), co.label, \
-                     a.modality, a.negated, a.review_status, a.provenance, a.confidence, \
+                     a.modality, a.negated, a.condition_text, a.review_status, a.provenance, a.confidence, \
                      a.claim_summary, d.id, d.title, p.id, p.page_number, ev.excerpt_quote \
                      FROM assertions a \
                      JOIN relationships r ON r.id = a.relationship_id \
@@ -1554,15 +1717,16 @@ impl Store {
                         object_label: r.get(5)?,
                         modality: r.get(6)?,
                         negated: r.get::<_, i32>(7)? != 0,
-                        review_status: r.get(8)?,
-                        provenance: r.get(9)?,
-                        confidence: r.get(10)?,
-                        claim_summary: r.get(11)?,
-                        document_id: r.get(12)?,
-                        document_title: r.get(13)?,
-                        passage_id: r.get(14)?,
-                        page_number: r.get(15)?,
-                        excerpt_quote: r.get(16)?,
+                        condition_text: r.get(8)?,
+                        review_status: r.get(9)?,
+                        provenance: r.get(10)?,
+                        confidence: r.get(11)?,
+                        claim_summary: r.get(12)?,
+                        document_id: r.get(13)?,
+                        document_title: r.get(14)?,
+                        passage_id: r.get(15)?,
+                        page_number: r.get(16)?,
+                        excerpt_quote: r.get(17)?,
                     })
                 })?;
                 for row in rows {
@@ -1591,7 +1755,7 @@ impl Store {
             "SELECT a.id, COALESCE(a.subject_concept_id, r.source_concept_id), \
              cs.label, COALESCE(a.predicate, r.relationship_type), \
              COALESCE(a.object_concept_id, r.target_concept_id), co.label, \
-             a.modality, a.negated, a.review_status, a.provenance, a.confidence, \
+             a.modality, a.negated, a.condition_text, a.review_status, a.provenance, a.confidence, \
              a.claim_summary, d.id, d.title, p.id, p.page_number, ev.excerpt_quote \
              FROM assertions a \
              JOIN relationships r ON r.id = a.relationship_id \
@@ -1614,15 +1778,16 @@ impl Store {
                 object_label: r.get(5)?,
                 modality: r.get(6)?,
                 negated: r.get::<_, i32>(7)? != 0,
-                review_status: r.get(8)?,
-                provenance: r.get(9)?,
-                confidence: r.get(10)?,
-                claim_summary: r.get(11)?,
-                document_id: r.get(12)?,
-                document_title: r.get(13)?,
-                passage_id: r.get(14)?,
-                page_number: r.get(15)?,
-                excerpt_quote: r.get(16)?,
+                condition_text: r.get(8)?,
+                review_status: r.get(9)?,
+                provenance: r.get(10)?,
+                confidence: r.get(11)?,
+                claim_summary: r.get(12)?,
+                document_id: r.get(13)?,
+                document_title: r.get(14)?,
+                passage_id: r.get(15)?,
+                page_number: r.get(16)?,
+                excerpt_quote: r.get(17)?,
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -1661,6 +1826,142 @@ impl Store {
         self.invalidate_caches();
         Ok(())
     }
+
+    pub fn save_research_trail(
+        &mut self,
+        id: &str,
+        title: &str,
+        steps: &[ResearchTrailStep],
+    ) -> Result<(), CoreError> {
+        let trimmed_title = title.trim();
+        if id.trim().is_empty() || trimmed_title.is_empty() || steps.is_empty() {
+            return Err(CoreError::Validation(
+                "Research trail requires id, title, and at least one step".into(),
+            ));
+        }
+        let tx = self.connection.transaction()?;
+        tx.execute(
+            "INSERT INTO research_trails(id, title) VALUES (?1, ?2)
+             ON CONFLICT(id) DO UPDATE SET title = excluded.title",
+            params![id.trim(), trimmed_title],
+        )?;
+        tx.execute("DELETE FROM research_trail_steps WHERE trail_id = ?1", [id.trim()])?;
+        for (idx, step) in steps.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO research_trail_steps(trail_id, step_order, step_kind, entity_id, note)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    id.trim(),
+                    idx as u32,
+                    step.step_kind.trim(),
+                    step.entity_id.trim(),
+                    step.note.trim()
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn research_trails(&self) -> Result<Vec<ResearchTrail>, CoreError> {
+        let mut t_stmt = self.connection.prepare(
+            "SELECT id, title, created_at FROM research_trails ORDER BY created_at DESC, id",
+        )?;
+        let trail_rows = t_stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut step_stmt = self.connection.prepare(
+            "SELECT step_order, step_kind, entity_id, note FROM research_trail_steps
+             WHERE trail_id = ?1 ORDER BY step_order ASC",
+        )?;
+        let mut out = Vec::with_capacity(trail_rows.len());
+        for (id, title, created_at) in trail_rows {
+            let raw_steps = step_stmt
+                .query_map([&id], |r| {
+                    Ok((
+                        r.get::<_, u32>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut steps = Vec::with_capacity(raw_steps.len());
+            for (step_order, step_kind, entity_id, note) in raw_steps {
+                let (step_title, subtitle) = match step_kind.as_str() {
+                    "concept" => self
+                        .concept(&entity_id)
+                        .map(|c| (c.label, format!("{} mentions", c.mention_count)))
+                        .unwrap_or_else(|_| (entity_id.clone(), "Concept".into())),
+                    "passage" => {
+                        let sql = format!("SELECT {PASSAGE_COLUMNS} FROM {PASSAGE_JOIN} WHERE p.id=?1");
+                        self.connection
+                            .query_row(&sql, [&entity_id], passage_row)
+                            .optional()?
+                            .map(|p| {
+                                let loc = p
+                                    .page_number
+                                    .map(|pg| format!("Page {pg}"))
+                                    .unwrap_or_else(|| format!("Passage {}", p.ordinal + 1));
+                                (p.document_title, loc)
+                            })
+                            .unwrap_or_else(|| (entity_id.clone(), "Passage".into()))
+                    }
+                    _ => (entity_id.clone(), step_kind.clone()),
+                };
+                steps.push(ResearchTrailStep {
+                    step_order,
+                    step_kind,
+                    entity_id,
+                    title: step_title,
+                    subtitle,
+                    note,
+                });
+            }
+            out.push(ResearchTrail {
+                id,
+                title,
+                created_at,
+                steps,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn delete_research_trail(&mut self, id: &str) -> Result<(), CoreError> {
+        self.connection
+            .execute("DELETE FROM research_trails WHERE id = ?1", [id])?;
+        Ok(())
+    }
+}
+
+/// Detect whether a passage defines or explains `concept_label` using POS tags (copula verb + concept near start).
+fn is_definitional_passage(text: &str, concept_label: &str) -> bool {
+    let lower_text = text.to_lowercase();
+    let lower_label = concept_label.to_lowercase();
+    let Some(pos) = lower_text.find(&lower_label) else {
+        return false;
+    };
+    if pos > 120 {
+        return false;
+    }
+    let after = &text[pos + lower_label.len().min(text.len() - pos)..];
+    let first_sentence = after.split(['.', '\n']).next().unwrap_or(after).trim();
+    if first_sentence.is_empty() {
+        return false;
+    }
+    let tagged = concept_extraction::pos_tagger().tag_sentence(first_sentence);
+    tagged
+        .iter()
+        .take(4)
+        .any(|t| t.lemma.as_deref() == Some("be") || t.pos.as_deref() == Some("VBZ"))
 }
 
 fn document_row(r: &Row<'_>) -> rusqlite::Result<Document> {
@@ -1734,10 +2035,12 @@ fn execute_cached<P: rusqlite::Params>(tx: &Transaction<'_>, sql: &str, params: 
 
 fn index_concepts(
     tx: &Transaction<'_>,
+    document_id: &str,
     passage: &str,
     edition: &str,
     text: &str,
     relation_vocab: &[String],
+    predicate_rules: &[PredicateRule],
 ) -> Result<(), CoreError> {
     // Short PDF headings and running headers do not provide paragraph context on their own.
     if text.split_whitespace().count() < 4 {
@@ -1759,8 +2062,24 @@ fn index_concepts(
         for (start, end) in &phrase.mentions {
             execute_cached(tx, "INSERT OR IGNORE INTO concept_mentions(id,concept_id,passage_id,start_offset,end_offset) VALUES (?1,?2,?3,?4,?5)",params![format!("{passage}:{id}:{start}"),id,passage,start,end])?;
         }
+        terminology::resolve_concept_in_tx(
+            tx,
+            &id,
+            &phrase.canonical,
+            &phrase.aliases,
+            document_id,
+            text,
+        )?;
     }
-    index_typed_assertions(tx, passage, edition, text, &phrases, relation_vocab)?;
+    index_typed_assertions(
+        tx,
+        passage,
+        edition,
+        text,
+        &phrases,
+        relation_vocab,
+        predicate_rules,
+    )?;
     // At most 28 observed co-occurrence edges per passage, avoiding unbounded quadratic fan-out.
     let selected: Vec<_> = phrases.iter().take(8).collect();
     for (index, source) in selected.iter().enumerate() {
@@ -1796,8 +2115,14 @@ fn index_typed_assertions(
     text: &str,
     phrases: &[concept_extraction::Keyphrase],
     relation_vocab: &[String],
+    predicate_rules: &[PredicateRule],
 ) -> Result<(), CoreError> {
-    for cand in concept_extraction::extract_semantic_candidates(text, phrases, relation_vocab) {
+    for cand in concept_extraction::extract_semantic_candidates_with_rules(
+        text,
+        phrases,
+        relation_vocab,
+        predicate_rules,
+    ) {
         let subj_id = format!("c:{}", cand.subject_canonical);
         let obj_id = format!("c:{}", cand.object_canonical);
         // Libraries indexed before v7 may not contain the current extractor's endpoint phrases.
@@ -1832,12 +2157,18 @@ fn index_typed_assertions(
                 cand.modality
             )
         };
-        let (start_offset, end_offset) = text
-            .find(&cand.sentence_quote)
-            .map(|s| (Some(s as u32), Some((s + cand.sentence_quote.len()) as u32)))
-            .unwrap_or((None, None));
+        let (start_offset, end_offset) = if text
+            .get(cand.quote_start as usize..cand.quote_end as usize)
+            .is_some_and(|s| s == cand.sentence_quote)
+        {
+            (Some(cand.quote_start), Some(cand.quote_end))
+        } else {
+            text.find(&cand.sentence_quote)
+                .map(|s| (Some(s as u32), Some((s + cand.sentence_quote.len()) as u32)))
+                .unwrap_or((None, None))
+        };
         execute_cached(tx, 
-            "INSERT OR IGNORE INTO assertions(id,relationship_id,edition_id,verification_status,processing_version,provenance,claim_summary,confidence,subject_concept_id,predicate,object_concept_id,modality,negated,review_status) VALUES (?1,?2,?3,'observed-semantic',?4,'deterministic-linguistic',?5,0.85,?6,?7,?8,?9,?10,'observed')",
+            "INSERT OR IGNORE INTO assertions(id,relationship_id,edition_id,verification_status,processing_version,provenance,claim_summary,confidence,subject_concept_id,predicate,object_concept_id,modality,negated,condition_text,review_status) VALUES (?1,?2,?3,'observed-semantic',?4,'deterministic-linguistic',?5,0.85,?6,?7,?8,?9,?10,?11,'observed')",
             params![
                 assertion_id,
                 rel_id,
@@ -1849,6 +2180,7 @@ fn index_typed_assertions(
                 obj_id,
                 cand.modality,
                 i32::from(cand.negated),
+                cand.condition_text,
             ],
         )?;
         execute_cached(tx, 

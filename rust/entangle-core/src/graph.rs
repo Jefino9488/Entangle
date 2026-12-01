@@ -26,6 +26,9 @@ struct AssertionMeta {
     confidence: f64,
     processing_version: u32,
     evidence_count: u32,
+    negated: bool,
+    modality: String,
+    condition_text: String,
 }
 
 #[derive(Clone, Debug)]
@@ -45,6 +48,7 @@ pub(crate) struct GraphProjection {
     traversal_graph: DiGraph<(), EdgeIndex>,
     node_index: HashMap<String, NodeIndex>,
     pagerank: Vec<f64>,
+    opposing_predicates: HashMap<String, HashSet<String>>,
 }
 
 impl GraphProjection {
@@ -101,7 +105,8 @@ impl GraphProjection {
             let mut stmt = connection.prepare(
                 "SELECT a.id, a.relationship_id, a.edition_id, a.provenance, \
                         a.verification_status, a.claim_summary, a.confidence, \
-                        a.processing_version, count(v.rowid) \
+                        a.processing_version, count(v.rowid), \
+                        a.negated, a.modality, a.condition_text \
                  FROM assertions a \
                  LEFT JOIN evidence v ON v.assertion_id = a.id \
                  WHERE a.review_status <> 'rejected' \
@@ -119,6 +124,9 @@ impl GraphProjection {
                     r.get::<_, f64>(6)?,
                     r.get::<_, String>(7)?,
                     r.get::<_, u32>(8)?,
+                    r.get::<_, i32>(9)? != 0,
+                    r.get::<_, String>(10)?,
+                    r.get::<_, String>(11)?,
                 ))
             })?;
             for row in rows {
@@ -132,6 +140,9 @@ impl GraphProjection {
                     confidence,
                     raw_version,
                     evidence_count,
+                    negated,
+                    modality,
+                    condition_text,
                 ) = row?;
                 assertions_by_rel
                     .entry(relationship_id)
@@ -149,7 +160,27 @@ impl GraphProjection {
                         },
                         processing_version: parse_processing_version(&raw_version),
                         evidence_count,
+                        negated,
+                        modality,
+                        condition_text,
                     });
+            }
+        }
+
+        let mut opposing_predicates: HashMap<String, HashSet<String>> = HashMap::new();
+        {
+            let mut stmt = connection.prepare(
+                "SELECT canonical_predicate, opposite_predicate FROM predicate_rules WHERE opposite_predicate IS NOT NULL",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (canon, opp) = row?;
+                let c = canon.trim().to_uppercase();
+                let o = opp.trim().to_uppercase();
+                opposing_predicates.entry(c.clone()).or_default().insert(o.clone());
+                opposing_predicates.entry(o).or_default().insert(c);
             }
         }
 
@@ -209,6 +240,7 @@ impl GraphProjection {
             traversal_graph,
             node_index,
             pagerank,
+            opposing_predicates,
         })
     }
 
@@ -219,6 +251,28 @@ impl GraphProjection {
         depth: u32,
         relationship_types: &[String],
         provenance_filter: Option<&str>,
+        limit: u32,
+    ) -> Result<GraphSubgraph, CoreError> {
+        self.graph_neighborhood_filtered(
+            evidence_connection,
+            concept_id,
+            depth,
+            relationship_types,
+            provenance_filter,
+            false,
+            limit,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn graph_neighborhood_filtered(
+        &self,
+        evidence_connection: Option<&Connection>,
+        concept_id: &str,
+        depth: u32,
+        relationship_types: &[String],
+        provenance_filter: Option<&str>,
+        exclude_co_occurrence: bool,
         limit: u32,
     ) -> Result<GraphSubgraph, CoreError> {
         let allowed_types =
@@ -253,6 +307,11 @@ impl GraphProjection {
                 for dir in [Direction::Outgoing, Direction::Incoming] {
                     for edge in self.graph.edges_directed(u, dir) {
                         let meta = edge.weight();
+                        if exclude_co_occurrence
+                            && meta.relationship_type == RelationshipType::CoOccursWith.as_str()
+                        {
+                            continue;
+                        }
                         if !edge_matches_filters(meta, &allowed_types, prov_filter) {
                             continue;
                         }
@@ -320,6 +379,11 @@ impl GraphProjection {
                 continue;
             }
             let meta = edge.weight();
+            if exclude_co_occurrence
+                && meta.relationship_type == RelationshipType::CoOccursWith.as_str()
+            {
+                continue;
+            }
             if !allowed_types.is_empty() && !allowed_types.contains(meta.relationship_type.as_str())
             {
                 continue;
@@ -363,7 +427,14 @@ impl GraphProjection {
 
         let mut nodes: Vec<RankedConcept> = node_order
             .into_iter()
-            .map(|idx| self.build_filtered_ranked_concept(idx, &allowed_types, prov_filter))
+            .map(|idx| {
+                self.build_filtered_ranked_concept(
+                    idx,
+                    &allowed_types,
+                    prov_filter,
+                    exclude_co_occurrence,
+                )
+            })
             .collect();
         if nodes.len() > 1 {
             let mut rest = nodes.split_off(1);
@@ -391,6 +462,23 @@ impl GraphProjection {
         target_concept_id: &str,
         relationship_types: &[String],
     ) -> Result<GraphPath, CoreError> {
+        self.shortest_path_filtered(
+            evidence_connection,
+            source_concept_id,
+            target_concept_id,
+            relationship_types,
+            false,
+        )
+    }
+
+    pub(crate) fn shortest_path_filtered(
+        &self,
+        evidence_connection: Option<&Connection>,
+        source_concept_id: &str,
+        target_concept_id: &str,
+        relationship_types: &[String],
+        exclude_co_occurrence: bool,
+    ) -> Result<GraphPath, CoreError> {
         let allowed_types =
             self.parse_type_filter(relationship_types.iter().map(String::as_str))?;
         let (Some(&start), Some(&goal)) = (
@@ -416,14 +504,25 @@ impl GraphProjection {
 
         let filtered = EdgeFiltered::from_fn(&self.traversal_graph, |edge| {
             let meta = &self.graph[*edge.weight()];
-            allowed_types.is_empty() || allowed_types.contains(meta.relationship_type.as_str())
+            (!exclude_co_occurrence
+                || meta.relationship_type != RelationshipType::CoOccursWith.as_str())
+                && (allowed_types.is_empty()
+                    || allowed_types.contains(meta.relationship_type.as_str()))
         });
 
         let Some((total_weight, node_path)) = astar(
             &filtered,
             start,
             |node| node == goal,
-            |edge| self.graph[*edge.weight()].traversal_cost,
+            |edge| {
+                let meta = &self.graph[*edge.weight()];
+                // Slightly penalize bare CO_OCCURS_WITH hubs when semantic assertions exist.
+                if meta.relationship_type == RelationshipType::CoOccursWith.as_str() {
+                    meta.traversal_cost * 2.5
+                } else {
+                    meta.traversal_cost
+                }
+            },
             |_| 0.0,
         ) else {
             return Ok(GraphPath {
@@ -454,13 +553,24 @@ impl GraphProjection {
                         .filter(|e| e.weight().symmetric),
                 )
                 .filter(|e| {
-                    allowed_types.is_empty()
-                        || allowed_types.contains(e.weight().relationship_type.as_str())
+                    (!exclude_co_occurrence
+                        || e.weight().relationship_type != RelationshipType::CoOccursWith.as_str())
+                        && (allowed_types.is_empty()
+                            || allowed_types.contains(e.weight().relationship_type.as_str()))
                 })
                 .min_by(|a, b| {
-                    a.weight()
-                        .traversal_cost
-                        .total_cmp(&b.weight().traversal_cost)
+                    let cost_a = if a.weight().relationship_type == RelationshipType::CoOccursWith.as_str() {
+                        a.weight().traversal_cost * 2.5
+                    } else {
+                        a.weight().traversal_cost
+                    };
+                    let cost_b = if b.weight().relationship_type == RelationshipType::CoOccursWith.as_str() {
+                        b.weight().traversal_cost * 2.5
+                    } else {
+                        b.weight().traversal_cost
+                    };
+                    cost_a
+                        .total_cmp(&cost_b)
                         .then_with(|| a.weight().relationship_id.cmp(&b.weight().relationship_id))
                 });
             if let Some(edge) = best_edge {
@@ -560,7 +670,7 @@ impl GraphProjection {
                 let mut ranked: Vec<RankedConcept> = self
                     .graph
                     .node_indices()
-                    .map(|idx| self.build_filtered_ranked_concept(idx, &empty_filter, None))
+                    .map(|idx| self.build_filtered_ranked_concept(idx, &empty_filter, None, false))
                     .collect();
                 ranked.sort_by(|a, b| {
                     b.score
@@ -717,6 +827,7 @@ impl GraphProjection {
         idx: NodeIndex,
         allowed_types: &HashSet<&str>,
         prov_filter: Option<&str>,
+        exclude_co_occurrence: bool,
     ) -> RankedConcept {
         let mut seen_edges = HashSet::new();
         let mut degree = 0_u32;
@@ -729,6 +840,11 @@ impl GraphProjection {
                     continue;
                 }
                 let meta = edge.weight();
+                if exclude_co_occurrence
+                    && meta.relationship_type == RelationshipType::CoOccursWith.as_str()
+                {
+                    continue;
+                }
                 if !allowed_types.is_empty()
                     && !allowed_types.contains(meta.relationship_type.as_str())
                 {
@@ -786,18 +902,40 @@ impl GraphProjection {
 
     fn filtered_contradiction_pairs(&self, prov_filter: Option<&str>) -> HashSet<(String, String)> {
         let mut pairs = HashSet::new();
+        let mut preds_by_pair: HashMap<(String, String), HashSet<(String, bool)>> = HashMap::new();
         for edge in self.graph.edge_references() {
             let meta = edge.weight();
-            if meta.relationship_type == RelationshipType::Contradicts.as_str()
-                && meta
-                    .assertions
-                    .iter()
-                    .any(|a| provenance_matches(a, prov_filter))
-            {
-                pairs.insert(ordered_pair(
-                    &meta.source_concept_id,
-                    &meta.target_concept_id,
-                ));
+            let matching: Vec<&AssertionMeta> = meta
+                .assertions
+                .iter()
+                .filter(|a| provenance_matches(a, prov_filter))
+                .collect();
+            if matching.is_empty() {
+                continue;
+            }
+            let pair = ordered_pair(&meta.source_concept_id, &meta.target_concept_id);
+            if meta.relationship_type == RelationshipType::Contradicts.as_str() {
+                pairs.insert(pair.clone());
+            }
+            let entry = preds_by_pair.entry(pair.clone()).or_default();
+            for a in &matching {
+                entry.insert((meta.relationship_type.to_uppercase(), a.negated));
+            }
+        }
+        for (pair, preds) in preds_by_pair {
+            for (pred, neg) in &preds {
+                // Opposite polarity on the same predicate
+                if preds.contains(&(pred.clone(), !neg)) {
+                    pairs.insert(pair.clone());
+                }
+                // Opposing predicate pair from SQLite predicate_rules (e.g. SUPPORTS vs CONTRADICTS, INHIBITS vs ACTIVATES)
+                if let Some(opps) = self.opposing_predicates.get(pred) {
+                    if preds.iter().any(|(other_pred, other_neg)| {
+                        opps.contains(other_pred) && other_neg == neg
+                    }) {
+                        pairs.insert(pair.clone());
+                    }
+                }
             }
         }
         pairs
@@ -956,16 +1094,20 @@ fn build_edge_summary(
     contradiction_pairs: &HashSet<(String, String)>,
 ) -> GraphEdgeSummary {
     let mut provenances = BTreeSet::new();
-    let mut normalized_claims = HashSet::new();
+    let mut saw_positive = false;
+    let mut saw_negative = false;
+    let mut modalities = BTreeSet::new();
     let mut status_conflict = false;
     let mut evidence_count = 0_u32;
 
     let mut assertion_details = Vec::new();
     for a in assertions {
         provenances.insert(a.provenance.clone());
-        let norm_claim = a.claim_summary.trim().to_lowercase();
-        if !norm_claim.is_empty() {
-            normalized_claims.insert(norm_claim);
+        modalities.insert((a.modality.as_str(), a.condition_text.as_str()));
+        if a.negated {
+            saw_negative = true;
+        } else {
+            saw_positive = true;
         }
         let lower_status = a.verification_status.to_lowercase();
         if lower_status.contains("contradict") || lower_status.contains("disput") {
@@ -991,7 +1133,8 @@ fn build_edge_summary(
             &meta.target_concept_id,
         ))
         || status_conflict
-        || normalized_claims.len() > 1;
+        || (saw_positive && saw_negative)
+        || (assertions.len() > 1 && modalities.len() > 1);
 
     GraphEdgeSummary {
         relationship_id: meta.relationship_id.clone(),

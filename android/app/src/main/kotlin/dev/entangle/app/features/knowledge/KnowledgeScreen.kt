@@ -57,6 +57,7 @@ import dev.entangle.app.domain.KnowledgeConcept
 import dev.entangle.app.domain.KnowledgeEvidencePage
 import dev.entangle.app.domain.KnowledgeRelation
 import dev.entangle.app.domain.KnowledgeRelationship
+import dev.entangle.app.domain.ResearchTrail
 import dev.entangle.app.domain.SourcePassage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -81,7 +82,7 @@ internal fun KnowledgeScreen(
             },
         )
         if (center == null) {
-            KnowledgeBrowse(query, { query = it }, revision, viewModel)
+            KnowledgeBrowse(query, { query = it }, revision, viewModel, state.researchTrails)
         } else {
             BackHandler { viewModel.selectGraphConcept(null) }
             key(center.id) { ConceptGraph(center, revision, viewModel, onRead) }
@@ -95,6 +96,7 @@ private fun KnowledgeBrowse(
     onQuery: (String) -> Unit,
     revision: Any,
     viewModel: EntangleViewModel,
+    trails: List<ResearchTrail> = emptyList(),
 ) {
     val normalized = query.trim()
     val focus = LocalFocusManager.current
@@ -147,6 +149,26 @@ private fun KnowledgeBrowse(
                     }
                 }
             }
+            if (trails.isNotEmpty()) {
+                item { ResearchHeading("Saved research trails") }
+                items(trails, key = { it.id }) { trail ->
+                    Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(trail.title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                                TextButton(onClick = { viewModel.deleteResearchTrail(trail.id) }) { Text("Delete") }
+                            }
+                            trail.steps.forEach { step ->
+                                Text(
+                                    "${step.stepOrder + 1}. ${step.title}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         } else {
             loadItems(matches) { concepts ->
                 if (concepts.isEmpty()) item { Text("No indexed concepts match this search.") }
@@ -167,14 +189,26 @@ private fun ConceptGraph(
     var depth by rememberSaveable { mutableStateOf(1) }
     var relation by rememberSaveable { mutableStateOf<KnowledgeRelation?>(null) }
     var origin by rememberSaveable { mutableStateOf<String?>(null) }
+    var excludeCoOccurrence by rememberSaveable { mutableStateOf(false) }
     var pathMode by rememberSaveable { mutableStateOf(false) }
     var targetQuery by rememberSaveable { mutableStateOf("") }
     var targetId by rememberSaveable { mutableStateOf<String?>(null) }
-    var selectedId by rememberSaveable(center.id, relation, origin, depth, pathMode, targetId) { mutableStateOf<String?>(null) }
+    var selectedId by rememberSaveable(
+        center.id,
+        relation,
+        origin,
+        depth,
+        excludeCoOccurrence,
+        pathMode,
+        targetId,
+    ) {
+        mutableStateOf<String?>(null)
+    }
+    val identity = loadResearch(revision, center.id) { viewModel.conceptIdentity(center.id) }
     val graph =
         if (!pathMode) {
-            loadResearch(revision, depth, relation, origin) {
-                viewModel.knowledgeNeighborhood(center.id, depth, relation, origin)
+            loadResearch(revision, depth, relation, origin, excludeCoOccurrence) {
+                viewModel.knowledgeNeighborhood(center.id, depth, relation, origin, excludeCoOccurrence)
             }
         } else {
             null
@@ -191,8 +225,8 @@ private fun ConceptGraph(
     val destination = targetId
     val path =
         if (pathMode && destination != null) {
-            loadResearch(revision, destination, relation) {
-                viewModel.knowledgePath(center.id, destination, relation)
+            loadResearch(revision, destination, relation, excludeCoOccurrence) {
+                viewModel.knowledgePath(center.id, destination, relation, excludeCoOccurrence)
             }
         } else {
             null
@@ -209,10 +243,53 @@ private fun ConceptGraph(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item { ResearchHeading(center.label) }
+        identity?.getOrNull()?.let { idInfo ->
+            if (idInfo.aliases.isNotEmpty() || idInfo.terminologyMappings.isNotEmpty() || idInfo.equivalences.isNotEmpty()) {
+                item {
+                    Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (idInfo.aliases.isNotEmpty()) {
+                                Text(
+                                    "Observed spellings · ${idInfo.aliases.joinToString(", ")}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (idInfo.terminologyMappings.isNotEmpty()) {
+                                val codes =
+                                    idInfo.terminologyMappings.joinToString(" · ") {
+                                        "${it.system}:${it.code} (${it.preferredTerm})"
+                                    }
+                                Text(
+                                    "Terminology · $codes",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            if (idInfo.equivalences.isNotEmpty()) {
+                                val equivText =
+                                    idInfo.equivalences.joinToString(", ") {
+                                        "${it.targetLabel} (${it.relationKind.lowercase()})"
+                                    }
+                                Text("Linked concepts · $equivText", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+            }
+        }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(!pathMode, { pathMode = false }, { Text("Connections") })
-                FilterChip(pathMode, { pathMode = true }, { Text("Find a path") }, modifier = Modifier.testTag("graphPathMode"))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item { FilterChip(!pathMode, { pathMode = false }, { Text("Connections") }) }
+                item { FilterChip(pathMode, { pathMode = true }, { Text("Find a path") }, modifier = Modifier.testTag("graphPathMode")) }
+                item {
+                    FilterChip(
+                        excludeCoOccurrence,
+                        { excludeCoOccurrence = !excludeCoOccurrence },
+                        { Text("Semantic only") },
+                        modifier = Modifier.testTag("semanticOnlyFilter"),
+                    )
+                }
             }
         }
         item {
@@ -228,6 +305,7 @@ private fun ConceptGraph(
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     item { FilterChip(depth == 1, { depth = 1 }, { Text("1 hop") }) }
                     item { FilterChip(depth == 2, { depth = 2 }, { Text("2 hops") }) }
+                    item { FilterChip(depth == 3, { depth = 3 }, { Text("3 hops") }) }
                     item { FilterChip(origin == null, { origin = null }, { Text("All origins") }) }
                     item { FilterChip(origin == "deterministic", { origin = "deterministic" }, { Text("Indexed") }) }
                     item {

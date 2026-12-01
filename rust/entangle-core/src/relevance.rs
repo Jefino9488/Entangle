@@ -1,21 +1,28 @@
-//! Bounded full-passage retrieval. Lexical relevance is never labelled semantic verification.
+//! Bounded full-passage retrieval using Snowball stemming. Lexical relevance is never labelled semantic verification.
 use crate::concept_extraction::searchable_terms;
+use rust_stemmers::{Algorithm, Stemmer};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 use unicode_segmentation::UnicodeSegmentation;
+
+fn stemmer() -> &'static Stemmer {
+    static STEMMER: OnceLock<Stemmer> = OnceLock::new();
+    STEMMER.get_or_init(|| Stemmer::create(Algorithm::English))
+}
 
 pub(crate) fn terms(text: &str) -> BTreeSet<String> {
     // The search-query helper is intentionally bounded; tokenize individual words here so
     // the whole paragraph participates instead of just its first sixteen terms.
     text.split_whitespace()
         .flat_map(searchable_terms)
-        .map(|word| normalized(&word).to_owned())
+        .map(|word| normalized(&word))
         .collect()
 }
 
 pub(crate) fn surface_terms(text: &str) -> BTreeMap<String, String> {
     let mut terms = BTreeMap::new();
     for word in text.split_whitespace().flat_map(searchable_terms) {
-        terms.entry(normalized(&word).to_owned()).or_insert(word);
+        terms.entry(normalized(&word)).or_insert(word);
     }
     terms
 }
@@ -24,15 +31,9 @@ fn without_possessive(word: &str) -> Option<&str> {
     word.strip_suffix("’s").or_else(|| word.strip_suffix("'s"))
 }
 
-pub(crate) fn normalized(word: &str) -> &str {
-    if let Some(stem) = without_possessive(word) {
-        return stem;
-    }
-    if word.len() > 5 && word.ends_with('s') && !word.ends_with("ss") {
-        &word[..word.len() - 1]
-    } else {
-        word
-    }
+pub(crate) fn normalized(word: &str) -> String {
+    let base = without_possessive(word).unwrap_or(word);
+    stemmer().stem(base).into_owned()
 }
 
 /// Contiguous wording can connect short headings and bullets on its own.

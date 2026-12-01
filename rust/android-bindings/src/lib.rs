@@ -94,6 +94,7 @@ pub struct SemanticAssertionRecord {
     pub object_label: String,
     pub modality: String,
     pub negated: bool,
+    pub condition_text: String,
     pub review_status: String,
     pub provenance: String,
     pub confidence: f64,
@@ -103,6 +104,114 @@ pub struct SemanticAssertionRecord {
     pub passage_id: String,
     pub page_number: Option<u32>,
     pub excerpt_quote: String,
+}
+
+#[derive(uniffi::Record)]
+pub struct ScoreBreakdownRecord {
+    pub lexical: f64,
+    pub concept: f64,
+    pub relation: f64,
+    pub vector: f64,
+    pub bibliographic: f64,
+}
+
+#[derive(uniffi::Record)]
+pub struct RetrievalWeightsRecord {
+    pub profile_key: String,
+    pub lexical_weight: f64,
+    pub concept_weight: f64,
+    pub relation_weight: f64,
+    pub vector_weight: f64,
+}
+
+#[derive(uniffi::Record)]
+pub struct TerminologyMappingRecord {
+    pub id: String,
+    pub concept_id: String,
+    pub system: String,
+    pub code: String,
+    pub preferred_term: String,
+    pub confidence: f64,
+    pub provenance: String,
+    pub source_detail: String,
+}
+
+#[derive(uniffi::Record)]
+pub struct ConceptEquivalenceRecord {
+    pub id: String,
+    pub source_concept_id: String,
+    pub target_concept_id: String,
+    pub target_label: String,
+    pub relation_kind: String,
+    pub confidence: f64,
+    pub provenance: String,
+    pub evidence_note: String,
+}
+
+#[derive(uniffi::Record)]
+pub struct ConceptIdentityRecord {
+    pub concept: ConceptRecord,
+    pub aliases: Vec<String>,
+    pub terminology_mappings: Vec<TerminologyMappingRecord>,
+    pub equivalences: Vec<ConceptEquivalenceRecord>,
+}
+
+#[derive(uniffi::Record)]
+pub struct DocumentIdentifierRecord {
+    pub id: String,
+    pub document_id: String,
+    pub id_type: String,
+    pub id_value: String,
+    pub normalized_value: String,
+    pub source: String,
+}
+
+#[derive(uniffi::Record)]
+pub struct BibliographicReferenceRecord {
+    pub id: String,
+    pub source_document_id: String,
+    pub source_document_title: String,
+    pub source_passage_id: Option<String>,
+    pub raw_citation: String,
+    pub cited_title: Option<String>,
+    pub cited_authors: Option<String>,
+    pub cited_year: Option<String>,
+    pub cited_doi: Option<String>,
+    pub cited_pmid: Option<String>,
+    pub cited_isbn: Option<String>,
+    pub cited_arxiv: Option<String>,
+    pub target_document_id: Option<String>,
+    pub target_document_title: Option<String>,
+    pub match_method: Option<String>,
+    pub match_confidence: f64,
+    pub start_offset: Option<u32>,
+    pub end_offset: Option<u32>,
+}
+
+#[derive(uniffi::Record)]
+pub struct EmbeddingStatsRecord {
+    pub total_passages: u32,
+    pub embedded_passages: u32,
+    pub neural_passages: u32,
+    pub active_model_id: Option<String>,
+}
+
+#[derive(uniffi::Record)]
+pub struct ResearchTrailStepRecord {
+    pub step_order: u32,
+    pub step_kind: String,
+    pub entity_id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub note: String,
+}
+
+#[derive(uniffi::Record)]
+pub struct ResearchTrailRecord {
+    pub id: String,
+    pub title: String,
+    pub created_at: String,
+    pub steps: Vec<ResearchTrailStepRecord>,
 }
 
 #[derive(uniffi::Record)]
@@ -178,6 +287,22 @@ pub struct ReferenceRecord {
     pub score: f64,
     pub evidence: Vec<ReferenceEvidenceRecord>,
     pub feedback: Option<ConnectionFeedback>,
+    pub discovery_channel: String,
+    pub epistemic_status: String,
+    pub conflict_kind: Option<String>,
+    pub modality_note: Option<String>,
+    pub score_breakdown: Option<ScoreBreakdownRecord>,
+}
+
+#[derive(uniffi::Record)]
+pub struct GroupedReferencesRecord {
+    pub source_passage: PassageRecord,
+    pub source_concepts: Vec<ConceptRecord>,
+    pub related_relationships: Vec<ReferenceRecord>,
+    pub same_concept: Vec<ReferenceRecord>,
+    pub similar_meaning: Vec<ReferenceRecord>,
+    pub same_phrase: Vec<ReferenceRecord>,
+    pub bibliographic: Vec<ReferenceRecord>,
 }
 #[derive(uniffi::Record)]
 pub struct ReferenceEvidenceRecord {
@@ -395,6 +520,7 @@ impl From<core::SemanticAssertionItem> for SemanticAssertionRecord {
             object_label: a.object_label,
             modality: a.modality,
             negated: a.negated,
+            condition_text: a.condition_text,
             review_status: a.review_status,
             provenance: a.provenance,
             confidence: a.confidence,
@@ -479,6 +605,168 @@ impl From<core::Reference> for ReferenceRecord {
                 core::ConnectionFeedback::Helpful => ConnectionFeedback::Helpful,
                 core::ConnectionFeedback::Unhelpful => ConnectionFeedback::Unhelpful,
             }),
+            discovery_channel: r.discovery_channel,
+            epistemic_status: r.epistemic_status,
+            conflict_kind: r.conflict_kind,
+            modality_note: r.modality_note,
+            score_breakdown: r.score_breakdown.map(|b| ScoreBreakdownRecord {
+                lexical: b.lexical,
+                concept: b.concept,
+                relation: b.relation,
+                vector: b.vector,
+                bibliographic: b.bibliographic,
+            }),
+        }
+    }
+}
+impl From<core::GroupedReferences> for GroupedReferencesRecord {
+    fn from(g: core::GroupedReferences) -> Self {
+        Self {
+            source_passage: g.source_passage.into(),
+            source_concepts: g.source_concepts.into_iter().map(Into::into).collect(),
+            related_relationships: g.related_relationships.into_iter().map(Into::into).collect(),
+            same_concept: g.same_concept.into_iter().map(Into::into).collect(),
+            similar_meaning: g.similar_meaning.into_iter().map(Into::into).collect(),
+            same_phrase: g.same_phrase.into_iter().map(Into::into).collect(),
+            bibliographic: g.bibliographic.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+impl From<core::RetrievalWeights> for RetrievalWeightsRecord {
+    fn from(w: core::RetrievalWeights) -> Self {
+        Self {
+            profile_key: w.profile_key,
+            lexical_weight: w.lexical_weight,
+            concept_weight: w.concept_weight,
+            relation_weight: w.relation_weight,
+            vector_weight: w.vector_weight,
+        }
+    }
+}
+impl From<RetrievalWeightsRecord> for core::RetrievalWeights {
+    fn from(w: RetrievalWeightsRecord) -> Self {
+        Self {
+            profile_key: w.profile_key,
+            lexical_weight: w.lexical_weight,
+            concept_weight: w.concept_weight,
+            relation_weight: w.relation_weight,
+            vector_weight: w.vector_weight,
+        }
+    }
+}
+impl From<core::ConceptIdentity> for ConceptIdentityRecord {
+    fn from(ci: core::ConceptIdentity) -> Self {
+        Self {
+            concept: ci.concept.into(),
+            aliases: ci.aliases,
+            terminology_mappings: ci
+                .terminology_mappings
+                .into_iter()
+                .map(|tm| TerminologyMappingRecord {
+                    id: tm.id,
+                    concept_id: tm.concept_id,
+                    system: tm.system,
+                    code: tm.code,
+                    preferred_term: tm.preferred_term,
+                    confidence: tm.confidence,
+                    provenance: tm.provenance,
+                    source_detail: tm.source_detail,
+                })
+                .collect(),
+            equivalences: ci
+                .equivalences
+                .into_iter()
+                .map(|eq| ConceptEquivalenceRecord {
+                    id: eq.id,
+                    source_concept_id: eq.source_concept_id,
+                    target_concept_id: eq.target_concept_id,
+                    target_label: eq.target_label,
+                    relation_kind: eq.relation_kind,
+                    confidence: eq.confidence,
+                    provenance: eq.provenance,
+                    evidence_note: eq.evidence_note,
+                })
+                .collect(),
+        }
+    }
+}
+impl From<core::DocumentIdentifier> for DocumentIdentifierRecord {
+    fn from(d: core::DocumentIdentifier) -> Self {
+        Self {
+            id: d.id,
+            document_id: d.document_id,
+            id_type: d.id_type,
+            id_value: d.id_value,
+            normalized_value: d.normalized_value,
+            source: d.source,
+        }
+    }
+}
+impl From<core::BibliographicReference> for BibliographicReferenceRecord {
+    fn from(b: core::BibliographicReference) -> Self {
+        Self {
+            id: b.id,
+            source_document_id: b.source_document_id,
+            source_document_title: b.source_document_title,
+            source_passage_id: b.source_passage_id,
+            raw_citation: b.raw_citation,
+            cited_title: b.cited_title,
+            cited_authors: b.cited_authors,
+            cited_year: b.cited_year,
+            cited_doi: b.cited_doi,
+            cited_pmid: b.cited_pmid,
+            cited_isbn: b.cited_isbn,
+            cited_arxiv: b.cited_arxiv,
+            target_document_id: b.target_document_id,
+            target_document_title: b.target_document_title,
+            match_method: b.match_method,
+            match_confidence: b.match_confidence,
+            start_offset: b.start_offset,
+            end_offset: b.end_offset,
+        }
+    }
+}
+impl From<core::EmbeddingStats> for EmbeddingStatsRecord {
+    fn from(s: core::EmbeddingStats) -> Self {
+        Self {
+            total_passages: s.total_passages,
+            embedded_passages: s.embedded_passages,
+            neural_passages: s.neural_passages,
+            active_model_id: s.active_model_id,
+        }
+    }
+}
+impl From<core::ResearchTrailStep> for ResearchTrailStepRecord {
+    fn from(s: core::ResearchTrailStep) -> Self {
+        Self {
+            step_order: s.step_order,
+            step_kind: s.step_kind,
+            entity_id: s.entity_id,
+            title: s.title,
+            subtitle: s.subtitle,
+            note: s.note,
+        }
+    }
+}
+impl From<ResearchTrailStepRecord> for core::ResearchTrailStep {
+    fn from(s: ResearchTrailStepRecord) -> Self {
+        Self {
+            step_order: s.step_order,
+            step_kind: s.step_kind,
+            entity_id: s.entity_id,
+            title: s.title,
+            subtitle: s.subtitle,
+            note: s.note,
+        }
+    }
+}
+impl From<core::ResearchTrail> for ResearchTrailRecord {
+    fn from(t: core::ResearchTrail) -> Self {
+        Self {
+            id: t.id,
+            title: t.title,
+            created_at: t.created_at,
+            steps: t.steps.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -1206,6 +1494,243 @@ impl Engine {
             .review_assertion(&assertion_id, &decision, &notes)?;
         Ok(())
     }
+
+    pub fn grouped_passage_relations(
+        &self,
+        passage_id: String,
+        other_books_only: bool,
+        limit_per_group: u32,
+    ) -> Result<GroupedReferencesRecord, EngineError> {
+        Ok(self
+            .lock()?
+            .grouped_passage_relations(&passage_id, other_books_only, limit_per_group)?
+            .into())
+    }
+
+    pub fn graph_overview_filtered(
+        &self,
+        concept_id: String,
+        depth: u32,
+        relationship_types: Vec<String>,
+        provenance: Option<String>,
+        exclude_co_occurrence: bool,
+        limit: u32,
+    ) -> Result<GraphSubgraphRecord, EngineError> {
+        Ok(self
+            .lock()?
+            .graph_overview_filtered(
+                &concept_id,
+                depth,
+                &relationship_types,
+                provenance.as_deref(),
+                exclude_co_occurrence,
+                limit,
+            )?
+            .into())
+    }
+
+    pub fn graph_path_overview_filtered(
+        &self,
+        source_concept_id: String,
+        target_concept_id: String,
+        relationship_types: Vec<String>,
+        exclude_co_occurrence: bool,
+    ) -> Result<GraphPathRecord, EngineError> {
+        Ok(self
+            .lock()?
+            .graph_path_overview_filtered(
+                &source_concept_id,
+                &target_concept_id,
+                &relationship_types,
+                exclude_co_occurrence,
+            )?
+            .into())
+    }
+
+    pub fn import_terminology_json(&self, json: String) -> Result<u32, EngineError> {
+        Ok(self.lock()?.import_terminology_json(&json)?)
+    }
+
+    pub fn import_terminology_tsv(&self, tsv: String) -> Result<u32, EngineError> {
+        Ok(self.lock()?.import_terminology_tsv(&tsv)?)
+    }
+
+    pub fn terminology_entry_count(&self) -> Result<u32, EngineError> {
+        Ok(self.lock()?.terminology_entry_count()?)
+    }
+
+    pub fn link_concept_equivalence(
+        &self,
+        source_concept_id: String,
+        target_concept_id: String,
+        relation_kind: String,
+        provenance: String,
+        evidence_note: String,
+    ) -> Result<(), EngineError> {
+        self.lock()?.link_concept_equivalence(
+            &source_concept_id,
+            &target_concept_id,
+            &relation_kind,
+            &provenance,
+            &evidence_note,
+        )?;
+        Ok(())
+    }
+
+    pub fn concept_identity(&self, concept_id: String) -> Result<ConceptIdentityRecord, EngineError> {
+        Ok(self.lock()?.concept_identity(&concept_id)?.into())
+    }
+
+    pub fn register_predicate_rule(
+        &self,
+        surface_form: String,
+        canonical_predicate: String,
+        inverse_predicate: Option<String>,
+        opposite_predicate: Option<String>,
+        domain_id: Option<String>,
+    ) -> Result<(), EngineError> {
+        self.lock()?.register_predicate_rule(
+            &surface_form,
+            &canonical_predicate,
+            inverse_predicate.as_deref(),
+            opposite_predicate.as_deref(),
+            domain_id.as_deref(),
+        )?;
+        Ok(())
+    }
+
+    pub fn add_document_identifier(
+        &self,
+        document_id: String,
+        id_type: String,
+        id_value: String,
+    ) -> Result<u32, EngineError> {
+        Ok(self
+            .lock()?
+            .add_document_identifier(&document_id, &id_type, &id_value)?)
+    }
+
+    pub fn import_bibliography(
+        &self,
+        document_id: String,
+        raw_bibliography: String,
+    ) -> Result<u32, EngineError> {
+        Ok(self
+            .lock()?
+            .import_bibliography(&document_id, &raw_bibliography)?)
+    }
+
+    pub fn document_identifiers(
+        &self,
+        document_id: String,
+    ) -> Result<Vec<DocumentIdentifierRecord>, EngineError> {
+        Ok(self
+            .lock()?
+            .document_identifiers(&document_id)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    pub fn document_bibliographic_references(
+        &self,
+        document_id: String,
+    ) -> Result<Vec<BibliographicReferenceRecord>, EngineError> {
+        Ok(self
+            .lock()?
+            .document_bibliographic_references(&document_id)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    pub fn store_passage_embedding(
+        &self,
+        passage_id: String,
+        model_id: String,
+        vector: Vec<f32>,
+        is_neural: bool,
+    ) -> Result<(), EngineError> {
+        self.lock()?
+            .store_passage_embedding(&passage_id, &model_id, &vector, is_neural)?;
+        Ok(())
+    }
+
+    pub fn embed_passages_with_gguf(
+        &self,
+        model_path: String,
+        model_id: String,
+        document_id: Option<String>,
+        limit: u32,
+    ) -> Result<u32, EngineError> {
+        let batch = {
+            self.lock()?.passages_needing_neural_embedding(
+                &model_id,
+                document_id.as_deref(),
+                limit,
+            )?
+        };
+        if batch.is_empty() {
+            return Ok(0);
+        }
+        let texts: Vec<String> = batch.iter().map(|(_, t)| t.clone()).collect();
+        let vectors = entangle_inference::embed_texts(&model_path, &texts).map_err(|e| {
+            EngineError::Storage {
+                detail: e.to_string(),
+            }
+        })?;
+        let mut store = self.lock()?;
+        let mut count = 0_u32;
+        for ((pid, _), vec) in batch.into_iter().zip(vectors) {
+            store.store_passage_embedding(&pid, &model_id, &vec, true)?;
+            count += 1;
+        }
+        Ok(count)
+    }
+
+    pub fn embedding_stats(&self) -> Result<EmbeddingStatsRecord, EngineError> {
+        Ok(self.lock()?.embedding_stats()?.into())
+    }
+
+    pub fn retrieval_weights(
+        &self,
+        profile_key: String,
+    ) -> Result<RetrievalWeightsRecord, EngineError> {
+        Ok(self.lock()?.retrieval_weights(&profile_key)?.into())
+    }
+
+    pub fn set_retrieval_weights(
+        &self,
+        weights: RetrievalWeightsRecord,
+    ) -> Result<(), EngineError> {
+        self.lock()?.set_retrieval_weights(&weights.into())?;
+        Ok(())
+    }
+
+    pub fn save_research_trail(
+        &self,
+        id: String,
+        title: String,
+        steps: Vec<ResearchTrailStepRecord>,
+    ) -> Result<(), EngineError> {
+        let core_steps: Vec<core::ResearchTrailStep> = steps.into_iter().map(Into::into).collect();
+        self.lock()?.save_research_trail(&id, &title, &core_steps)?;
+        Ok(())
+    }
+
+    pub fn research_trails(&self) -> Result<Vec<ResearchTrailRecord>, EngineError> {
+        Ok(self
+            .lock()?
+            .research_trails()?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    pub fn delete_research_trail(&self, id: String) -> Result<(), EngineError> {
+        self.lock()?.delete_research_trail(&id)?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -1241,7 +1766,7 @@ mod tests {
         .unwrap();
 
         let engine = Engine::open(db.to_string_lossy().into_owned()).unwrap();
-        assert_eq!(engine.status().unwrap().schema_version, 9);
+        assert_eq!(engine.status().unwrap().schema_version, 10);
 
         engine
             .register_document(

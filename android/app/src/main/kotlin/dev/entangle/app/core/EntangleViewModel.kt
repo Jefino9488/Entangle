@@ -23,9 +23,14 @@ import dev.entangle.app.data.loadPdfPassageBounds
 import dev.entangle.app.data.loadPdfWord
 import dev.entangle.app.data.lookupWordPattern
 import dev.entangle.app.domain.AssistantAnswer
+import dev.entangle.app.domain.BibliographicReference
+import dev.entangle.app.domain.ConceptIdentity
 import dev.entangle.app.domain.ConnectionFeedback
+import dev.entangle.app.domain.ConnectionGroup
 import dev.entangle.app.domain.ContextualReference
+import dev.entangle.app.domain.DocumentIdentifier
 import dev.entangle.app.domain.DocumentSection
+import dev.entangle.app.domain.EmbeddingStats
 import dev.entangle.app.domain.KnowledgeConcept
 import dev.entangle.app.domain.KnowledgeRelation
 import dev.entangle.app.domain.LibraryCategory
@@ -38,6 +43,9 @@ import dev.entangle.app.domain.ReaderAnnotation
 import dev.entangle.app.domain.ReaderRelationship
 import dev.entangle.app.domain.ReadingSettings
 import dev.entangle.app.domain.ReferencePanelState
+import dev.entangle.app.domain.ResearchTrail
+import dev.entangle.app.domain.ResearchTrailStep
+import dev.entangle.app.domain.RetrievalWeights
 import dev.entangle.app.domain.SourcePassage
 import dev.entangle.app.domain.WordLookupState
 import kotlinx.coroutines.CancellationException
@@ -53,6 +61,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.yield
 import uniffi.entangle_android.cancelLocalGeneration
+import java.util.UUID
 
 // Domain state contains actual library records only; no fixture documents or concepts.
 data class AppState(
@@ -97,6 +106,12 @@ data class AppState(
     val multiLensResult: dev.entangle.app.domain.MultiLensSearchResult? = null,
     val multiLensLoading: Boolean = false,
     val pendingReviews: List<dev.entangle.app.domain.SemanticAssertion> = emptyList(),
+    val retrievalWeights: RetrievalWeights = RetrievalWeights(),
+    val embeddingStats: EmbeddingStats = EmbeddingStats(),
+    val embeddingRunning: Boolean = false,
+    val terminologyEntryCount: Int = 0,
+    val terminologyNotice: String? = null,
+    val researchTrails: List<ResearchTrail> = emptyList(),
 )
 
 class EntangleViewModel(
@@ -153,6 +168,10 @@ class EntangleViewModel(
                 val profiles = repository.domainProfiles()
                 val scopes = repository.knowledgeScopes()
                 val reviews = repository.pendingReviewAssertions()
+                val weights = repository.retrievalWeights()
+                val stats = repository.embeddingStats()
+                val termCount = repository.terminologyEntryCount()
+                val trails = repository.researchTrails()
                 mutableState.update {
                     it.copy(
                         documents = documents,
@@ -160,6 +179,10 @@ class EntangleViewModel(
                         domainProfiles = profiles,
                         knowledgeScopes = scopes,
                         pendingReviews = reviews,
+                        retrievalWeights = weights,
+                        embeddingStats = stats,
+                        terminologyEntryCount = termCount,
+                        researchTrails = trails,
                         model = model,
                         loading = false,
                         engineSummary =
@@ -426,15 +449,26 @@ class EntangleViewModel(
             viewModelScope.launch {
                 try {
                     val started = android.os.SystemClock.elapsedRealtime()
-                    val sourceConcepts = if (previous != null) repository.conceptsForPassage(passage.id) else emptyList()
                     val reviewCandidates =
                         connectionMutex.withLock {
-                            val references = passageConnections.passageRelations(passage.id, otherBooksOnly)
+                            val grouped = passageConnections.groupedPassageRelations(passage.id, otherBooksOnly, 8)
+                            val fallbackReferences =
+                                if (grouped == null) {
+                                    passageConnections.passageRelations(passage.id, otherBooksOnly)
+                                } else {
+                                    grouped.itemsForGroup(ConnectionGroup.ALL).ifEmpty {
+                                        passageConnections.passageRelations(passage.id, otherBooksOnly)
+                                    }
+                                }
+                            val sourceConcepts =
+                                grouped?.sourceConcepts?.ifEmpty {
+                                    if (previous != null) repository.conceptsForPassage(passage.id) else emptyList()
+                                } ?: if (previous != null) repository.conceptsForPassage(passage.id) else emptyList()
                             val elapsed = android.os.SystemClock.elapsedRealtime() - started
                             val configuration = mutableState.value.openRouter
                             val candidates =
                                 if (configuration.enabled && configuration.hasKey && configuration.modelId.isNotBlank()) {
-                                    references.filter {
+                                    fallbackReferences.filter {
                                         it.citations.isEmpty() && it.feedback != ConnectionFeedback.UNHELPFUL
                                     }
                                 } else {
@@ -442,7 +476,14 @@ class EntangleViewModel(
                                 }
                             updateReferencePanel {
                                 it.copy(
-                                    references = references,
+                                    concept =
+                                        if (passage.documentTitle.isNotBlank()) {
+                                            passage.documentTitle + (passage.pageNumber?.let { p -> " · p.$p" } ?: "")
+                                        } else {
+                                            "Passage connections"
+                                        },
+                                    references = fallbackReferences,
+                                    grouped = grouped,
                                     sourceConcepts = sourceConcepts,
                                     isLoading = false,
                                     reviewLoading = candidates.isNotEmpty(),
@@ -477,7 +518,7 @@ class EntangleViewModel(
                 connectionMutex.withLock {
                     passageConnections.setConnectionFeedback(source, target, feedback)
                     updateFeedbackPanel(pair) { current, related ->
-                        current.copy(references = current.references.map { if (it.id == related) it.copy(feedback = feedback) else it })
+                        current.withUpdatedReference(related) { it.copy(feedback = feedback) }
                     }
                 }
             } catch (cancelled: CancellationException) {
@@ -539,8 +580,11 @@ class EntangleViewModel(
             val review = openRouterConnector.review(passage, passageConnections.passageContext(passage.id), references)
             val reviewedById = review.references.associateBy { it.id }
             updateReferencePanel {
-                it.copy(
-                    references = it.references.map { local -> reviewedById[local.id]?.copy(feedback = local.feedback) ?: local },
+                var next = it
+                for ((id, reviewed) in reviewedById) {
+                    next = next.withUpdatedReference(id) { local -> reviewed.copy(feedback = local.feedback) }
+                }
+                next.copy(
                     reviewLoading = false,
                     cacheHit = review.cached,
                     reviewNotice = if (reviewedById.isEmpty()) "AI found no supported explanation." else null,
@@ -855,6 +899,61 @@ class EntangleViewModel(
 
     fun selectReference(id: String) = mutableState.update { it.copy(referencePanel = it.referencePanel?.copy(selectedReferenceId = id)) }
 
+    fun selectReferenceGroup(group: ConnectionGroup) =
+        mutableState.update { it.copy(referencePanel = it.referencePanel?.copy(selectedGroup = group)) }
+
+    fun saveCurrentResearchTrail() {
+        val panel = mutableState.value.referencePanel ?: return
+        val chain =
+            generateSequence(panel) { it.previous }
+                .toList()
+                .reversed()
+        val steps =
+            chain.mapIndexedNotNull { index, node ->
+                val passage = node.sourcePassage ?: return@mapIndexedNotNull null
+                val excerpt = passage.text.trim().take(120)
+                ResearchTrailStep(
+                    stepOrder = index,
+                    stepKind = "passage",
+                    entityId = passage.id,
+                    title =
+                        buildString {
+                            append(passage.documentTitle)
+                            passage.pageNumber?.let { page -> append(" · p.$page") }
+                        },
+                    subtitle = node.concept,
+                    note = excerpt,
+                )
+            }
+        if (steps.isEmpty()) return
+        val firstTitle = steps.first().title
+        val lastTitle = steps.last().title
+        val trailTitle = if (steps.size == 1) firstTitle else "$firstTitle → $lastTitle (${steps.size} steps)"
+        val id = "trail:${UUID.randomUUID()}"
+        viewModelScope.launch {
+            handleErrors {
+                repository.saveResearchTrail(id, trailTitle, steps)
+                val trails = repository.researchTrails()
+                mutableState.update { state ->
+                    state.copy(
+                        researchTrails = trails,
+                        referencePanel = state.referencePanel?.copy(trailNotice = "Saved research trail."),
+                    )
+                }
+            }
+        }
+    }
+
+    fun deleteResearchTrail(id: String) {
+        viewModelScope.launch {
+            handleErrors {
+                repository.deleteResearchTrail(id)
+                val trails = repository.researchTrails()
+                mutableState.update { it.copy(researchTrails = trails) }
+            }
+        }
+    }
+
     fun readInReferenceSheet(passage: SourcePassage) =
         mutableState.update { it.copy(referencePanel = it.referencePanel?.copy(reading = passage)) }
 
@@ -899,13 +998,85 @@ class EntangleViewModel(
         depth: Int,
         relation: KnowledgeRelation?,
         provenance: String?,
-    ) = repository.knowledgeNeighborhood(conceptId, depth, relation, provenance)
+        excludeCoOccurrence: Boolean = false,
+    ) = repository.knowledgeNeighborhood(conceptId, depth, relation, provenance, excludeCoOccurrence)
 
     suspend fun knowledgePath(
         originId: String,
         targetId: String,
         relation: KnowledgeRelation?,
-    ) = repository.knowledgePath(originId, targetId, relation)
+        excludeCoOccurrence: Boolean = false,
+    ) = repository.knowledgePath(originId, targetId, relation, excludeCoOccurrence)
+
+    suspend fun conceptIdentity(conceptId: String): ConceptIdentity = repository.conceptIdentity(conceptId)
+
+    suspend fun linkConceptEquivalence(
+        sourceConceptId: String,
+        targetConceptId: String,
+        relationKind: String = "EXACT",
+        evidenceNote: String = "",
+    ) {
+        repository.linkConceptEquivalence(sourceConceptId, targetConceptId, relationKind, "reader", evidenceNote)
+        mutableState.update { it.copy(knowledgeRevision = it.knowledgeRevision + 1) }
+    }
+
+    suspend fun documentIdentifiers(documentId: String): List<DocumentIdentifier> = repository.documentIdentifiers(documentId)
+
+    suspend fun documentBibliographicReferences(documentId: String): List<BibliographicReference> =
+        repository.documentBibliographicReferences(documentId)
+
+    fun importTerminology(uri: Uri) {
+        mutableState.update { it.copy(terminologyNotice = "Importing terminology glossary…") }
+        viewModelScope.launch {
+            handleErrors {
+                val imported = repository.importTerminologyUri(uri)
+                val total = repository.terminologyEntryCount()
+                mutableState.update {
+                    it.copy(
+                        terminologyEntryCount = total,
+                        terminologyNotice = "Imported $imported terminology entries ($total total).",
+                        knowledgeRevision = it.knowledgeRevision + 1,
+                    )
+                }
+            }
+        }
+    }
+
+    fun updateRetrievalWeights(weights: RetrievalWeights) {
+        viewModelScope.launch {
+            handleErrors {
+                repository.setRetrievalWeights(weights)
+                val updated = repository.retrievalWeights(weights.profileKey)
+                mutableState.update { it.copy(retrievalWeights = updated) }
+            }
+        }
+    }
+
+    fun indexPassagesWithGgufEmbeddings(limit: Int = 64) {
+        val model = mutableState.value.model ?: return
+        if (mutableState.value.embeddingRunning) return
+        mutableState.update { it.copy(embeddingRunning = true, error = null) }
+        viewModelScope.launch {
+            try {
+                handleErrors {
+                    repository.embedPassagesWithGguf(model.path, model.name, null, limit)
+                    val stats = repository.embeddingStats()
+                    mutableState.update { it.copy(embeddingStats = stats) }
+                }
+            } finally {
+                mutableState.update { it.copy(embeddingRunning = false) }
+            }
+        }
+    }
+
+    fun refreshEmbeddingStats() {
+        viewModelScope.launch {
+            handleErrors {
+                val stats = repository.embeddingStats()
+                mutableState.update { it.copy(embeddingStats = stats) }
+            }
+        }
+    }
 
     suspend fun knowledgeEvidence(
         relationshipId: String,

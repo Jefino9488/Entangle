@@ -74,3 +74,48 @@ data class KnowledgeEvidencePage(
     val items: List<KnowledgeEvidence>,
     val nextCursor: Long?,
 )
+
+data class TerminologyMapping(
+    val id: String,
+    val conceptId: String,
+    val system: String,
+    val code: String,
+    val preferredTerm: String,
+    val confidence: Double,
+    val provenance: String,
+    val sourceDetail: String,
+)
+
+data class ConceptEquivalence(
+    val id: String,
+    val sourceConceptId: String,
+    val targetConceptId: String,
+    val targetLabel: String,
+    val relationKind: String,
+    val confidence: Double,
+    val provenance: String,
+    val evidenceNote: String,
+)
+
+data class ConceptIdentity(
+    val concept: KnowledgeConcept,
+    val aliases: List<String>,
+    val terminologyMappings: List<TerminologyMapping>,
+    val equivalences: List<ConceptEquivalence>,
+)
+
+data class ResearchTrailStep(
+    val stepOrder: Int,
+    val stepKind: String,
+    val entityId: String,
+    val title: String,
+    val subtitle: String = "",
+    val note: String = "",
+)
+
+data class ResearchTrail(
+    val id: String,
+    val title: String,
+    val createdAt: String,
+    val steps: List<ResearchTrailStep>,
+)
