@@ -16,7 +16,7 @@ jobs:
     name: Rust Lint & Tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -37,12 +37,12 @@ jobs:
     name: Android Build, Lint & Tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,x86_64-linux-android
@@ -59,7 +59,7 @@ jobs:
           ./gradlew ktlintCheck testDebugUnitTest compileDebugAndroidTestKotlin assembleDebug assembleRelease --no-daemon
       - name: Upload CI verification debug APK (never published as Release)
         if: github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: entangle-ci-verify-debug
           path: android/app/build/outputs/apk/debug/app-debug.apk
