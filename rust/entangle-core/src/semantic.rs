@@ -120,10 +120,20 @@ pub(crate) fn compute_distributional_vector(
                         pos += encoded.len();
                     }
                     if fits {
-                        project_prefixed_feature(&mut vec, prefix.as_bytes(), &gram_buf[..pos], weight * 0.35);
+                        project_prefixed_feature(
+                            &mut vec,
+                            prefix.as_bytes(),
+                            &gram_buf[..pos],
+                            weight * 0.35,
+                        );
                     } else {
                         let gram: String = window.iter().collect();
-                        project_prefixed_feature(&mut vec, prefix.as_bytes(), gram.as_bytes(), weight * 0.35);
+                        project_prefixed_feature(
+                            &mut vec,
+                            prefix.as_bytes(),
+                            gram.as_bytes(),
+                            weight * 0.35,
+                        );
                     }
                 }
             }
@@ -187,7 +197,12 @@ pub(crate) fn index_distributional_embedding_tx(
          updated_at = CURRENT_TIMESTAMP
          WHERE passage_embeddings.is_neural = 0",
     )?;
-    stmt.execute(params![passage_id, DISTRIBUTIONAL_MODEL_ID, DISTRIBUTIONAL_DIMS as u32, blob])?;
+    stmt.execute(params![
+        passage_id,
+        DISTRIBUTIONAL_MODEL_ID,
+        DISTRIBUTIONAL_DIMS as u32,
+        blob
+    ])?;
     Ok(())
 }
 
@@ -453,12 +468,12 @@ impl Store {
     }
 
     pub fn embedding_stats(&self) -> Result<EmbeddingStats, CoreError> {
-        let total_passages: u32 = self
-            .connection
-            .query_row("SELECT count(*) FROM passages", [], |r| r.get(0))?;
-        let embedded_passages: u32 = self
-            .connection
-            .query_row("SELECT count(*) FROM passage_embeddings", [], |r| r.get(0))?;
+        let total_passages: u32 =
+            self.connection
+                .query_row("SELECT count(*) FROM passages", [], |r| r.get(0))?;
+        let embedded_passages: u32 =
+            self.connection
+                .query_row("SELECT count(*) FROM passage_embeddings", [], |r| r.get(0))?;
         let neural_passages: u32 = self.connection.query_row(
             "SELECT count(*) FROM passage_embeddings WHERE is_neural = 1",
             [],
@@ -530,9 +545,8 @@ pub(crate) fn concept_overlap_score(
     source_passage_id: &str,
     candidate_passage_id: &str,
 ) -> Result<f64, CoreError> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT concept_id FROM concept_mentions WHERE passage_id = ?1",
-    )?;
+    let mut stmt =
+        conn.prepare_cached("SELECT concept_id FROM concept_mentions WHERE passage_id = ?1")?;
     let src_ids: BTreeSet<String> = stmt
         .query_map([source_passage_id], |r| r.get::<_, String>(0))?
         .collect::<Result<BTreeSet<_>, _>>()?;

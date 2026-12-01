@@ -26,6 +26,7 @@ import dev.entangle.app.data.loadDocumentPreview
 import dev.entangle.app.data.loadPdfPassageBounds
 import dev.entangle.app.data.loadPdfWord
 import dev.entangle.app.data.lookupWordPattern
+import dev.entangle.app.diagnostics.AppDiagnostics
 import dev.entangle.app.domain.AssistantAnswer
 import dev.entangle.app.domain.BibliographicReference
 import dev.entangle.app.domain.BookFolder
@@ -161,8 +162,11 @@ class EntangleViewModel(
     private val positionMutex = Mutex()
     private val connectionMutex = Mutex()
     private val feedbackWrites = mutableSetOf<Set<String>>()
+    private var activeInteractionId: String? = null
+    private var bottomReaderOpenedAtMs: Long = 0L
 
     init {
+        AppDiagnostics.init(application)
         viewModelScope.launch {
             handleErrors {
                 val firstBatch = repository.backfillPassageAssertions()
@@ -615,6 +619,12 @@ class EntangleViewModel(
         previous: ReferencePanelState?,
     ) {
         referenceJob?.cancel()
+        val domainName =
+            mutableState.value.domainProfiles
+                .find { it.id == mutableState.value.readingSettings.activeDomainId }
+                ?.name
+        val interactionId = AppDiagnostics.recordPassageDoubleTapped(passage, domainName, otherBooksOnly)
+        activeInteractionId = interactionId
         mutableState.update {
             it.copy(
                 referencePanel =
@@ -675,6 +685,13 @@ class EntangleViewModel(
                                     retrievalMillis = elapsed,
                                 )
                             }
+                            AppDiagnostics.recordConnectionsShown(
+                                interactionId,
+                                passage,
+                                fallbackReferences,
+                                grouped,
+                                elapsed,
+                            )
                             candidates
                         }
                     if (reviewCandidates.isNotEmpty()) reviewReferences(passage, reviewCandidates)
@@ -691,8 +708,11 @@ class EntangleViewModel(
         feedback: ConnectionFeedback?,
     ) {
         val panel = mutableState.value.referencePanel ?: return
-        val source = panel.sourcePassage?.id ?: return
-        if (source == target || panel.references.none { it.id == target }) return
+        val sourcePassageObj = panel.sourcePassage
+        val targetRef = panel.references.find { it.id == target }
+        val source = sourcePassageObj?.id ?: return
+        if (source == target || targetRef == null) return
+        val interactionIdSnapshot = activeInteractionId
         val pair = setOf(source, target)
         if (!feedbackWrites.add(pair)) return
         mutableState.update {
@@ -702,6 +722,12 @@ class EntangleViewModel(
             try {
                 connectionMutex.withLock {
                     passageConnections.setConnectionFeedback(source, target, feedback)
+                    AppDiagnostics.recordConnectionFeedback(
+                        interactionIdSnapshot,
+                        sourcePassageObj,
+                        targetRef,
+                        feedback,
+                    )
                     updateFeedbackPanel(pair) { current, related ->
                         current.withUpdatedReference(related) { it.copy(feedback = feedback) }
                     }
@@ -855,6 +881,7 @@ class EntangleViewModel(
                 .sortedBy { it.documentId == document.id }
                 .distinctBy { it.documentId }
                 .take(4)
+        AppDiagnostics.recordWordLookup(document, term, citations.size)
         return WordLookupState(term, headword, entries, citations, loading = false)
     }
 
@@ -945,6 +972,7 @@ class EntangleViewModel(
             )
         }
         loadPreview(document)
+        if (recordRead) AppDiagnostics.recordDocumentOpened(document)
         viewModelScope.launch {
             handleErrors {
                 if (recordRead) repository.markOpened(document.id)
@@ -978,6 +1006,7 @@ class EntangleViewModel(
                         .coerceAtLeast(1)
             }
         if (pageIndex !in 0 until count || pageIndex == document.pageIndex) return
+        AppDiagnostics.recordPageChanged(document, pageIndex)
         dismissWordLookup()
         savePosition(pageIndex, 0)
         loadPassageLinks()
@@ -1084,7 +1113,22 @@ class EntangleViewModel(
             }
     }
 
-    fun selectReference(id: String) = mutableState.update { it.copy(referencePanel = it.referencePanel?.copy(selectedReferenceId = id)) }
+    fun selectReference(id: String) {
+        val panel = mutableState.value.referencePanel
+        if (panel != null) {
+            val idx = panel.references.indexOfFirst { it.id == id }
+            panel.references.getOrNull(idx)?.let { ref ->
+                AppDiagnostics.recordConnectionSelected(
+                    activeInteractionId,
+                    panel.sourcePassage,
+                    ref,
+                    panel.selectedGroup,
+                    idx,
+                )
+            }
+        }
+        mutableState.update { it.copy(referencePanel = it.referencePanel?.copy(selectedReferenceId = id)) }
+    }
 
     fun selectReferenceGroup(group: ConnectionGroup) =
         mutableState.update { it.copy(referencePanel = it.referencePanel?.copy(selectedGroup = group)) }
@@ -1152,6 +1196,15 @@ class EntangleViewModel(
         bottomReaderJob?.cancel()
         referenceJob?.cancel()
         wordJob?.cancel()
+        bottomReaderOpenedAtMs = android.os.SystemClock.elapsedRealtime()
+        val matchedRef = returnPanel?.references?.find { it.id == passage.id }
+        AppDiagnostics.recordConnectedPassageOpened(
+            activeInteractionId,
+            returnPanel?.sourcePassage,
+            matchedRef,
+            passage,
+            "bottom_reader",
+        )
         val doc = mutableState.value.documents.find { it.id == passage.documentId }
         mutableState.update {
             it.copy(
@@ -1224,12 +1277,35 @@ class EntangleViewModel(
 
     fun jumpBottomReaderToFullscreen() {
         val target = mutableState.value.bottomReader?.currentPassage ?: return
+        if (bottomReaderOpenedAtMs > 0L) {
+            AppDiagnostics.recordBottomReaderClosed(
+                target,
+                (android.os.SystemClock.elapsedRealtime() - bottomReaderOpenedAtMs).coerceAtLeast(0L),
+            )
+            bottomReaderOpenedAtMs = 0L
+        }
+        AppDiagnostics.recordConnectedPassageOpened(
+            activeInteractionId,
+            mutableState.value.bottomReader
+                ?.returnPanel
+                ?.sourcePassage,
+            null,
+            target,
+            "full_reader",
+        )
         bottomReaderJob?.cancel()
         mutableState.update { it.copy(bottomReader = null) }
         jumpToPassage(target)
     }
 
     fun closeBottomReader() {
+        if (bottomReaderOpenedAtMs > 0L) {
+            AppDiagnostics.recordBottomReaderClosed(
+                mutableState.value.bottomReader?.currentPassage,
+                (android.os.SystemClock.elapsedRealtime() - bottomReaderOpenedAtMs).coerceAtLeast(0L),
+            )
+            bottomReaderOpenedAtMs = 0L
+        }
         bottomReaderJob?.cancel()
         mutableState.update { it.copy(bottomReader = null) }
     }
@@ -1658,7 +1734,9 @@ class EntangleViewModel(
         } catch (
             error: Exception,
         ) {
-            mutableState.update { it.copy(error = error.message ?: "Could not complete the local operation.") }
+            val msg = error.message ?: "Could not complete the local operation."
+            AppDiagnostics.recordAppError("viewmodel", msg)
+            mutableState.update { it.copy(error = msg) }
         }
     }
 }

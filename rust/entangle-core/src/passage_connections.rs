@@ -113,7 +113,8 @@ impl Store {
         }
         let relation_vocab = self.active_relation_vocab();
         let predicate_rules = terminology::load_predicate_rules(&self.connection)?;
-        let predicates = clause_extraction::precompute_predicates(&relation_vocab, &predicate_rules);
+        let predicates =
+            clause_extraction::precompute_predicates(&relation_vocab, &predicate_rules);
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -142,7 +143,11 @@ impl Store {
                 &tagged_sentences,
             )?;
             semantic::index_distributional_embedding_tx(&tx, id, text)?;
-            crate::execute_cached(&tx, "UPDATE passages SET assertions_indexed=1 WHERE id=?1", [id])?;
+            crate::execute_cached(
+                &tx,
+                "UPDATE passages SET assertions_indexed=1 WHERE id=?1",
+                [id],
+            )?;
         }
         tx.commit()?;
         if !passages.is_empty() {
@@ -168,7 +173,10 @@ impl Store {
             }
             if let Some(opp) = &rule.opposite_predicate {
                 let opp_u = opp.to_uppercase();
-                opposites.entry(canon.clone()).or_default().insert(opp_u.clone());
+                opposites
+                    .entry(canon.clone())
+                    .or_default()
+                    .insert(opp_u.clone());
                 opposites.entry(opp_u).or_default().insert(canon);
             }
         }
@@ -193,8 +201,10 @@ impl Store {
             let Some(source_quote) = assertion.evidence(true) else {
                 continue;
             };
-            let subj_equivs = terminology::equivalent_concepts(&self.connection, &assertion.subject_id)?;
-            let obj_equivs = terminology::equivalent_concepts(&self.connection, &assertion.object_id)?;
+            let subj_equivs =
+                terminology::equivalent_concepts(&self.connection, &assertion.subject_id)?;
+            let obj_equivs =
+                terminology::equivalent_concepts(&self.connection, &assertion.object_id)?;
 
             for (orig_cid, orig_label, equiv_map) in [
                 (&assertion.subject_id, &assertion.subject, &subj_equivs),
@@ -222,21 +232,19 @@ impl Store {
                         let p1 = assertion.predicate.to_uppercase();
                         let p2 = candidate.predicate.to_uppercase();
                         let same_pred = p1 == p2;
-                        let is_sym = RelationshipType::parse(&p1)
-                            .is_ok_and(RelationshipType::is_symmetric);
+                        let is_sym =
+                            RelationshipType::parse(&p1).is_ok_and(RelationshipType::is_symmetric);
                         let is_inverse = inverses.get(&p1).is_some_and(|inv| inv == &p2);
-                        let is_opposite = opposites
-                            .get(&p1)
-                            .is_some_and(|set| set.contains(&p2));
+                        let is_opposite = opposites.get(&p1).is_some_and(|set| set.contains(&p2));
 
                         let same_aligned_endpoints =
                             (s_match_direct && o_match_direct && (same_pred || is_opposite))
                                 || (s_match_swap
                                     && o_match_swap
                                     && ((same_pred && is_sym) || is_inverse));
-                        let same_relationship =
-                            assertion.relationship_id == candidate.relationship_id
-                                || (same_aligned_endpoints && !is_opposite);
+                        let same_relationship = assertion.relationship_id
+                            == candidate.relationship_id
+                            || (same_aligned_endpoints && !is_opposite);
 
                         let polarity_conflict = (same_relationship
                             && assertion.negated != candidate.negated)
@@ -253,7 +261,11 @@ impl Store {
                             + if same_relationship { 0.30 } else { 0.0 }
                             + if polarity_conflict { 0.14 } else { 0.0 }
                             + if other_book { 0.04 } else { 0.0 }
-                            - if used_equivalence { (1.0 - eq_conf) * 0.1 } else { 0.0 };
+                            - if used_equivalence {
+                                (1.0 - eq_conf) * 0.1
+                            } else {
+                                0.0
+                            };
 
                         if matches
                             .get(&candidate.passage.id)
@@ -323,12 +335,12 @@ impl Store {
                             assertion.description(),
                             candidate.description()
                         );
-                        let verification_status = if assertion.is_verified() && candidate.is_verified()
-                        {
-                            "verified-assertions-quotes-checked"
-                        } else {
-                            "source-assertions-quotes-checked"
-                        };
+                        let verification_status =
+                            if assertion.is_verified() && candidate.is_verified() {
+                                "verified-assertions-quotes-checked"
+                            } else {
+                                "source-assertions-quotes-checked"
+                            };
 
                         matches.insert(
                             candidate.passage.id.clone(),
@@ -381,7 +393,9 @@ impl Store {
             .connection
             .query_row(&sql, [passage_id], passage_row)
             .optional()?
-            .ok_or_else(|| CoreError::Validation(format!("passage '{passage_id}' does not exist")))?;
+            .ok_or_else(|| {
+                CoreError::Validation(format!("passage '{passage_id}' does not exist"))
+            })?;
 
         let source_concepts: Vec<Concept> = self.concepts_for_passage(passage_id)?;
         let weights = semantic::load_retrieval_weights(&self.connection, "default");
@@ -433,7 +447,12 @@ impl Store {
 
         // 3. Semantic similarity candidates (neural GGUF embeddings or corpus-distributional vectors)
         let mut similar_meaning = Vec::new();
-        for hit in semantic::semantic_similar_passages(&self.connection, &source, other_books_only, cap * 2)? {
+        for hit in semantic::semantic_similar_passages(
+            &self.connection,
+            &source,
+            other_books_only,
+            cap * 2,
+        )? {
             if seen_rel_ids.contains(&hit.passage.id) {
                 continue;
             }
@@ -453,8 +472,10 @@ impl Store {
             } else {
                 "semantic-distributional-candidate"
             };
-            let concept_score = semantic::concept_overlap_score(&self.connection, &source.id, &hit.passage.id)?;
-            let hybrid = weights.vector_weight * hit.similarity + weights.concept_weight * concept_score;
+            let concept_score =
+                semantic::concept_overlap_score(&self.connection, &source.id, &hit.passage.id)?;
+            let hybrid =
+                weights.vector_weight * hit.similarity + weights.concept_weight * concept_score;
             similar_meaning.push(Reference {
                 passage: hit.passage,
                 concept_id: String::new(),
@@ -485,7 +506,8 @@ impl Store {
         sort_references(&mut similar_meaning);
 
         // 4. Lexical wording & shared phrase matches
-        let mut same_phrase = self.lexical_candidates(&source, other_books_only, &seen_rel_ids, &weights)?;
+        let mut same_phrase =
+            self.lexical_candidates(&source, other_books_only, &seen_rel_ids, &weights)?;
         self.apply_connection_feedback(&source, &mut same_phrase)?;
         sort_references(&mut same_phrase);
         same_phrase.truncate(cap);
@@ -618,14 +640,23 @@ impl Store {
                 let mut shared = focus_terms
                     .intersection(&candidate_terms)
                     .collect::<Vec<_>>();
-                shared.sort_by(|a, b| idf_weights[*b].total_cmp(&idf_weights[*a]).then_with(|| a.cmp(b)));
+                shared.sort_by(|a, b| {
+                    idf_weights[*b]
+                        .total_cmp(&idf_weights[*a])
+                        .then_with(|| a.cmp(b))
+                });
                 let shared_str = shared
                     .into_iter()
                     .take(6)
                     .map(|key| source_wording[key].as_str())
                     .collect::<Vec<_>>()
                     .join(", ");
-                Some((lex_score, shared_str, "CONTEXTUAL_TEXT_MATCH", "LEXICAL_WORDING"))
+                Some((
+                    lex_score,
+                    shared_str,
+                    "CONTEXTUAL_TEXT_MATCH",
+                    "LEXICAL_WORDING",
+                ))
             } else if !phrases.is_empty() {
                 let candidate_phrases = relevance::phrases(&candidate.text);
                 phrases
@@ -635,7 +666,12 @@ impl Store {
                     .map(|(phrase, rarity)| {
                         let lex_score =
                             0.11 + (phrase.len() - 2) as f64 * 0.045 + rarity.min(10.0) * 0.012;
-                        (lex_score, phrase.join(" "), "SHARED_PHRASE", "LEXICAL_PHRASE")
+                        (
+                            lex_score,
+                            phrase.join(" "),
+                            "SHARED_PHRASE",
+                            "LEXICAL_PHRASE",
+                        )
                     })
             } else {
                 None
@@ -644,7 +680,8 @@ impl Store {
             if let Some((lex_score, explanation, rel_type, channel)) = matched {
                 let c_score =
                     semantic::concept_overlap_score(&self.connection, &source.id, &candidate.id)?;
-                let v_score = semantic::pairwise_vector_similarity(&self.connection, source, &candidate);
+                let v_score =
+                    semantic::pairwise_vector_similarity(&self.connection, source, &candidate);
                 let combined = (lex_score * (0.6 + weights.lexical_weight)
                     + weights.concept_weight * c_score * 0.35
                     + weights.vector_weight * v_score * 0.25)

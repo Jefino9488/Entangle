@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.entangle.app.core.AppState
 import dev.entangle.app.core.EntangleViewModel
+import dev.entangle.app.diagnostics.DebugDiagnosticsSettingsSection
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -475,6 +476,7 @@ internal fun SettingsScreen(
                     showChevron = false,
                     onClick = {},
                 )
+                DebugDiagnosticsSettingsSection(onOpenSheet = { haptics.tap() })
             }
         }
     }

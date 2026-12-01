@@ -417,10 +417,7 @@ pub(crate) fn tag_sentence_disambiguated(sentence: &str) -> Vec<english_pos_tagg
     //    (e.g. "does not directly control ...", "may cause ...", "can inhibit ...").
     for idx in 0..tokens.len() {
         let is_aux = tokens[idx].pos.as_deref() == Some("MD")
-            || matches!(
-                tokens[idx].lemma.as_deref(),
-                Some("do" | "does" | "did")
-            )
+            || matches!(tokens[idx].lemma.as_deref(), Some("do" | "does" | "did"))
             || matches!(
                 tokens[idx].value.to_lowercase().as_str(),
                 "do" | "does" | "did"
@@ -454,12 +451,9 @@ pub(crate) fn tag_sentence_disambiguated(sentence: &str) -> Vec<english_pos_tagg
         }
     }
 
-    let has_finite_verb = tokens.iter().any(|t| {
-        matches!(
-            t.pos.as_deref(),
-            Some("VB" | "VBD" | "VBP" | "VBZ" | "MD")
-        )
-    });
+    let has_finite_verb = tokens
+        .iter()
+        .any(|t| matches!(t.pos.as_deref(), Some("VB" | "VBD" | "VBP" | "VBZ" | "MD")));
     if !has_finite_verb {
         // 2. If a clause/sentence still has no tagged finite verb, disambiguate a candidate
         //    plural-looking or -ed/-s token (NNS/JJ/NN) that is a valid WordNet verb and follows a nominal token.
@@ -471,7 +465,8 @@ pub(crate) fn tag_sentence_disambiguated(sentence: &str) -> Vec<english_pos_tagg
             let cur_pos = tokens[idx].pos.as_deref().unwrap_or("");
             let lower = tokens[idx].value.to_lowercase();
             let looks_inflected_verb = (cur_pos == "NNS" && lower.ends_with('s'))
-                || (matches!(cur_pos, "NN" | "JJ") && (lower.ends_with("ed") || lower.ends_with("es")));
+                || (matches!(cur_pos, "NN" | "JJ")
+                    && (lower.ends_with("ed") || lower.ends_with("es")));
             let followed_by_nominal = tokens.get(idx + 1).is_some_and(|next| {
                 next.pos.as_deref().is_some_and(|p| {
                     p.starts_with("NN")
@@ -555,9 +550,9 @@ fn has_nominal_pos(cand_tokens: &[String], pos_by_word: &BTreeMap<String, Vec<St
             .is_none_or(|tags| !tags.iter().all(|t| is_boundary_pos(t)))
     });
     let has_head = cand_tokens.iter().any(|tok| match pos_by_word.get(tok) {
-        Some(tags) => tags
-            .iter()
-            .any(|tag| tag.starts_with("NN") || tag.starts_with("JJ") || tag == "VBG" || tag == "CD"),
+        Some(tags) => tags.iter().any(|tag| {
+            tag.starts_with("NN") || tag.starts_with("JJ") || tag == "VBG" || tag == "CD"
+        }),
         None => true,
     });
     no_boundary && has_head
@@ -717,10 +712,7 @@ pub(crate) fn extract_semantic_candidates_cached(
     sentences: &[SentencePosTokens],
 ) -> Vec<SemanticCandidate> {
     crate::clause_extraction::extract_clause_candidates_cached(
-        text,
-        concepts,
-        predicates,
-        sentences,
+        text, concepts, predicates, sentences,
     )
 }
 

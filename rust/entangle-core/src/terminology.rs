@@ -4,8 +4,7 @@
 //! in SQLite as separate evidence layers and never overwrite observed book wording.
 use crate::concept_extraction::morphological_key;
 use crate::models::{
-    ConceptEquivalence, ConceptIdentity, PredicateRule, TerminologyMapping,
-    TerminologyMappingInput,
+    ConceptEquivalence, ConceptIdentity, PredicateRule, TerminologyMapping, TerminologyMappingInput,
 };
 use crate::{canonical_concept_name, fnv1a_64, CoreError, Store};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
@@ -129,10 +128,17 @@ pub(crate) fn resolve_concept_in_tx_fast(
             && !alias_norm.contains(' ')
         {
             let standalone_id = format!("c:{alias_norm}");
-            let mut exists_stmt = tx.prepare_cached("SELECT EXISTS(SELECT 1 FROM concepts WHERE id=?1)")?;
+            let mut exists_stmt =
+                tx.prepare_cached("SELECT EXISTS(SELECT 1 FROM concepts WHERE id=?1)")?;
             let exists: bool = exists_stmt.query_row([&standalone_id], |r| r.get(0))?;
             if exists && standalone_id != concept_id {
-                disambiguate_acronym_tx(tx, &standalone_id, &alias_norm, document_id, passage_text)?;
+                disambiguate_acronym_tx(
+                    tx,
+                    &standalone_id,
+                    &alias_norm,
+                    document_id,
+                    passage_text,
+                )?;
             }
         }
     }
@@ -256,10 +262,7 @@ pub(crate) fn link_concept_to_terminology_tx(
     provenance: &str,
     source_detail: &str,
 ) -> Result<(), CoreError> {
-    let id = format!(
-        "tm:{:016x}",
-        fnv1a_64(&[concept_id, system, code])
-    );
+    let id = format!("tm:{:016x}", fnv1a_64(&[concept_id, system, code]));
     tx.execute(
         "INSERT INTO terminology_mappings(id, concept_id, system, code, preferred_term, confidence, provenance, source_detail)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
@@ -335,7 +338,15 @@ pub(crate) fn upsert_equivalence_tx(
     )?;
     for (src, dst, kind) in pairs {
         let id = format!("eq:{:016x}", fnv1a_64(&[src, dst, kind]));
-        eq_stmt.execute(params![id, src, dst, kind, confidence.clamp(0.0, 1.0), provenance, evidence_note])?;
+        eq_stmt.execute(params![
+            id,
+            src,
+            dst,
+            kind,
+            confidence.clamp(0.0, 1.0),
+            provenance,
+            evidence_note
+        ])?;
     }
     Ok(())
 }
@@ -608,7 +619,12 @@ impl Store {
         }
         if !matches!(
             relation_kind,
-            "SYNONYM" | "ABBREVIATION" | "TERMINOLOGY_MATCH" | "MORPHOLOGICAL" | "BROADER" | "NARROWER"
+            "SYNONYM"
+                | "ABBREVIATION"
+                | "TERMINOLOGY_MATCH"
+                | "MORPHOLOGICAL"
+                | "BROADER"
+                | "NARROWER"
         ) {
             return Err(CoreError::Validation(format!(
                 "Invalid equivalence relation_kind '{relation_kind}'"
@@ -740,7 +756,11 @@ impl Store {
     pub fn terminology_entry_count(&self) -> Result<u32, CoreError> {
         let count: u32 = self
             .connection
-            .query_row("SELECT count(DISTINCT system || ':' || code) FROM terminology_entries", [], |r| r.get(0))
+            .query_row(
+                "SELECT count(DISTINCT system || ':' || code) FROM terminology_entries",
+                [],
+                |r| r.get(0),
+            )
             .optional()?
             .unwrap_or(0);
         Ok(count)

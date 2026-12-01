@@ -190,11 +190,19 @@ fn pause_from_another_connection_during_extraction_is_preserved() {
 fn large_passage_counts_are_fully_indexed() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(":memory:").unwrap();
-    register(&mut store, dir.path(), "long", &"Evidence.\n\n".repeat(10_001));
+    register(
+        &mut store,
+        dir.path(),
+        "long",
+        &"Evidence.\n\n".repeat(10_001),
+    );
     loop {
         let progress = store.process_document("long", 128).unwrap();
         assert!(progress.error.is_none());
-        if progress.state == "ready" { assert_eq!(progress.processed, 10_001); break }
+        if progress.state == "ready" {
+            assert_eq!(progress.processed, 10_001);
+            break;
+        }
     }
 }
 
@@ -208,25 +216,48 @@ fn pdf_page_checkpoint_survives_pause_reopen_duplicates_and_retry() {
     register_file(&mut store, &path, "book", "application/pdf");
     let first = vec!["First page about cells.".to_owned()];
     let second = vec!["Second page about cells.".to_owned(), "12".to_owned()];
-    assert_eq!(store.stage_pdf_pages("book", 0, 3, &first,"android-pdf-text-v1").unwrap().state, "extracting");
-    assert_eq!(store.stage_pdf_pages("book", 0, 3, &first,"android-pdf-text-v1").unwrap().total,1);
-    assert_eq!(store.process_document("book",32).unwrap().state, "extracting");
-    store.set_ingestion_paused("book",true).unwrap();
-    assert_eq!(store.stage_pdf_pages("book",1,3,&second,"android-pdf-text-v1").unwrap().state,"paused");
+    assert_eq!(
+        store
+            .stage_pdf_pages("book", 0, 3, &first, "android-pdf-text-v1")
+            .unwrap()
+            .state,
+        "extracting"
+    );
+    assert_eq!(
+        store
+            .stage_pdf_pages("book", 0, 3, &first, "android-pdf-text-v1")
+            .unwrap()
+            .total,
+        1
+    );
+    assert_eq!(
+        store.process_document("book", 32).unwrap().state,
+        "extracting"
+    );
+    store.set_ingestion_paused("book", true).unwrap();
+    assert_eq!(
+        store
+            .stage_pdf_pages("book", 1, 3, &second, "android-pdf-text-v1")
+            .unwrap()
+            .state,
+        "paused"
+    );
     drop(store);
-    let mut store=Store::open(&database).unwrap();
-    store.set_ingestion_paused("book",false).unwrap();
-    assert_eq!(store.pdf_extraction_cursor("book").unwrap().unwrap().1,1);
-    store.stage_pdf_pages("book",1,3,&second,"android-pdf-text-v1").unwrap();
-    let finished = store.process_document("book",32).unwrap();
-    assert_eq!(finished.state,"ready");
+    let mut store = Store::open(&database).unwrap();
+    store.set_ingestion_paused("book", false).unwrap();
+    assert_eq!(store.pdf_extraction_cursor("book").unwrap().unwrap().1, 1);
+    store
+        .stage_pdf_pages("book", 1, 3, &second, "android-pdf-text-v1")
+        .unwrap();
+    let finished = store.process_document("book", 32).unwrap();
+    assert_eq!(finished.state, "ready");
     assert!(finished.error.unwrap().contains("1 page"));
-    let passages=store.passages("book",None).unwrap();
-    assert_eq!(passages.len(),2);
-    assert_eq!(passages[1].page_number,Some(2));
-    assert_eq!(passages[1].extraction_method,"android-pdf-text-v1");
+    let passages = store.passages("book", None).unwrap();
+    assert_eq!(passages.len(), 2);
+    assert_eq!(passages[1].page_number, Some(2));
+    assert_eq!(passages[1].extraction_method, "android-pdf-text-v1");
     store.retry_document("book").unwrap();
-    assert_eq!(store.pdf_extraction_cursor("book").unwrap().unwrap().1,0);
+    assert_eq!(store.pdf_extraction_cursor("book").unwrap().unwrap().1, 0);
 }
 
 #[test]
@@ -385,7 +416,10 @@ fn pdf_extraction_keeps_actual_page_numbers() {
     let window = store.reading_window(&pages[0].id).unwrap();
     assert_eq!(window.len(), 2);
     assert_eq!(window[1].id, pages[1].id);
-    assert_eq!(store.reading_window(&pages[1].id).unwrap()[0].id, pages[0].id);
+    assert_eq!(
+        store.reading_window(&pages[1].id).unwrap()[0].id,
+        pages[0].id
+    );
     assert!(store.reading_window("missing").unwrap().is_empty());
     assert!(store.search("wrist drop", Some("pdf"), 5).unwrap()[0]
         .text
@@ -1852,19 +1886,30 @@ fn import_classifies_from_subject_titles_and_respects_manual_moves_and_removals(
     let mut store = Store::open(":memory:").unwrap();
     let id = "KD_Tripathi_Pharmacological_Classification_of_Drugs";
     register(&mut store, dir.path(), id, "Anatomy of the upper limb.");
-    assert_eq!(store.document(id).unwrap().category_id.as_deref(), Some("cat:medical:pharmacology"));
+    assert_eq!(
+        store.document(id).unwrap().category_id.as_deref(),
+        Some("cat:medical:pharmacology")
+    );
     store.create_category("shelf", "Favourites").unwrap();
     store.assign_category(id, Some("shelf")).unwrap();
     finish(&mut store, id);
-    assert_eq!(store.document(id).unwrap().category_id.as_deref(), Some("shelf"));
+    assert_eq!(
+        store.document(id).unwrap().category_id.as_deref(),
+        Some("shelf")
+    );
     store.assign_category(id, None).unwrap();
     store.classify_document(id).unwrap();
     assert!(store.document(id).unwrap().category_id.is_none());
 
-    let body = "First edition.\n\n".repeat(15) + &"Anatomy of the cranial nerve. The muscle, artery and vein pass through the plexus.\n\n".repeat(30);
+    let body = "First edition.\n\n".repeat(15)
+        + &"Anatomy of the cranial nerve. The muscle, artery and vein pass through the plexus.\n\n"
+            .repeat(30);
     register(&mut store, dir.path(), "volume", &body);
     finish(&mut store, "volume");
-    assert_eq!(store.document("volume").unwrap().category_id.as_deref(), Some("cat:medical:anatomy"));
+    assert_eq!(
+        store.document("volume").unwrap().category_id.as_deref(),
+        Some("cat:medical:anatomy")
+    );
 }
 
 #[test]
@@ -1896,7 +1941,12 @@ fn clause_level_negation_passive_voice_modality_and_nominalization_extract_accur
         "neuro_nominal",
         "The cerebellum contributes to the coordination of motor activity.",
     );
-    for id in ["neuro_clause", "neuro_passive", "neuro_modal", "neuro_nominal"] {
+    for id in [
+        "neuro_clause",
+        "neuro_passive",
+        "neuro_modal",
+        "neuro_nominal",
+    ] {
         finish(&mut store, id);
     }
 
@@ -1905,17 +1955,19 @@ fn clause_level_negation_passive_voice_modality_and_nominalization_extract_accur
         .unwrap();
 
     // Clause 1: negated CONTROLS; Clause 2: positive COORDINATES via anaphora ("it" -> cerebellum)
-    let controls_neg = search.semantic_assertions.iter().find(|a| {
-        a.document_id == "neuro_clause" && a.predicate == "CONTROLS"
-    });
+    let controls_neg = search
+        .semantic_assertions
+        .iter()
+        .find(|a| a.document_id == "neuro_clause" && a.predicate == "CONTROLS");
     assert!(
         controls_neg.is_some_and(|a| a.negated && a.modality == "asserted"),
         "expected negated CONTROLS on neuro_clause, got {:?}",
         search.semantic_assertions
     );
-    let coords_pos = search.semantic_assertions.iter().find(|a| {
-        a.document_id == "neuro_clause" && a.predicate == "COORDINATES"
-    });
+    let coords_pos = search
+        .semantic_assertions
+        .iter()
+        .find(|a| a.document_id == "neuro_clause" && a.predicate == "COORDINATES");
     assert!(
         coords_pos.is_some_and(|a| !a.negated && a.modality == "asserted"),
         "expected positive COORDINATES on neuro_clause (not poisoned by first clause negation), got {:?}",
@@ -1938,9 +1990,10 @@ fn clause_level_negation_passive_voice_modality_and_nominalization_extract_accur
     let ataxia_search = store
         .search_with_lens("ataxia", SearchLens::ConceptualClarity, None, 16)
         .unwrap();
-    let modal_causes = ataxia_search.semantic_assertions.iter().find(|a| {
-        a.document_id == "neuro_modal" && a.predicate == "CAUSES"
-    });
+    let modal_causes = ataxia_search
+        .semantic_assertions
+        .iter()
+        .find(|a| a.document_id == "neuro_modal" && a.predicate == "CAUSES");
     assert!(
         modal_causes.is_some_and(|a| a.modality == "possible" && a.object_id == "c:ataxia"),
         "expected modal passive CAUSES -> ataxia: {:?}",
@@ -2000,7 +2053,12 @@ fn terminology_adapter_links_variants_without_overwriting_source_text() {
 
     // Concept identity reveals separate terminology mapping & equivalence
     let identity = store.concept_identity("c:acute heart attack").unwrap();
-    assert_eq!(identity.concept.label, "heart attack".to_string().replace("heart attack", &identity.concept.label));
+    assert_eq!(
+        identity.concept.label,
+        "heart attack"
+            .to_string()
+            .replace("heart attack", &identity.concept.label)
+    );
     assert!(!identity.terminology_mappings.is_empty());
     assert!(identity
         .equivalences
@@ -2014,7 +2072,8 @@ fn terminology_adapter_links_variants_without_overwriting_source_text() {
     assert!(
         concept_refs
             .iter()
-            .any(|r| r.passage.document_id == "cardiology_text" && r.relationship_type == "EQUIVALENT_CONCEPT"),
+            .any(|r| r.passage.document_id == "cardiology_text"
+                && r.relationship_type == "EQUIVALENT_CONCEPT"),
         "expected terminology-linked concept reference, got {concept_refs:?}"
     );
 }
@@ -2056,7 +2115,10 @@ fn modality_differences_contradictions_and_ranked_concept_references_preserve_di
         .iter()
         .find(|r| r.passage.document_id == "source_possible")
         .expect("expected connection to source_possible");
-    assert_eq!(possible_ref.conflict_kind.as_deref(), Some("modality-difference"));
+    assert_eq!(
+        possible_ref.conflict_kind.as_deref(),
+        Some("modality-difference")
+    );
     assert_eq!(possible_ref.epistemic_status, "modality-difference");
     assert!(possible_ref.modality_note.is_some());
 
@@ -2065,12 +2127,17 @@ fn modality_differences_contradictions_and_ranked_concept_references_preserve_di
         .iter()
         .find(|r| r.passage.document_id == "source_negated")
         .expect("expected connection to source_negated");
-    assert_eq!(negated_ref.conflict_kind.as_deref(), Some("polarity-conflict"));
+    assert_eq!(
+        negated_ref.conflict_kind.as_deref(),
+        Some("polarity-conflict")
+    );
     assert_eq!(negated_ref.epistemic_status, "contradiction-candidate");
     assert_eq!(negated_ref.discovery_channel, "CONTRADICTION");
 
     // Agreeing assertions with slightly different claim_summary wording must NOT falsely flag graph has_conflict
-    let p_pos_id = store.passages("source_possible", None).unwrap()[0].id.clone();
+    let p_pos_id = store.passages("source_possible", None).unwrap()[0]
+        .id
+        .clone();
     store
         .save_inferred_assertion(&InferredAssertionInput {
             source_concept_name: "Alpha Wave".into(),
@@ -2187,9 +2254,13 @@ fn bibliographic_identifiers_citations_semantic_graph_filter_and_trails_work_end
     finish(&mut store, "citing_review");
 
     let cited_ids = store.document_identifiers("cited_paper").unwrap();
-    assert!(cited_ids.iter().any(|d| d.id_type == "DOI" && d.normalized_value == "10.1038/entangle-test-2026"));
+    assert!(cited_ids
+        .iter()
+        .any(|d| d.id_type == "DOI" && d.normalized_value == "10.1038/entangle-test-2026"));
 
-    let bib_refs = store.document_bibliographic_references("citing_review").unwrap();
+    let bib_refs = store
+        .document_bibliographic_references("citing_review")
+        .unwrap();
     assert!(
         bib_refs
             .iter()
@@ -2209,7 +2280,8 @@ fn bibliographic_identifiers_citations_semantic_graph_filter_and_trails_work_end
         grouped
             .bibliographic
             .iter()
-            .any(|r| r.passage.document_id == "cited_paper" && r.discovery_channel == "BIBLIOGRAPHIC"),
+            .any(|r| r.passage.document_id == "cited_paper"
+                && r.discovery_channel == "BIBLIOGRAPHIC"),
         "expected bibliographic channel connection to cited_paper, got {:?}",
         grouped.bibliographic
     );

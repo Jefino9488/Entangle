@@ -66,8 +66,12 @@ pub(crate) fn extract_clause_candidates_cached(
             if sentence.split_whitespace().count() < 4 {
                 continue;
             }
-            let tagged =
-                tag_with_offsets_from_tokens(text, cached.sent_start, cached.sent_end, &cached.tokens);
+            let tagged = tag_with_offsets_from_tokens(
+                text,
+                cached.sent_start,
+                cached.sent_end,
+                &cached.tokens,
+            );
             process_sentence_clauses(
                 text,
                 cached.sent_start,
@@ -116,157 +120,150 @@ fn process_sentence_clauses(
     let mut prev_clause_subject: Option<&Keyphrase> = None;
 
     for clause in clauses {
-            let raw_clause = &text[clause.start..clause.end];
-            if raw_clause.split_whitespace().count() < 3 {
-                continue;
-            }
-            let leading_ws = raw_clause.len() - raw_clause.trim_start().len();
-            let trailing_ws = raw_clause.len() - raw_clause.trim_end().len();
-            let quote_start = clause.start + leading_ws;
-            let quote_end = clause.end - trailing_ws;
-            if quote_start >= quote_end {
-                continue;
-            }
-            let clause_quote = &text[quote_start..quote_end];
-            let clause_tokens: Vec<&TaggedSpan> = tagged
-                .iter()
-                .filter(|t| t.start >= clause.start && t.end <= clause.end)
-                .collect();
+        let raw_clause = &text[clause.start..clause.end];
+        if raw_clause.split_whitespace().count() < 3 {
+            continue;
+        }
+        let leading_ws = raw_clause.len() - raw_clause.trim_start().len();
+        let trailing_ws = raw_clause.len() - raw_clause.trim_end().len();
+        let quote_start = clause.start + leading_ws;
+        let quote_end = clause.end - trailing_ws;
+        if quote_start >= quote_end {
+            continue;
+        }
+        let clause_quote = &text[quote_start..quote_end];
+        let clause_tokens: Vec<&TaggedSpan> = tagged
+            .iter()
+            .filter(|t| t.start >= clause.start && t.end <= clause.end)
+            .collect();
 
-            let mut present: Vec<(usize, usize, &Keyphrase)> = concepts
-                .iter()
-                .flat_map(|concept| {
-                    concept
-                        .mentions
+        let mut present: Vec<(usize, usize, &Keyphrase)> = concepts
+            .iter()
+            .flat_map(|concept| {
+                concept
+                    .mentions
+                    .iter()
+                    .map(move |&(s, e)| (s as usize, e as usize, concept))
+            })
+            .filter(|(s, e, _)| *s >= clause.start && *e <= clause.end)
+            .collect();
+        present.sort_by_key(|(s, e, _)| (*s, std::cmp::Reverse(*e)));
+
+        let mut deduped: Vec<(usize, usize, &Keyphrase)> = Vec::with_capacity(present.len());
+        for item in present {
+            if let Some(last) = deduped.last() {
+                if item.0 < last.1 {
+                    continue;
+                }
+            }
+            deduped.push(item);
+        }
+
+        // POS-driven anaphora carryover: if clause begins with PRP / DT / WDT before the verb
+        // (e.g. "... , but it coordinates voluntary movement"), bind it to previous clause subject.
+        let mut virtual_subject_inserted = false;
+        if let Some(prev_subj) = prev_clause_subject {
+            if let Some((pron_start, pron_end)) = leading_anaphora_token(&clause_tokens) {
+                let has_mention_before_pron =
+                    deduped.first().is_some_and(|(s, _, _)| *s <= pron_end);
+                if !has_mention_before_pron && !deduped.is_empty() {
+                    deduped.insert(0, (pron_start, pron_end, prev_subj));
+                    virtual_subject_inserted = true;
+                }
+            }
+        }
+        if !virtual_subject_inserted {
+            if let Some((_, _, first_concept)) = deduped.first() {
+                prev_clause_subject = Some(*first_concept);
+            }
+        }
+
+        if deduped.len() < 2 {
+            continue;
+        }
+
+        let (clause_modality, condition_text) =
+            detect_clause_modality(clause_quote, &clause_tokens);
+        let mut seen_pairs: Vec<(String, String, String)> = Vec::new();
+
+        for i in 0..deduped.len() - 1 {
+            let (s_start, s_end, subj_cand) = deduped[i];
+            for j in (i + 1)..deduped.len() {
+                let (o_start, _, obj_cand) = deduped[j];
+                if subj_cand.canonical == obj_cand.canonical || s_end >= o_start {
+                    continue;
+                }
+                let between_tokens: Vec<&TaggedSpan> = tagged
+                    .iter()
+                    .filter(|t| t.start >= s_end && t.end <= o_start && !is_punct_tag(&t.pos))
+                    .collect();
+                if between_tokens.len() > 16 {
+                    break;
+                }
+
+                // Support coordinated objects ("X causes Y and Z") OR bridging through a nominalized
+                // predicate phrase (e.g. "X contributes to [the coordination of] Y").
+                let span_tokens: Vec<&TaggedSpan> = if j > i + 1 {
+                    let (_, prev_obj_end, prev_obj) = deduped[j - 1];
+                    let coord_tokens: Vec<&TaggedSpan> = tagged
                         .iter()
-                        .map(move |&(s, e)| (s as usize, e as usize, concept))
-                })
-                .filter(|(s, e, _)| *s >= clause.start && *e <= clause.end)
-                .collect();
-            present.sort_by_key(|(s, e, _)| (*s, std::cmp::Reverse(*e)));
-
-            let mut deduped: Vec<(usize, usize, &Keyphrase)> = Vec::with_capacity(present.len());
-            for item in present {
-                if let Some(last) = deduped.last() {
-                    if item.0 < last.1 {
-                        continue;
-                    }
-                }
-                deduped.push(item);
-            }
-
-            // POS-driven anaphora carryover: if clause begins with PRP / DT / WDT before the verb
-            // (e.g. "... , but it coordinates voluntary movement"), bind it to previous clause subject.
-            let mut virtual_subject_inserted = false;
-            if let Some(prev_subj) = prev_clause_subject {
-                if let Some((pron_start, pron_end)) = leading_anaphora_token(&clause_tokens) {
-                    let has_mention_before_pron =
-                        deduped.first().is_some_and(|(s, _, _)| *s <= pron_end);
-                    if !has_mention_before_pron && !deduped.is_empty() {
-                        deduped.insert(0, (pron_start, pron_end, prev_subj));
-                        virtual_subject_inserted = true;
-                    }
-                }
-            }
-            if !virtual_subject_inserted {
-                if let Some((_, _, first_concept)) = deduped.first() {
-                    prev_clause_subject = Some(*first_concept);
-                }
-            }
-
-            if deduped.len() < 2 {
-                continue;
-            }
-
-            let (clause_modality, condition_text) =
-                detect_clause_modality(clause_quote, &clause_tokens);
-            let mut seen_pairs: Vec<(String, String, String)> = Vec::new();
-
-            for i in 0..deduped.len() - 1 {
-                let (s_start, s_end, subj_cand) = deduped[i];
-                for j in (i + 1)..deduped.len() {
-                    let (o_start, _, obj_cand) = deduped[j];
-                    if subj_cand.canonical == obj_cand.canonical || s_end >= o_start {
-                        continue;
-                    }
-                    let between_tokens: Vec<&TaggedSpan> = tagged
-                        .iter()
-                        .filter(|t| t.start >= s_end && t.end <= o_start && !is_punct_tag(&t.pos))
+                        .filter(|t| {
+                            t.start >= prev_obj_end && t.end <= o_start && !is_punct_tag(&t.pos)
+                        })
                         .collect();
-                    if between_tokens.len() > 16 {
-                        break;
-                    }
-
-                    // Support coordinated objects ("X causes Y and Z") OR bridging through a nominalized
-                    // predicate phrase (e.g. "X contributes to [the coordination of] Y").
-                    let span_tokens: Vec<&TaggedSpan> = if j > i + 1 {
-                        let (_, prev_obj_end, prev_obj) = deduped[j - 1];
-                        let coord_tokens: Vec<&TaggedSpan> = tagged
+                    let is_coord = coord_tokens.len() <= 1
+                        && coord_tokens.first().is_none_or(|t| t.pos == "CC");
+                    let prev_is_nominal_pred =
+                        is_nominal_predicate_concept(&prev_obj.canonical, predicates)
+                            && coord_tokens.first().is_some_and(|t| t.pos == "IN");
+                    if prev_is_nominal_pred {
+                        between_tokens
+                    } else if is_coord {
+                        let first_obj_start = deduped[i + 1].0;
+                        tagged
                             .iter()
                             .filter(|t| {
-                                t.start >= prev_obj_end
-                                    && t.end <= o_start
+                                t.start >= s_end
+                                    && t.end <= first_obj_start
                                     && !is_punct_tag(&t.pos)
                             })
-                            .collect();
-                        let is_coord = coord_tokens.len() <= 1
-                            && coord_tokens
-                                .first()
-                                .is_none_or(|t| t.pos == "CC");
-                        let prev_is_nominal_pred =
-                            is_nominal_predicate_concept(&prev_obj.canonical, predicates)
-                                && coord_tokens.first().is_some_and(|t| t.pos == "IN");
-                        if prev_is_nominal_pred {
-                            between_tokens
-                        } else if is_coord {
-                            let first_obj_start = deduped[i + 1].0;
-                            tagged
-                                .iter()
-                                .filter(|t| {
-                                    t.start >= s_end
-                                        && t.end <= first_obj_start
-                                        && !is_punct_tag(&t.pos)
-                                })
-                                .collect()
-                        } else {
-                            break;
-                        }
+                            .collect()
                     } else {
-                        between_tokens
-                    };
+                        break;
+                    }
+                } else {
+                    between_tokens
+                };
 
-                    if let Some((pred, passive, negated)) = match_predicate_pos(
-                        &clause_tokens,
-                        s_start,
-                        &span_tokens,
-                        predicates,
-                    ) {
-                        let (final_subj, final_obj) = if passive {
-                            (&obj_cand.canonical, &subj_cand.canonical)
-                        } else {
-                            (&subj_cand.canonical, &obj_cand.canonical)
-                        };
-                        let key = (final_subj.clone(), pred.clone(), final_obj.clone());
-                        if !seen_pairs.contains(&key) {
-                            seen_pairs.push(key);
-                            out.push(SemanticCandidate {
-                                subject_canonical: final_subj.clone(),
-                                predicate: pred,
-                                object_canonical: final_obj.clone(),
-                                negated,
-                                modality: clause_modality.clone(),
-                                condition_text: condition_text.clone(),
-                                sentence_quote: clause_quote.to_string(),
-                                quote_start: quote_start as u32,
-                                quote_end: quote_end as u32,
-                                passive_normalized: passive,
-                            });
-                        }
+                if let Some((pred, passive, negated)) =
+                    match_predicate_pos(&clause_tokens, s_start, &span_tokens, predicates)
+                {
+                    let (final_subj, final_obj) = if passive {
+                        (&obj_cand.canonical, &subj_cand.canonical)
+                    } else {
+                        (&subj_cand.canonical, &obj_cand.canonical)
+                    };
+                    let key = (final_subj.clone(), pred.clone(), final_obj.clone());
+                    if !seen_pairs.contains(&key) {
+                        seen_pairs.push(key);
+                        out.push(SemanticCandidate {
+                            subject_canonical: final_subj.clone(),
+                            predicate: pred,
+                            object_canonical: final_obj.clone(),
+                            negated,
+                            modality: clause_modality.clone(),
+                            condition_text: condition_text.clone(),
+                            sentence_quote: clause_quote.to_string(),
+                            quote_start: quote_start as u32,
+                            quote_end: quote_end as u32,
+                            passive_normalized: passive,
+                        });
                     }
                 }
             }
         }
     }
+}
 
 fn tag_with_offsets_from_tokens(
     text: &str,
@@ -326,7 +323,10 @@ fn tag_with_offsets_from_tokens(
 }
 
 fn is_punct_tag(pos: &str) -> bool {
-    matches!(pos, "." | "," | ":" | "(" | ")" | "``" | "''" | "-LRB-" | "-RRB-")
+    matches!(
+        pos,
+        "." | "," | ":" | "(" | ")" | "``" | "''" | "-LRB-" | "-RRB-"
+    )
 }
 
 fn split_sentence_into_clauses(
@@ -349,16 +349,16 @@ fn split_sentence_into_clauses(
         let tok = &tagged[i];
         if tok.lower == "," {
             if let Some(next) = tagged.get(i + 1) {
-                let is_clause_intro = matches!(
-                    next.pos.as_str(),
-                    "CC" | "IN" | "WDT" | "WP" | "WRB"
-                ) || (next.pos == "RB" && next.lemma == "not");
+                let is_clause_intro =
+                    matches!(next.pos.as_str(), "CC" | "IN" | "WDT" | "WP" | "WRB")
+                        || (next.pos == "RB" && next.lemma == "not");
                 if is_clause_intro {
                     // For `, and ...`, only split if RHS contains a verb/modal/negation
                     if next.pos == "CC" && next.lower == "and" || next.lower == "or" {
-                        let rhs_has_verb = tagged[i + 1..].iter().take(6).any(|t| {
-                            t.pos.starts_with("VB") || t.pos == "MD" || t.lemma == "not"
-                        });
+                        let rhs_has_verb = tagged[i + 1..]
+                            .iter()
+                            .take(6)
+                            .any(|t| t.pos.starts_with("VB") || t.pos == "MD" || t.lemma == "not");
                         if rhs_has_verb {
                             split_points.push(tok.end);
                         }
@@ -418,9 +418,7 @@ fn split_sentence_into_clauses(
 }
 
 fn leading_anaphora_token(clause_tokens: &[&TaggedSpan]) -> Option<(usize, usize)> {
-    let mut iter = clause_tokens
-        .iter()
-        .filter(|t| !is_punct_tag(&t.pos));
+    let mut iter = clause_tokens.iter().filter(|t| !is_punct_tag(&t.pos));
     let first = iter.next()?;
     let candidate = if matches!(first.pos.as_str(), "CC" | "IN" | "RB") {
         iter.next()?
@@ -437,7 +435,9 @@ fn leading_anaphora_token(clause_tokens: &[&TaggedSpan]) -> Option<(usize, usize
 fn detect_clause_modality(clause_quote: &str, clause_tokens: &[&TaggedSpan]) -> (String, String) {
     // Check subordinating conditional clause (`IN` at start or before a comma, like `if`/`unless`)
     if let Some(first_word) = clause_tokens.iter().find(|t| !is_punct_tag(&t.pos)) {
-        if first_word.pos == "IN" && matches!(first_word.lower.as_str(), "if" | "unless" | "provided") {
+        if first_word.pos == "IN"
+            && matches!(first_word.lower.as_str(), "if" | "unless" | "provided")
+        {
             let cond: String = clause_quote.trim().chars().take(120).collect();
             return ("conditional".to_string(), cond);
         }
@@ -487,9 +487,10 @@ fn match_predicate_pos(
         .iter()
         .rfind(|t| t.end <= subj_start && !is_punct_tag(&t.pos))
         .is_some_and(|t| is_negation_token(t, None));
-    let between_neg = between_tokens.iter().enumerate().any(|(idx, t)| {
-        is_negation_token(t, between_tokens.get(idx + 1).copied())
-    });
+    let between_neg = between_tokens
+        .iter()
+        .enumerate()
+        .any(|(idx, t)| is_negation_token(t, between_tokens.get(idx + 1).copied()));
     let negated = pre_neg || between_neg;
 
     // 1. Structural passive detection using POS tags:
@@ -523,7 +524,10 @@ fn is_negation_token(tok: &TaggedSpan, next: Option<&TaggedSpan>) -> bool {
     matches!(
         tok.lemma.as_str(),
         "not" | "no" | "never" | "without" | "neither" | "nor"
-    ) || matches!(tok.lower.as_str(), "cannot" | "lacks" | "lack" | "fails" | "failed" | "unable")
+    ) || matches!(
+        tok.lower.as_str(),
+        "cannot" | "lacks" | "lack" | "fails" | "failed" | "unable"
+    )
 }
 
 fn is_nominal_predicate_concept(canonical: &str, predicates: &[CanonicalPredicate]) -> bool {
@@ -591,10 +595,7 @@ fn build_canonical_predicates(
     let stemmer = english_stemmer();
 
     let mut push_entry = |surface: &str, canonical: &str| {
-        let lemma_tokens: Vec<String> = surface
-            .unicode_words()
-            .map(lemmatize_verb)
-            .collect();
+        let lemma_tokens: Vec<String> = surface.unicode_words().map(lemmatize_verb).collect();
         if lemma_tokens.is_empty() {
             return;
         }

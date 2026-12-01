@@ -624,7 +624,11 @@ impl From<core::GroupedReferences> for GroupedReferencesRecord {
         Self {
             source_passage: g.source_passage.into(),
             source_concepts: g.source_concepts.into_iter().map(Into::into).collect(),
-            related_relationships: g.related_relationships.into_iter().map(Into::into).collect(),
+            related_relationships: g
+                .related_relationships
+                .into_iter()
+                .map(Into::into)
+                .collect(),
             same_concept: g.same_concept.into_iter().map(Into::into).collect(),
             similar_meaning: g.similar_meaning.into_iter().map(Into::into).collect(),
             same_phrase: g.same_phrase.into_iter().map(Into::into).collect(),
@@ -1146,14 +1150,46 @@ impl Engine {
     pub fn backfill_passage_assertions(&self, limit: u32) -> Result<u32, EngineError> {
         Ok(self.lock()?.backfill_passage_assertions(limit)?)
     }
-    pub fn pdf_extraction_cursor(&self, document_id: String) -> Result<Option<PdfExtractionCursor>, EngineError> {
-        Ok(self.lock()?.pdf_extraction_cursor(&document_id)?.map(|(local_path,next_page)| PdfExtractionCursor {local_path, next_page}))
+    pub fn pdf_extraction_cursor(
+        &self,
+        document_id: String,
+    ) -> Result<Option<PdfExtractionCursor>, EngineError> {
+        Ok(self
+            .lock()?
+            .pdf_extraction_cursor(&document_id)?
+            .map(|(local_path, next_page)| PdfExtractionCursor {
+                local_path,
+                next_page,
+            }))
     }
-    pub fn stage_pdf_pages(&self, document_id: String, first: u32, page_count: u32, pages: Vec<String>) -> Result<IngestionProgress, EngineError> {
-        Ok(self.lock()?.stage_pdf_pages(&document_id, first, page_count, &pages, "android-pdf-text-v1")?.into())
+    pub fn stage_pdf_pages(
+        &self,
+        document_id: String,
+        first: u32,
+        page_count: u32,
+        pages: Vec<String>,
+    ) -> Result<IngestionProgress, EngineError> {
+        Ok(self
+            .lock()?
+            .stage_pdf_pages(
+                &document_id,
+                first,
+                page_count,
+                &pages,
+                "android-pdf-text-v1",
+            )?
+            .into())
     }
-    pub fn fail_pdf_extraction(&self, document_id: String, first: u32, message: String) -> Result<IngestionProgress, EngineError> {
-        Ok(self.lock()?.fail_pdf_extraction(&document_id, first, &message)?.into())
+    pub fn fail_pdf_extraction(
+        &self,
+        document_id: String,
+        first: u32,
+        message: String,
+    ) -> Result<IngestionProgress, EngineError> {
+        Ok(self
+            .lock()?
+            .fail_pdf_extraction(&document_id, first, &message)?
+            .into())
     }
 
     pub fn process_document(
@@ -1608,7 +1644,10 @@ impl Engine {
         Ok(())
     }
 
-    pub fn concept_identity(&self, concept_id: String) -> Result<ConceptIdentityRecord, EngineError> {
+    pub fn concept_identity(
+        &self,
+        concept_id: String,
+    ) -> Result<ConceptIdentityRecord, EngineError> {
         Ok(self.lock()?.concept_identity(&concept_id)?.into())
     }
 

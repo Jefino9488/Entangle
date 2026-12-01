@@ -9,7 +9,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let database = directory.path().join("library.sqlite");
         let mut store = Store::open(&database)?;
         store.apply_domain_profile("medical")?;
-        let title = path.file_name().ok_or("missing file name")?.to_string_lossy().into_owned();
+        let title = path
+            .file_name()
+            .ok_or("missing file name")?
+            .to_string_lossy()
+            .into_owned();
         let started = Instant::now();
         store.register(&Document {
             id: "book".into(),
@@ -28,17 +32,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })?;
         let final_state = loop {
             let progress = store.process_document("book", 64)?;
-            if matches!(progress.state.as_str(), "ready" | "failed") { break progress; }
+            if matches!(progress.state.as_str(), "ready" | "failed") {
+                break progress;
+            }
         };
         let elapsed = started.elapsed();
         let category_id = store.documents()?.pop().and_then(|doc| doc.category_id);
-        let category = store.categories()?.into_iter().find(|cat| Some(&cat.id) == category_id.as_ref()).map(|cat| cat.name);
+        let category = store
+            .categories()?
+            .into_iter()
+            .find(|cat| Some(&cat.id) == category_id.as_ref())
+            .map(|cat| cat.name);
         drop(store);
-        println!("{}", serde_json::json!({
-            "file":title, "source_mib":path.metadata()?.len()/1048576, "state":final_state.state,
-            "passages":final_state.processed, "seconds":elapsed.as_secs_f64(),
-            "index_mib":database.metadata()?.len()/1048576, "category":category, "note":final_state.error,
-        }));
+        println!(
+            "{}",
+            serde_json::json!({
+                "file":title, "source_mib":path.metadata()?.len()/1048576, "state":final_state.state,
+                "passages":final_state.processed, "seconds":elapsed.as_secs_f64(),
+                "index_mib":database.metadata()?.len()/1048576, "category":category, "note":final_state.error,
+            })
+        );
     }
     Ok(())
 }

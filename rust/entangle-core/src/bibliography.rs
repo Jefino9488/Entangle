@@ -1,6 +1,9 @@
 //! Bibliographic identifier extraction, structured citation parsing (`im-identifiers` + `biblib`),
 //! and cross-library scholarly citation linking.
-use crate::models::{BibliographicReference, DocumentIdentifier, Passage, Reference, ReferenceEvidence, ScoreBreakdown};
+use crate::models::{
+    BibliographicReference, DocumentIdentifier, Passage, Reference, ReferenceEvidence,
+    ScoreBreakdown,
+};
 use crate::{fnv1a_64, passage_row, CoreError, Store, PASSAGE_COLUMNS, PASSAGE_JOIN};
 use im_identifiers::extract_all;
 use regex::Regex;
@@ -111,7 +114,11 @@ pub(crate) fn index_passage_bibliography_tx(
     } else {
         Vec::new()
     };
-    let has_pmid_marker = has_digits && text.as_bytes().windows(4).any(|w| w.eq_ignore_ascii_case(b"pmid"));
+    let has_pmid_marker = has_digits
+        && text
+            .as_bytes()
+            .windows(4)
+            .any(|w| w.eq_ignore_ascii_case(b"pmid"));
     let pmids: Vec<(String, usize, usize)> = if has_pmid_marker {
         pmid_regex()
             .captures_iter(text)
@@ -148,7 +155,8 @@ pub(crate) fn index_passage_bibliography_tx(
                 "arxiv" => "ARXIV",
                 _ => continue,
             };
-            changed |= upsert_document_identifier_tx(tx, document_id, kind, &id.value, "extracted")?;
+            changed |=
+                upsert_document_identifier_tx(tx, document_id, kind, &id.value, "extracted")?;
         }
         for (pmid, _, _) in &pmids {
             changed |= upsert_document_identifier_tx(tx, document_id, "PMID", pmid, "extracted")?;
@@ -174,7 +182,11 @@ pub(crate) fn index_passage_bibliography_tx(
                     Some(
                         cit.authors
                             .iter()
-                            .map(|a| format!("{} {}", a.given_name.as_deref().unwrap_or(""), a.name).trim().to_string())
+                            .map(|a| {
+                                format!("{} {}", a.given_name.as_deref().unwrap_or(""), a.name)
+                                    .trim()
+                                    .to_string()
+                            })
                             .collect::<Vec<_>>()
                             .join(", "),
                     )
@@ -184,7 +196,12 @@ pub(crate) fn index_passage_bibliography_tx(
                     .get("isbn")
                     .and_then(|v| v.first())
                     .map(|s| s.as_str())
-                    .or_else(|| cit.extra_fields.get("ISBN").and_then(|v| v.first()).map(|s| s.as_str()));
+                    .or_else(|| {
+                        cit.extra_fields
+                            .get("ISBN")
+                            .and_then(|v| v.first())
+                            .map(|s| s.as_str())
+                    });
                 changed |= insert_bib_reference_tx(
                     tx,
                     document_id,
@@ -237,7 +254,8 @@ pub(crate) fn index_passage_bibliography_tx(
                 "arxiv" => (None, None, Some(id.value.as_str())),
                 _ => (None, None, None),
             };
-            let snippet = surrounding_sentence(text, id.start_index as usize, id.end_index as usize);
+            let snippet =
+                surrounding_sentence(text, id.start_index as usize, id.end_index as usize);
             changed |= insert_bib_reference_tx(
                 tx,
                 document_id,
@@ -413,7 +431,14 @@ pub(crate) fn upsert_document_identifier_tx(
         "INSERT OR IGNORE INTO document_identifiers(id, document_id, id_type, id_value, normalized_value, source)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
     )?;
-    let changed = stmt.execute(params![id, document_id, id_type, id_value.trim(), norm, source])?;
+    let changed = stmt.execute(params![
+        id,
+        document_id,
+        id_type,
+        id_value.trim(),
+        norm,
+        source
+    ])?;
     Ok(changed > 0)
 }
 
@@ -486,9 +511,8 @@ pub(crate) fn resolve_bibliographic_links_tx(tx: &Transaction<'_>) -> Result<u32
     let mut id_lookup: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
     let mut title_lookup: Vec<(String, BTreeSet<String>)> = Vec::new();
     {
-        let mut stmt = tx.prepare(
-            "SELECT document_id, id_type, normalized_value FROM document_identifiers",
-        )?;
+        let mut stmt =
+            tx.prepare("SELECT document_id, id_type, normalized_value FROM document_identifiers")?;
         let rows = stmt
             .query_map([], |r| {
                 Ok((
@@ -556,11 +580,7 @@ pub(crate) fn resolve_bibliographic_links_tx(tx: &Transaction<'_>) -> Result<u32
             if let Some(val) = opt_val {
                 if let Some(docs) = id_lookup.get(&(id_type.to_string(), val.to_string())) {
                     if let Some(target_doc) = docs.iter().find(|d| *d != &source_doc) {
-                        matched = Some((
-                            target_doc.clone(),
-                            format!("identifier:{id_type}"),
-                            0.98,
-                        ));
+                        matched = Some((target_doc.clone(), format!("identifier:{id_type}"), 0.98));
                         break;
                     }
                 }
@@ -818,13 +838,9 @@ impl Store {
                     cit.authors
                         .iter()
                         .map(|a| {
-                            format!(
-                                "{} {}",
-                                a.given_name.as_deref().unwrap_or(""),
-                                a.name
-                            )
-                            .trim()
-                            .to_string()
+                            format!("{} {}", a.given_name.as_deref().unwrap_or(""), a.name)
+                                .trim()
+                                .to_string()
                         })
                         .collect::<Vec<_>>()
                         .join(", "),
@@ -835,7 +851,12 @@ impl Store {
                 .get("isbn")
                 .and_then(|v| v.first())
                 .map(|s| s.as_str())
-                .or_else(|| cit.extra_fields.get("ISBN").and_then(|v| v.first()).map(|s| s.as_str()));
+                .or_else(|| {
+                    cit.extra_fields
+                        .get("ISBN")
+                        .and_then(|v| v.first())
+                        .map(|s| s.as_str())
+                });
             insert_bib_reference_tx(
                 &tx,
                 document_id,
@@ -858,7 +879,10 @@ impl Store {
         Ok(count)
     }
 
-    pub fn document_identifiers(&self, document_id: &str) -> Result<Vec<DocumentIdentifier>, CoreError> {
+    pub fn document_identifiers(
+        &self,
+        document_id: &str,
+    ) -> Result<Vec<DocumentIdentifier>, CoreError> {
         let mut stmt = self.connection.prepare(
             "SELECT id, document_id, id_type, id_value, normalized_value, source
              FROM document_identifiers WHERE document_id = ?1 ORDER BY id_type, id_value",

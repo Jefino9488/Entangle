@@ -172,14 +172,16 @@ impl GraphProjection {
             let mut stmt = connection.prepare(
                 "SELECT canonical_predicate, opposite_predicate FROM predicate_rules WHERE opposite_predicate IS NOT NULL",
             )?;
-            let rows = stmt.query_map([], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            })?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
             for row in rows {
                 let (canon, opp) = row?;
                 let c = canon.trim().to_uppercase();
                 let o = opp.trim().to_uppercase();
-                opposing_predicates.entry(c.clone()).or_default().insert(o.clone());
+                opposing_predicates
+                    .entry(c.clone())
+                    .or_default()
+                    .insert(o.clone());
                 opposing_predicates.entry(o).or_default().insert(c);
             }
         }
@@ -559,12 +561,16 @@ impl GraphProjection {
                             || allowed_types.contains(e.weight().relationship_type.as_str()))
                 })
                 .min_by(|a, b| {
-                    let cost_a = if a.weight().relationship_type == RelationshipType::CoOccursWith.as_str() {
+                    let cost_a = if a.weight().relationship_type
+                        == RelationshipType::CoOccursWith.as_str()
+                    {
                         a.weight().traversal_cost * 2.5
                     } else {
                         a.weight().traversal_cost
                     };
-                    let cost_b = if b.weight().relationship_type == RelationshipType::CoOccursWith.as_str() {
+                    let cost_b = if b.weight().relationship_type
+                        == RelationshipType::CoOccursWith.as_str()
+                    {
                         b.weight().traversal_cost * 2.5
                     } else {
                         b.weight().traversal_cost

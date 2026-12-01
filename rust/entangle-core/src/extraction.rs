@@ -8,7 +8,6 @@ use scraper::{Html, Selector};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 
-
 const CHUNK_CHARACTERS: usize = 1600;
 
 #[derive(Debug)]
@@ -36,7 +35,12 @@ pub(crate) fn visit_pdf_pages(
     let mapped = unsafe { memmap2::Mmap::map(&file)? };
     let options = lopdf::LoadOptions::with_filter(|id, object| {
         if let Ok(stream) = object.as_stream_mut() {
-            if stream.dict.get(b"Subtype").and_then(lopdf::Object::as_name).is_ok_and(|value| value == b"Image") {
+            if stream
+                .dict
+                .get(b"Subtype")
+                .and_then(lopdf::Object::as_name)
+                .is_ok_and(|value| value == b"Image")
+            {
                 // Keep the referenced XObject and its dictionary. The text interpreter
                 // follows Do operations; image pixels must never become content operators.
                 stream.dict.remove(b"Filter");
@@ -49,12 +53,16 @@ pub(crate) fn visit_pdf_pages(
     let mut doc = lopdf::Document::load_mem_with_options(&mapped, options).map_err(processing)?;
     drop(mapped);
     if doc.is_encrypted() {
-        return Err(CoreError::Processing("Unlock this PDF before importing it for indexing.".into()));
+        return Err(CoreError::Processing(
+            "Unlock this PDF before importing it for indexing.".into(),
+        ));
     }
     normalize_font_cmap_names(&mut doc);
     let pages = doc.get_pages();
     let total = u32::try_from(pages.len()).map_err(processing)?;
-    if total == 0 { return Err(CoreError::Processing("This PDF has no pages.".into())); }
+    if total == 0 {
+        return Err(CoreError::Processing("This PDF has no pages.".into()));
+    }
     let mut use_simple_decoder = false;
     for &page in pages.keys().skip(first as usize) {
         let mut text = String::new();
@@ -62,9 +70,12 @@ pub(crate) fn visit_pdf_pages(
             let mut output = pdf_extract::PlainTextOutput::new(&mut text);
             // Some CJK font encodings are rejected by pdf-extract. lopdf has its
             // own text decoder and can still expose the page's encoded text layer.
-            use_simple_decoder = !matches!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-                || pdf_extract::output_doc_page(&doc, &mut output, page)
-            )), Ok(Ok(())));
+            use_simple_decoder = !matches!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    pdf_extract::output_doc_page(&doc, &mut output, page)
+                })),
+                Ok(Ok(()))
+            );
         }
         if use_simple_decoder {
             text.clear();
@@ -77,11 +88,19 @@ pub(crate) fn visit_pdf_pages(
             }
             // A full-page scan can contain an unmapped overlay font. Keep whatever
             // text is decodable; a purely textual page with a decoder error is reported.
-            if text.is_empty() && doc.get_page_images(pages[&page]).is_ok_and(|images| images.is_empty()) {
-                if let Some(error) = decode_error { return Err(processing(error)); }
+            if text.is_empty()
+                && doc
+                    .get_page_images(pages[&page])
+                    .is_ok_and(|images| images.is_empty())
+            {
+                if let Some(error) = decode_error {
+                    return Err(processing(error));
+                }
             }
         }
-        if !visit(page, total, text)? { break; }
+        if !visit(page, total, text)? {
+            break;
+        }
     }
     Ok(())
 }
@@ -90,28 +109,54 @@ pub(crate) fn visit_pdf_pages(
 /// header requires a literal name. Both Rust decoders then lose the mapping.
 /// Normalize only that declaration in the in-memory parser copy.
 fn normalize_font_cmap_names(doc: &mut lopdf::Document) {
-    let maps: std::collections::BTreeSet<_> = doc.objects.values().filter_map(|object| {
-        object.as_dict().ok()?.get(b"ToUnicode").ok()?.as_reference().ok()
-    }).collect();
+    let maps: std::collections::BTreeSet<_> = doc
+        .objects
+        .values()
+        .filter_map(|object| {
+            object
+                .as_dict()
+                .ok()?
+                .get(b"ToUnicode")
+                .ok()?
+                .as_reference()
+                .ok()
+        })
+        .collect();
     for id in maps {
-        let Ok(stream) = doc.get_object_mut(id).and_then(lopdf::Object::as_stream_mut) else { continue };
-        let Ok(mut bytes) = stream.get_plain_content() else { continue };
+        let Ok(stream) = doc
+            .get_object_mut(id)
+            .and_then(lopdf::Object::as_stream_mut)
+        else {
+            continue;
+        };
+        let Ok(mut bytes) = stream.get_plain_content() else {
+            continue;
+        };
         let mut offset = 0;
         let mut insertion = None;
         for line in bytes.split_inclusive(|byte| *byte == b'\n') {
-            let Ok(line_str) = std::str::from_utf8(line) else { break };
+            let Ok(line_str) = std::str::from_utf8(line) else {
+                break;
+            };
             let mut tokens = line_str.split_ascii_whitespace();
-            if let (Some("/CMapName"),Some(name),Some("def"),None) = (tokens.next(),tokens.next(),tokens.next(),tokens.next()) {
-                if name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) {
+            if let (Some("/CMapName"), Some(name), Some("def"), None) =
+                (tokens.next(), tokens.next(), tokens.next(), tokens.next())
+            {
+                if name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+                {
                     let after_key = line_str.find("/CMapName").unwrap_or(0) + "/CMapName".len();
-                    insertion = line_str[after_key..].find(name).map(|pos| offset + after_key + pos);
+                    insertion = line_str[after_key..]
+                        .find(name)
+                        .map(|pos| offset + after_key + pos);
                 }
                 break;
             }
             offset += line.len();
         }
         if let Some(position) = insertion {
-            bytes.insert(position,b'/');
+            bytes.insert(position, b'/');
             stream.dict.remove(b"Filter");
             stream.dict.remove(b"DecodeParms");
             stream.set_content(bytes);
@@ -119,12 +164,26 @@ fn normalize_font_cmap_names(doc: &mut lopdf::Document) {
     }
 }
 
-pub(crate) fn pdf_passages(text: &str, page: u32, method: &str) -> Result<Vec<ExtractedPassage>, CoreError> {
+pub(crate) fn pdf_passages(
+    text: &str,
+    page: u32,
+    method: &str,
+) -> Result<Vec<ExtractedPassage>, CoreError> {
     let mut passages = Vec::new();
-    if !text.chars().any(char::is_alphabetic) || text.split_whitespace().all(|word| word.eq_ignore_ascii_case("page") || word.chars().all(|c| !c.is_alphabetic())) {
+    if !text.chars().any(char::is_alphabetic)
+        || text.split_whitespace().all(|word| {
+            word.eq_ignore_ascii_case("page") || word.chars().all(|c| !c.is_alphabetic())
+        })
+    {
         return Ok(passages);
     }
-    append_pdf_passages(&mut passages, text, Some(format!("Page {page}")), Some(page), method)?;
+    append_pdf_passages(
+        &mut passages,
+        text,
+        Some(format!("Page {page}")),
+        Some(page),
+        method,
+    )?;
     Ok(passages)
 }
 
@@ -257,13 +316,7 @@ pub(crate) fn extract(document: &Document) -> Result<Vec<ExtractedPassage>, Core
         "application/x-fictionbook+xml" => {
             let xml = std::fs::read_to_string(&document.local_path)?;
             let (title, body) = html_text(&xml);
-            append_chunks(
-                &mut passages,
-                &body,
-                title,
-                None,
-                "fb2/html5ever",
-            )?;
+            append_chunks(&mut passages, &body, title, None, "fb2/html5ever")?;
         }
         "application/vnd.comicbook+zip" | "application/x-cbz" => {
             check_archive(&document.local_path)?;
@@ -440,7 +493,9 @@ fn append_chunks(
     page: Option<u32>,
     method: &str,
 ) -> Result<(), CoreError> {
-    u32::try_from(text.len()).map_err(|_| CoreError::Processing("Section exceeds the supported UTF-8 offset range.".into()))?;
+    u32::try_from(text.len()).map_err(|_| {
+        CoreError::Processing("Section exceeds the supported UTF-8 offset range.".into())
+    })?;
     let mut start = 0;
     while start < text.len() {
         let remainder = &text[start..];
