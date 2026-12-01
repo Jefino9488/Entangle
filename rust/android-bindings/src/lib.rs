@@ -972,6 +972,37 @@ impl Engine {
         })?;
         Ok(())
     }
+    pub fn register_read_only_document(
+        &self,
+        id: String,
+        title: String,
+        local_path: String,
+        media_type: String,
+    ) -> Result<(), EngineError> {
+        self.lock()?.register_with_options(
+            &core::Document {
+                id,
+                title,
+                local_path,
+                media_type,
+                page_index: 0,
+                scroll_offset: 0,
+                ingestion_state: "ready".into(),
+                indexed_passages: 0,
+                error: None,
+                category_id: None,
+                last_read_at: None,
+                suggested_category_id: None,
+                classification_confidence: 0.0,
+            },
+            true,
+        )?;
+        Ok(())
+    }
+    pub fn enable_document_indexing(&self, document_id: String) -> Result<(), EngineError> {
+        self.lock()?.enable_document_indexing(&document_id)?;
+        Ok(())
+    }
     pub fn documents(&self) -> Result<Vec<DocumentRecord>, EngineError> {
         Ok(self
             .lock()?

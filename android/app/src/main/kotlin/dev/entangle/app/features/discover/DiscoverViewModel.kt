@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.io.InputStream
 import java.util.UUID
 
@@ -38,7 +39,7 @@ internal data class ArchiveDownload(
             documentType in LocalLibraryRepository.supportedTypes
 }
 
-internal const val WEB_PAGE_MESSAGE = "The link returned a web page. Download the file in the catalogue."
+internal const val WEB_PAGE_MESSAGE = "The link returned a web page. Sign in or pick a direct file format."
 private val htmlTypes = setOf("text/html", "application/xhtml+xml")
 private val htmlStart = Regex("""^\s*(?:<!doctype\s+html\b|<html\b|<head\b|<body\b)""", RegexOption.IGNORE_CASE)
 
@@ -50,8 +51,11 @@ internal fun beginsWithWebPage(input: InputStream): Boolean {
 
 internal data class DiscoverState(
     val queueing: Boolean = false,
+    val activeTask: String? = null,
+    val progressPercent: Int? = null,
     val downloads: List<ArchiveDownload> = emptyList(),
     val notice: String? = null,
+    val lastImportedDocumentId: String? = null,
 )
 
 internal class DiscoverViewModel(
@@ -62,7 +66,124 @@ internal class DiscoverViewModel(
     private val mutableState = MutableStateFlow(DiscoverState())
     val state = mutableState.asStateFlow()
 
-    fun showNotice(message: String?) = mutableState.update { it.copy(notice = message) }
+    fun showNotice(
+        message: String?,
+        importedDocumentId: String? = null,
+    ) = mutableState.update { it.copy(notice = message, lastImportedDocumentId = importedDocumentId) }
+
+    fun downloadAndAutoImport(
+        title: String,
+        file: CatalogueFile,
+        skipIndexing: Boolean = false,
+        cookies: String? = null,
+        userAgent: String? = null,
+        referer: String? = null,
+        onImportLocal: (title: String, downloaded: File, mediaType: String, skipIndexing: Boolean) -> Unit,
+    ) {
+        val mediaType = LocalLibraryRepository.documentTypeForName(file.filename)
+        if (mediaType == null || mediaType !in LocalLibraryRepository.supportedTypes) {
+            showNotice("Entangle does not support '${file.filename.substringAfterLast('.')}' files yet.")
+            return
+        }
+        if (mutableState.value.activeTask != null) return
+        mutableState.update {
+            it.copy(
+                activeTask = "Downloading $title…",
+                progressPercent = 0,
+                notice = null,
+            )
+        }
+        viewModelScope.launch {
+            try {
+                val temp =
+                    downloadDirectFileToTemp(
+                        cacheDir = getApplication<Application>().cacheDir,
+                        url = file.url,
+                        filename = file.filename,
+                        cookies = cookies,
+                        userAgent = userAgent,
+                        referer = referer,
+                        onProgress = { pct -> mutableState.update { it.copy(progressPercent = pct) } },
+                    )
+                onImportLocal(title, temp, mediaType, skipIndexing)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                showNotice(error.message ?: "Download failed.")
+            } finally {
+                mutableState.update { it.copy(activeTask = null, progressPercent = null) }
+            }
+        }
+    }
+
+    fun downloadMangaChaptersAndImport(
+        title: String,
+        chapters: List<RemoteChapter>,
+        onImportLocal: (title: String, downloaded: File, mediaType: String, skipIndexing: Boolean) -> Unit,
+    ) {
+        if (mutableState.value.activeTask != null) return
+        val volumeTitle =
+            if (chapters.size == 1) {
+                "$title · ${chapters.first().title}"
+            } else {
+                "$title (${chapters.first().number}–${chapters.last().number})"
+            }
+        mutableState.update { it.copy(activeTask = "Downloading $volumeTitle…", progressPercent = null, notice = null) }
+        viewModelScope.launch {
+            try {
+                val cbz =
+                    downloadMangaDexChaptersAsCbz(
+                        cacheDir = getApplication<Application>().cacheDir,
+                        title = volumeTitle,
+                        chapters = chapters,
+                        onProgress = { msg -> mutableState.update { it.copy(activeTask = msg) } },
+                    )
+                onImportLocal(volumeTitle, cbz, "application/vnd.comicbook+zip", true)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                showNotice(error.message ?: "Failed to download manga chapters.")
+            } finally {
+                mutableState.update { it.copy(activeTask = null, progressPercent = null) }
+            }
+        }
+    }
+
+    fun downloadNovelChaptersAndImport(
+        title: String,
+        author: String,
+        chapters: List<RemoteChapter>,
+        skipIndexing: Boolean = true,
+        onImportLocal: (title: String, downloaded: File, mediaType: String, skipIndexing: Boolean) -> Unit,
+    ) {
+        if (mutableState.value.activeTask != null) return
+        val bookTitle =
+            if (chapters.size == 1) {
+                "$title · ${chapters.first().title}"
+            } else {
+                "$title (Ch. ${chapters.first().number}–${chapters.last().number})"
+            }
+        mutableState.update { it.copy(activeTask = "Downloading $bookTitle…", progressPercent = null, notice = null) }
+        viewModelScope.launch {
+            try {
+                val htmlFile =
+                    downloadNovelChaptersAsHtml(
+                        cacheDir = getApplication<Application>().cacheDir,
+                        title = bookTitle,
+                        author = author,
+                        chapters = chapters,
+                        onProgress = { msg -> mutableState.update { it.copy(activeTask = msg) } },
+                    )
+                onImportLocal(bookTitle, htmlFile, "text/html", skipIndexing)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                showNotice(error.message ?: "Failed to download web novel chapters.")
+            } finally {
+                mutableState.update { it.copy(activeTask = null, progressPercent = null) }
+            }
+        }
+    }
 
     fun download(
         input: String,

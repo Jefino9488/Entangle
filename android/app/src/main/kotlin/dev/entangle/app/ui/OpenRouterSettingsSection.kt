@@ -8,14 +8,16 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,6 +33,7 @@ import dev.entangle.app.core.AppState
 import dev.entangle.app.core.EntangleViewModel
 import dev.entangle.app.data.OpenRouterProtocol
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun OpenRouterSettingsSection(
     state: AppState,
@@ -50,32 +53,44 @@ internal fun OpenRouterSettingsSection(
             }
         }
     if (showModels) {
-        AlertDialog(
+        ModalBottomSheet(
             onDismissRequest = { showModels = false },
-            title = { Text("Choose OpenRouter model") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedTextField(query, {
-                        query = it
-                    }, placeholder = { Text("Search models") }, singleLine = true, modifier = Modifier.testTag("modelQuery"))
-                    LazyColumn(Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (filtered.isEmpty()) item { Text("No matching models. Refresh the model list or change the filter.") }
-                        items(filtered, key = { it.id }) { model ->
-                            TextButton(onClick = {
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Choose OpenRouter model", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    TextButton(onClick = { showModels = false }) { Text("Close") }
+                }
+                OutlinedTextField(
+                    query,
+                    { query = it },
+                    placeholder = { Text("Search models") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("modelQuery"),
+                )
+                LazyColumn(Modifier.heightIn(max = 380.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (filtered.isEmpty()) item { Text("No matching models. Refresh the model list or change the filter.") }
+                    items(filtered, key = { it.id }) { model ->
+                        TextButton(
+                            onClick = {
                                 viewModel.updateOpenRouter(configuration.copy(modelId = model.id))
                                 showModels = false
-                            }, modifier = Modifier.fillMaxWidth().testTag("model-${model.id}")) {
-                                Column(Modifier.fillMaxWidth()) {
-                                    Text(model.name, style = MaterialTheme.typography.titleSmall)
-                                    Text(OpenRouterProtocol.priceLabel(model), style = MaterialTheme.typography.bodySmall)
-                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("model-${model.id}"),
+                        ) {
+                            Column(Modifier.fillMaxWidth()) {
+                                Text(model.name, style = MaterialTheme.typography.titleSmall)
+                                Text(OpenRouterProtocol.priceLabel(model), style = MaterialTheme.typography.bodySmall)
                             }
                         }
                     }
                 }
-            },
-            confirmButton = { TextButton(onClick = { showModels = false }) { Text("Close") } },
-        )
+            }
+        }
     }
     Column(verticalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.testTag("openRouterSettings")) {
         Text("OpenRouter", style = MaterialTheme.typography.titleLarge)

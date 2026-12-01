@@ -22,17 +22,22 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -454,17 +459,13 @@ private fun RelationshipSources(
     val listState = rememberLazyListState()
     LaunchedEffect(cursor) { listState.scrollToItem(0) }
     removingId?.let { assertionId ->
-        AlertDialog(
-            onDismissRequest = { removingId = null },
-            title = { Text("Remove your saved relationship?") },
-            confirmButton = {
-                TextButton(onClick = {
-                    removingId = null
-                    cursor = null
-                    viewModel.removeReaderRelationship(assertionId)
-                }) { Text("Remove") }
+        ConfirmRemoveRelationshipSheet(
+            onConfirm = {
+                removingId = null
+                cursor = null
+                viewModel.removeReaderRelationship(assertionId)
             },
-            dismissButton = { TextButton(onClick = { removingId = null }) { Text("Cancel") } },
+            onDismiss = { removingId = null },
         )
     }
     val page = loadResearch(revision, edge.id, provenance, cursor) { viewModel.knowledgeEvidence(edge.id, provenance, cursor) }
@@ -499,6 +500,32 @@ private fun RelationshipSources(
                     if (cursor != null) TextButton(onClick = { cursor = null }) { Text("First page") }
                     result.nextCursor?.let { next -> TextButton(onClick = { cursor = next }) { Text("More sources") } }
                 }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ConfirmRemoveRelationshipSheet(
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("Remove your saved relationship?", style = MaterialTheme.typography.titleLarge)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                OutlinedButton(onClick = onDismiss, modifier = Modifier.padding(end = 8.dp)) { Text("Cancel") }
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    onClick = onConfirm,
+                ) { Text("Remove") }
             }
         }
     }

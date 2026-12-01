@@ -13,85 +13,99 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Resolve newly indexed concepts against SQLite `terminology_entries`, morphological variants,
 /// and unambiguous acronym expansions without mutating `concepts.label` or `concepts.canonical_name`.
-pub(crate) fn resolve_concept_in_tx(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_concept_in_tx_fast(
     tx: &Transaction<'_>,
     concept_id: &str,
     canonical: &str,
     aliases: &[String],
     document_id: &str,
     passage_text: &str,
+    has_terminology_entries: bool,
+    is_new_concept: bool,
 ) -> Result<(), CoreError> {
-    let mut candidate_terms = BTreeSet::new();
-    candidate_terms.insert(canonical.to_string());
-    let morph = morphological_key(canonical);
-    if !morph.is_empty() {
-        candidate_terms.insert(morph.clone());
-    }
-    for alias in aliases {
-        let norm = canonical_concept_name(alias);
-        if !norm.is_empty() {
-            candidate_terms.insert(norm.clone());
-            let am = morphological_key(&norm);
-            if !am.is_empty() {
-                candidate_terms.insert(am);
+    let mut morph_cache: Option<String> = None;
+
+    // 1. Match against imported external terminology dictionary entries in SQLite.
+    if has_terminology_entries {
+        let morph = morphological_key(canonical);
+        morph_cache = Some(morph.clone());
+        let mut candidate_terms = BTreeSet::new();
+        candidate_terms.insert(canonical.to_string());
+        if !morph.is_empty() {
+            candidate_terms.insert(morph);
+        }
+        for alias in aliases {
+            let norm = canonical_concept_name(alias);
+            if !norm.is_empty() {
+                candidate_terms.insert(norm.clone());
+                let am = morphological_key(&norm);
+                if !am.is_empty() {
+                    candidate_terms.insert(am);
+                }
+            }
+        }
+        let mut stmt = tx.prepare_cached(
+            "SELECT system, code, preferred_term, confidence, source_detail
+             FROM terminology_entries
+             WHERE term_normalized = ?1",
+        )?;
+        for term in &candidate_terms {
+            let rows = stmt
+                .query_map([term], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, f64>(3)?,
+                        r.get::<_, String>(4)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            for (system, code, preferred_term, confidence, source_detail) in rows {
+                link_concept_to_terminology_tx(
+                    tx,
+                    concept_id,
+                    &system,
+                    &code,
+                    &preferred_term,
+                    confidence,
+                    "terminology-adapter",
+                    &source_detail,
+                )?;
             }
         }
     }
 
-    // 1. Match against imported external terminology dictionary entries in SQLite.
-    let mut stmt = tx.prepare_cached(
-        "SELECT system, code, preferred_term, confidence, source_detail
-         FROM terminology_entries
-         WHERE term_normalized = ?1",
-    )?;
-    for term in &candidate_terms {
-        let rows = stmt
-            .query_map([term], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, f64>(3)?,
-                    r.get::<_, String>(4)?,
-                ))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        for (system, code, preferred_term, confidence, source_detail) in rows {
-            link_concept_to_terminology_tx(
-                tx,
-                concept_id,
-                &system,
-                &code,
-                &preferred_term,
-                confidence,
-                "terminology-adapter",
-                &source_detail,
-            )?;
-        }
-    }
-
     // 2. Link morphological/orthographic concept variants already present in the library.
-    if !morph.is_empty() {
-        let mut other_stmt = tx.prepare_cached(
-            "SELECT id, canonical_name FROM concepts WHERE id <> ?1 AND (canonical_name = ?2 OR canonical_name LIKE ?3) LIMIT 8",
-        )?;
-        let like_pattern = format!("{}%", morph.split_whitespace().next().unwrap_or(&morph));
-        let others = other_stmt
-            .query_map(params![concept_id, morph, like_pattern], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        for (other_id, other_canon) in others {
-            if morphological_key(&other_canon) == morph {
-                upsert_equivalence_tx(
-                    tx,
-                    concept_id,
-                    &other_id,
-                    "MORPHOLOGICAL",
-                    0.92,
-                    "deterministic-morphology",
-                    &format!("Normalized form '{morph}' matches '{other_canon}'"),
-                )?;
+    //    Symmetric edges are created on first insertion, so already-existing concepts only need linking when new peers arrive.
+    if is_new_concept {
+        let morph = morph_cache.unwrap_or_else(|| morphological_key(canonical));
+        if !morph.is_empty() {
+            let first_word = morph.split_whitespace().next().unwrap_or(&morph);
+            let prefix_end = format!("{first_word}\u{10FFFF}");
+            let mut other_stmt = tx.prepare_cached(
+                "SELECT id, canonical_name FROM concepts
+                 WHERE id <> ?1 AND (canonical_name = ?2 OR (canonical_name >= ?3 AND canonical_name < ?4))
+                 LIMIT 8",
+            )?;
+            let others = other_stmt
+                .query_map(params![concept_id, morph, first_word, prefix_end], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            for (other_id, other_canon) in others {
+                if morphological_key(&other_canon) == morph {
+                    upsert_equivalence_tx(
+                        tx,
+                        concept_id,
+                        &other_id,
+                        "MORPHOLOGICAL",
+                        0.92,
+                        "deterministic-morphology",
+                        &format!("Normalized form '{morph}' matches '{other_canon}'"),
+                    )?;
+                }
             }
         }
     }
@@ -115,11 +129,8 @@ pub(crate) fn resolve_concept_in_tx(
             && !alias_norm.contains(' ')
         {
             let standalone_id = format!("c:{alias_norm}");
-            let exists: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM concepts WHERE id=?1)",
-                [&standalone_id],
-                |r| r.get(0),
-            )?;
+            let mut exists_stmt = tx.prepare_cached("SELECT EXISTS(SELECT 1 FROM concepts WHERE id=?1)")?;
+            let exists: bool = exists_stmt.query_row([&standalone_id], |r| r.get(0))?;
             if exists && standalone_id != concept_id {
                 disambiguate_acronym_tx(tx, &standalone_id, &alias_norm, document_id, passage_text)?;
             }
@@ -315,16 +326,16 @@ pub(crate) fn upsert_equivalence_tx(
         vec![(a, b, relation_kind)]
     };
 
+    let mut eq_stmt = tx.prepare_cached(
+        "INSERT INTO concept_equivalences(id, source_concept_id, target_concept_id, relation_kind, confidence, provenance, evidence_note)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(source_concept_id, target_concept_id, relation_kind) DO UPDATE SET
+         confidence = max(concept_equivalences.confidence, excluded.confidence),
+         evidence_note = excluded.evidence_note",
+    )?;
     for (src, dst, kind) in pairs {
         let id = format!("eq:{:016x}", fnv1a_64(&[src, dst, kind]));
-        tx.execute(
-            "INSERT INTO concept_equivalences(id, source_concept_id, target_concept_id, relation_kind, confidence, provenance, evidence_note)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT(source_concept_id, target_concept_id, relation_kind) DO UPDATE SET
-             confidence = max(concept_equivalences.confidence, excluded.confidence),
-             evidence_note = excluded.evidence_note",
-            params![id, src, dst, kind, confidence.clamp(0.0, 1.0), provenance, evidence_note],
-        )?;
+        eq_stmt.execute(params![id, src, dst, kind, confidence.clamp(0.0, 1.0), provenance, evidence_note])?;
     }
     Ok(())
 }

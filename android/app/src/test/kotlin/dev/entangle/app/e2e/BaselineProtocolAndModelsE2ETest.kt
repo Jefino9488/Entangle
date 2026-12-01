@@ -255,9 +255,12 @@ class BaselineProtocolAndModelsE2ETest {
             setOf(
                 "application/pdf",
                 "application/epub+zip",
+                "application/vnd.comicbook+zip",
+                "application/x-fictionbook+xml",
                 "text/plain",
                 "text/markdown",
                 "text/html",
+                "application/xhtml+xml",
                 "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             )
         assertEquals(expectedMimeTypes, LocalLibraryRepository.supportedTypes)

@@ -16,19 +16,22 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -42,6 +45,7 @@ import dev.entangle.app.core.AppState
 import dev.entangle.app.core.EntangleViewModel
 import dev.entangle.app.domain.SourcePassage
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AssistantScreen(
     state: AppState,
@@ -68,26 +72,41 @@ internal fun AssistantScreen(
             }
         }
     if (confirmRemove) {
-        AlertDialog(
+        ModalBottomSheet(
             onDismissRequest = { confirmRemove = false },
-            title = { Text("Remove local model?") },
-            text = { Text("You can still retrieve evidence from your books.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmRemove = false
-                    localModel = false
-                    viewModel.removeModel()
-                }) { Text("Remove") }
-            },
-            dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("Cancel") } },
-        )
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("Remove local model?", style = MaterialTheme.typography.titleLarge)
+                Text("You can still retrieve evidence from your books.")
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = { confirmRemove = false }) { Text("Cancel") }
+                    Button(
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                        onClick = {
+                            confirmRemove = false
+                            localModel = false
+                            viewModel.removeModel()
+                        },
+                    ) { Text("Remove") }
+                }
+            }
+        }
     }
     if (choosingBooks) {
-        AlertDialog(
+        ModalBottomSheet(
             onDismissRequest = { choosingBooks = false },
-            title = { Text("Choose books to search") },
-            text = {
-                LazyColumn(Modifier.heightIn(max = 320.dp)) {
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("Choose books to search", style = MaterialTheme.typography.titleLarge)
+                LazyColumn(Modifier.heightIn(max = 360.dp)) {
                     item { Text("Select up to eight books. Clear the selection to search the whole library.") }
                     items(indexedBooks, key = { it.id }) { book ->
                         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
@@ -104,17 +123,31 @@ internal fun AssistantScreen(
                         }
                     }
                 }
-            },
-            confirmButton = { TextButton(onClick = { choosingBooks = false }) { Text("Done") } },
-            dismissButton = { TextButton(onClick = { bookIds = arrayListOf() }) { Text("Clear") } },
-        )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = { bookIds = arrayListOf() }) { Text("Clear") }
+                    Button(onClick = { choosingBooks = false }) { Text("Done") }
+                }
+            }
+        }
     }
     if (showReviewInbox) {
-        AlertDialog(
+        ModalBottomSheet(
             onDismissRequest = { showReviewInbox = false },
-            title = { Text("Review AI-Proposed Connections (${state.pendingReviews.size})") },
-            text = {
-                LazyColumn(Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Text(
+                        "Review AI-Proposed Connections (${state.pendingReviews.size})",
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                    TextButton(onClick = { showReviewInbox = false }) { Text("Close") }
+                }
+                LazyColumn(Modifier.heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (state.pendingReviews.isEmpty()) {
                         item { Text("No pending AI proposals to review.") }
                     }
@@ -156,9 +189,8 @@ internal fun AssistantScreen(
                         }
                     }
                 }
-            },
-            confirmButton = { TextButton(onClick = { showReviewInbox = false }) { Text("Close") } },
-        )
+            }
+        }
     }
     Column(Modifier.fillMaxSize().testTag("assistantScreen")) {
         ResearchHeader("Ask & Explore", onBack)

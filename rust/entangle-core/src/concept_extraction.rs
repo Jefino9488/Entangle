@@ -26,8 +26,20 @@ pub(crate) struct Keyphrase {
     pub mentions: Vec<(u32, u32)>,
 }
 
+pub(crate) struct SentencePosTokens {
+    pub sent_start: usize,
+    pub sent_end: usize,
+    pub tokens: Vec<english_pos_tagger::Token>,
+}
+
+#[cfg(test)]
 pub(crate) fn keyphrases(text: &str) -> Vec<Keyphrase> {
-    extract_keyphrases_upgraded(text)
+    keyphrases_with_pos(text).0
+}
+
+pub(crate) fn keyphrases_with_pos(text: &str) -> (Vec<Keyphrase>, Vec<SentencePosTokens>) {
+    let (items, sentences) = extract_keyphrases_upgraded_n_with_pos(text, DEFAULT_KEYPHRASE_LIMIT);
+    let phrases = items
         .into_iter()
         .map(|item| Keyphrase {
             canonical: item.canonical,
@@ -35,7 +47,8 @@ pub(crate) fn keyphrases(text: &str) -> Vec<Keyphrase> {
             aliases: item.aliases,
             mentions: item.mentions,
         })
-        .collect()
+        .collect();
+    (phrases, sentences)
 }
 
 pub fn extract_keyphrases_upgraded(text: &str) -> Vec<BenchmarkKeyphrase> {
@@ -43,13 +56,20 @@ pub fn extract_keyphrases_upgraded(text: &str) -> Vec<BenchmarkKeyphrase> {
 }
 
 pub fn extract_keyphrases_upgraded_n(text: &str, limit: usize) -> Vec<BenchmarkKeyphrase> {
+    extract_keyphrases_upgraded_n_with_pos(text, limit).0
+}
+
+fn extract_keyphrases_upgraded_n_with_pos(
+    text: &str,
+    limit: usize,
+) -> (Vec<BenchmarkKeyphrase>, Vec<SentencePosTokens>) {
     if limit == 0 || text.trim().is_empty() || text.split_whitespace().count() < 4 {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
 
     let passage_tokens = tokenize_passage(text);
     let stop = stopwords();
-    let pos_by_word = pos_tags_for_passage(text);
+    let (pos_by_word, tagged_sentences) = pos_tags_for_passage_with_sentences(text);
     let mut passage_sw = yake_stopwords().clone();
     for (word, tags) in &pos_by_word {
         // Any word that acts solely as a finite/non-gerund verb, modal, preposition,
@@ -66,7 +86,7 @@ pub fn extract_keyphrases_upgraded_n(text: &str, limit: usize) -> Vec<BenchmarkK
             && !stop.contains(lower.as_str())
     });
     if !has_valid_content {
-        return Vec::new();
+        return (Vec::new(), tagged_sentences);
     }
 
     let candidate_budget = limit.max(DEFAULT_KEYPHRASE_LIMIT).saturating_mul(4).max(48);
@@ -203,7 +223,7 @@ pub fn extract_keyphrases_upgraded_n(text: &str, limit: usize) -> Vec<BenchmarkK
     });
 
     results.truncate(limit);
-    results
+    (results, tagged_sentences)
 }
 
 pub fn extract_keyphrases_legacy(text: &str) -> Vec<BenchmarkKeyphrase> {
@@ -370,7 +390,7 @@ pub(crate) fn pos_tagger() -> &'static Tagger {
     TAGGER.get_or_init(Tagger::new)
 }
 
-fn wordnet_lemmatizer() -> &'static Lemmatizer {
+pub(crate) fn wordnet_lemmatizer() -> &'static Lemmatizer {
     static LEMMATIZER: OnceLock<Lemmatizer> = OnceLock::new();
     LEMMATIZER.get_or_init(Lemmatizer::embedded)
 }
@@ -475,20 +495,31 @@ pub(crate) fn tag_sentence_disambiguated(sentence: &str) -> Vec<english_pos_tagg
     tokens
 }
 
-fn pos_tags_for_passage(text: &str) -> BTreeMap<String, Vec<String>> {
+fn pos_tags_for_passage_with_sentences(
+    text: &str,
+) -> (BTreeMap<String, Vec<String>>, Vec<SentencePosTokens>) {
     let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (_, sentence) in text.split_sentence_bound_indices() {
+    let mut sentences = Vec::new();
+    for (sent_start, sentence) in text.split_sentence_bound_indices() {
         let trimmed = sentence.trim();
         if trimmed.is_empty() {
             continue;
         }
-        for tok in tag_sentence_disambiguated(trimmed) {
-            if let Some(pos) = tok.pos {
-                map.entry(tok.value.to_lowercase()).or_default().push(pos);
+        let tokens = tag_sentence_disambiguated(trimmed);
+        for tok in &tokens {
+            if let Some(pos) = &tok.pos {
+                map.entry(tok.value.to_lowercase())
+                    .or_default()
+                    .push(pos.clone());
             }
         }
+        sentences.push(SentencePosTokens {
+            sent_start,
+            sent_end: sent_start + sentence.len(),
+            tokens,
+        });
     }
-    map
+    (map, sentences)
 }
 
 fn is_boundary_pos(tag: &str) -> bool {
@@ -679,17 +710,17 @@ fn extract_acronym_pairs(
     pairs
 }
 
-pub(crate) fn extract_semantic_candidates_with_rules(
+pub(crate) fn extract_semantic_candidates_cached(
     text: &str,
     concepts: &[Keyphrase],
-    relation_vocab: &[String],
-    predicate_rules: &[crate::models::PredicateRule],
+    predicates: &[crate::clause_extraction::CanonicalPredicate],
+    sentences: &[SentencePosTokens],
 ) -> Vec<SemanticCandidate> {
-    crate::clause_extraction::extract_clause_candidates(
+    crate::clause_extraction::extract_clause_candidates_cached(
         text,
         concepts,
-        relation_vocab,
-        predicate_rules,
+        predicates,
+        sentences,
     )
 }
 

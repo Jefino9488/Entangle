@@ -5,13 +5,14 @@
 //! isolate negation and modality per clause, normalize passive voice, and match
 //! predicates against data-driven `domain_profiles` and `predicate_rules` in SQLite.
 use crate::concept_extraction::{
-    lemmatize_verb, tag_sentence_disambiguated, Keyphrase, SemanticCandidate,
+    lemmatize_verb, tag_sentence_disambiguated, wordnet_lemmatizer, Keyphrase, SemanticCandidate,
+    SentencePosTokens,
 };
 use crate::models::PredicateRule;
 use rust_stemmers::{Algorithm, Stemmer};
 use std::sync::OnceLock;
 use unicode_segmentation::UnicodeSegmentation;
-use wordnet_lemmatizer::{Lemmatizer, Pos};
+use wordnet_lemmatizer::Pos;
 
 fn english_stemmer() -> &'static Stemmer {
     static STEMMER: OnceLock<Stemmer> = OnceLock::new();
@@ -34,46 +35,87 @@ struct ClauseSpan {
 }
 
 #[derive(Debug, Clone)]
-struct CanonicalPredicate {
+pub(crate) struct CanonicalPredicate {
     lemma_tokens: Vec<String>,
     stem_tokens: Vec<String>,
     canonical: String,
 }
 
-/// Extract clause-scoped semantic assertion candidates using POS tags, WordNet lemmas,
-/// active domain `relation_vocab`, and SQLite `predicate_rules`.
-pub(crate) fn extract_clause_candidates(
-    text: &str,
-    concepts: &[Keyphrase],
+pub(crate) fn precompute_predicates(
     relation_vocab: &[String],
     predicate_rules: &[PredicateRule],
-) -> Vec<SemanticCandidate> {
-    if concepts.len() < 2 {
-        return Vec::new();
-    }
+) -> Vec<CanonicalPredicate> {
+    build_canonical_predicates(relation_vocab, predicate_rules)
+}
 
-    let predicates = build_canonical_predicates(relation_vocab, predicate_rules);
-    if predicates.is_empty() {
+pub(crate) fn extract_clause_candidates_cached(
+    text: &str,
+    concepts: &[Keyphrase],
+    predicates: &[CanonicalPredicate],
+    cached_sentences: &[SentencePosTokens],
+) -> Vec<SemanticCandidate> {
+    if concepts.len() < 2 || predicates.is_empty() {
         return Vec::new();
     }
 
     let mut out = Vec::new();
+
+    if !cached_sentences.is_empty() {
+        for cached in cached_sentences {
+            let sentence = &text[cached.sent_start..cached.sent_end];
+            if sentence.split_whitespace().count() < 4 {
+                continue;
+            }
+            let tagged =
+                tag_with_offsets_from_tokens(text, cached.sent_start, cached.sent_end, &cached.tokens);
+            process_sentence_clauses(
+                text,
+                cached.sent_start,
+                cached.sent_end,
+                concepts,
+                predicates,
+                &tagged,
+                &mut out,
+            );
+        }
+        return out;
+    }
 
     for (sentence_start, sentence) in text.split_sentence_bound_indices() {
         let trimmed_sent = sentence.trim();
         if trimmed_sent.split_whitespace().count() < 4 {
             continue;
         }
-        let tagged = tag_with_offsets(text, sentence_start, sentence_start + sentence.len());
-        let clauses = split_sentence_into_clauses(
+        let sent_end = sentence_start + sentence.len();
+        let tokens = tag_sentence_disambiguated(&text[sentence_start..sent_end]);
+        let tagged = tag_with_offsets_from_tokens(text, sentence_start, sent_end, &tokens);
+        process_sentence_clauses(
             text,
             sentence_start,
-            sentence_start + sentence.len(),
+            sent_end,
+            concepts,
+            predicates,
             &tagged,
+            &mut out,
         );
-        let mut prev_clause_subject: Option<&Keyphrase> = None;
+    }
 
-        for clause in clauses {
+    out
+}
+
+fn process_sentence_clauses(
+    text: &str,
+    sentence_start: usize,
+    sent_end: usize,
+    concepts: &[Keyphrase],
+    predicates: &[CanonicalPredicate],
+    tagged: &[TaggedSpan],
+    out: &mut Vec<SemanticCandidate>,
+) {
+    let clauses = split_sentence_into_clauses(text, sentence_start, sent_end, tagged);
+    let mut prev_clause_subject: Option<&Keyphrase> = None;
+
+    for clause in clauses {
             let raw_clause = &text[clause.start..clause.end];
             if raw_clause.split_whitespace().count() < 3 {
                 continue;
@@ -172,7 +214,7 @@ pub(crate) fn extract_clause_candidates(
                                 .first()
                                 .is_none_or(|t| t.pos == "CC");
                         let prev_is_nominal_pred =
-                            is_nominal_predicate_concept(&prev_obj.canonical, &predicates)
+                            is_nominal_predicate_concept(&prev_obj.canonical, predicates)
                                 && coord_tokens.first().is_some_and(|t| t.pos == "IN");
                         if prev_is_nominal_pred {
                             between_tokens
@@ -197,7 +239,7 @@ pub(crate) fn extract_clause_candidates(
                         &clause_tokens,
                         s_start,
                         &span_tokens,
-                        &predicates,
+                        predicates,
                     ) {
                         let (final_subj, final_obj) = if passive {
                             (&obj_cand.canonical, &subj_cand.canonical)
@@ -226,13 +268,14 @@ pub(crate) fn extract_clause_candidates(
         }
     }
 
-    out
-}
-
-fn tag_with_offsets(text: &str, sent_start: usize, sent_end: usize) -> Vec<TaggedSpan> {
+fn tag_with_offsets_from_tokens(
+    text: &str,
+    sent_start: usize,
+    sent_end: usize,
+    tokens: &[english_pos_tagger::Token],
+) -> Vec<TaggedSpan> {
     let sentence = &text[sent_start..sent_end];
-    let tokens = tag_sentence_disambiguated(sentence);
-    let wn = Lemmatizer::embedded();
+    let wn = wordnet_lemmatizer();
     let mut out = Vec::with_capacity(tokens.len());
     let mut cursor = 0usize;
 
@@ -247,7 +290,7 @@ fn tag_with_offsets(text: &str, sent_start: usize, sent_end: usize) -> Vec<Tagge
         cursor = (cursor + rel + val.len()).min(sentence.len());
 
         let lower = val.to_lowercase();
-        let pos = tok.pos.unwrap_or_default();
+        let pos = tok.pos.clone().unwrap_or_default();
         let raw_lemma = tok
             .lemma
             .as_deref()

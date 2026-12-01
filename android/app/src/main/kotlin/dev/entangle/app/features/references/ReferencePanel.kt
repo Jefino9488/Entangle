@@ -19,19 +19,21 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.ThumbUp
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,6 +60,7 @@ import dev.entangle.app.domain.ReferencePanelState
 import dev.entangle.app.domain.SourcePassage
 import dev.entangle.app.features.knowledge.ReaderRelationshipDialog
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ReferencePanel(
     state: ReferencePanelState,
@@ -84,18 +87,22 @@ fun ReferencePanel(
     var showSource by remember(sourcePassage?.id) { mutableStateOf(false) }
     var showActions by remember(sourcePassage?.id) { mutableStateOf(false) }
     if (explore && onOpenConcept != null) {
-        AlertDialog(
+        ModalBottomSheet(
             onDismissRequest = { explore = false },
-            title = { Text("Concepts in this passage") },
-            text = {
-                LazyColumn(Modifier.heightIn(max = 320.dp)) {
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Concepts in this passage", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    TextButton(onClick = { explore = false }) { Text("Close") }
+                }
+                LazyColumn(Modifier.heightIn(max = 360.dp)) {
                     items(concepts, key = { it.id }) { concept ->
                         TextButton(onClick = { onOpenConcept(concept) }) { Text(concept.label) }
                     }
                 }
-            },
-            confirmButton = { TextButton(onClick = { explore = false }) { Text("Close") } },
-        )
+            }
+        }
     }
     if (addRelationship && sourcePassage != null && onSaveRelationship != null) {
         ReaderRelationshipDialog(sourcePassage, concepts, onSaveRelationship) { addRelationship = false }
@@ -278,27 +285,34 @@ fun ReferencePanel(
                                 Text("No matches in ${state.selectedGroup.label.lowercase()}.", Modifier.padding(vertical = 12.dp))
                             }
                         } else {
+                            val seenIds = mutableSetOf<String>()
                             sections.forEach { (group, groupRefs) ->
-                                item(key = "header-${group.name}") {
-                                    Text(
-                                        "${group.label} (${groupRefs.size})",
-                                        Modifier.padding(top = 6.dp, bottom = 2.dp),
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                }
-                                items(groupRefs, key = { "${group.name}:${it.id}" }) { reference ->
-                                    Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.medium) {
-                                        RelatedPassage(
-                                            reference,
-                                            onOpenSource,
-                                            onRelatedRelations,
-                                            onSelectReference,
-                                            sourcePassage?.documentId,
-                                            modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp),
-                                            onFeedback = onFeedback,
-                                            feedbackSaving = reference.id in state.feedbackSaving,
+                                val uniqueRefs = groupRefs.filter { seenIds.add(it.id) }
+                                if (uniqueRefs.isNotEmpty()) {
+                                    item(key = "header-${group.name}") {
+                                        Text(
+                                            "${group.label} (${groupRefs.size})",
+                                            Modifier.padding(top = 6.dp, bottom = 2.dp),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.primary,
                                         )
+                                    }
+                                    items(uniqueRefs, key = { it.id }) { reference ->
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                            shape = MaterialTheme.shapes.medium,
+                                        ) {
+                                            RelatedPassage(
+                                                reference,
+                                                onOpenSource,
+                                                onRelatedRelations,
+                                                onSelectReference,
+                                                sourcePassage?.documentId,
+                                                modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp),
+                                                onFeedback = onFeedback,
+                                                feedbackSaving = reference.id in state.feedbackSaving,
+                                            )
+                                        }
                                     }
                                 }
                             }

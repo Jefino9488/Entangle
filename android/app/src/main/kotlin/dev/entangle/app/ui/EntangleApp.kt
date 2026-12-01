@@ -79,8 +79,12 @@ fun EntangleApp(
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route ?: Destination.Library.name
     val importLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            uri?.let { viewModel.importDocument(it) }
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            if (uris.isNotEmpty()) viewModel.importDocuments(uris)
+        }
+    val folderLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            uri?.let { viewModel.addBookFolder(it) }
         }
     val navigate: (Destination) -> Unit = { destination ->
         nav.navigate(destination.name) {
@@ -142,6 +146,9 @@ fun EntangleApp(
             OnboardingScreen(
                 profiles = state.domainProfiles,
                 initialDomainId = state.readingSettings.activeDomainId,
+                bookFolders = state.bookFolders,
+                onAddFolder = viewModel::addBookFolder,
+                onImportBooks = { uris -> viewModel.importDocuments(uris) },
                 onCreateCustomDomain = viewModel::createCustomDomainProfile,
                 onFinish = viewModel::completeOnboarding,
             )
@@ -189,6 +196,7 @@ fun EntangleApp(
                             state,
                             viewModel,
                             onImport = { importLauncher.launch(LocalLibraryRepository.supportedTypes.toTypedArray()) },
+                            onAddFolder = { folderLauncher.launch(null) },
                             onOpen = openReader,
                             onKnowledge = { openKnowledge(null) },
                             onAssistant = { nav.navigate(ASSISTANT) },
@@ -216,6 +224,17 @@ fun EntangleApp(
                                 onReferenceSelect = viewModel::selectReference,
                                 onReadReference = viewModel::readInReferenceSheet,
                                 loadReferenceWindow = viewModel::referenceReadingWindow,
+                                onBottomReaderDetent = viewModel::setBottomReaderDetent,
+                                onBottomReaderIndex = viewModel::setBottomReaderCurrentIndex,
+                                onBottomReaderBack = viewModel::restorePanelFromBottomReader,
+                                onBottomReaderFullscreen = viewModel::jumpBottomReaderToFullscreen,
+                                onBottomReaderClose = viewModel::closeBottomReader,
+                                onStartTts = viewModel::startTtsFromPassage,
+                                onToggleTts = viewModel::toggleTtsPlayPause,
+                                onNextTts = viewModel::nextTtsPassage,
+                                onPrevTts = viewModel::previousTtsPassage,
+                                onCycleTtsSpeed = viewModel::cycleTtsSpeed,
+                                onStopTts = viewModel::stopTts,
                                 onReferenceBack = viewModel::backToReferences,
                                 onReferenceDismiss = viewModel::dismissReferences,
                                 onOpenLibrary = { nav.popBackStack() },
@@ -243,13 +262,35 @@ fun EntangleApp(
                             viewModel.importDocument(uri) { document -> discover.showNotice("Added ${document.title} to your library.") }
                         }
                         val picker =
-                            rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-                                uri?.let(importFile)
+                            rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+                                if (uris.isNotEmpty()) {
+                                    viewModel.importDocuments(uris) { docs ->
+                                        discover.showNotice(
+                                            "Added ${docs.size} ${if (docs.size == 1) "book" else "books"} to your library.",
+                                        )
+                                    }
+                                }
                             }
                         DiscoverScreen(
-                            discover,
-                            state.importing || state.loading,
-                            importFile,
+                            model = discover,
+                            importing = state.importing || state.loading,
+                            onImport = importFile,
+                            onImportLocal = { title, tempFile, mediaType, skipIndexing ->
+                                viewModel.importLocalDocument(
+                                    title = title,
+                                    sourceFile = tempFile,
+                                    mediaType = mediaType,
+                                    skipIndexing = skipIndexing,
+                                ) { doc ->
+                                    tempFile.delete()
+                                    discover.showNotice("Added ${doc.title} to your library.", doc.id)
+                                }
+                            },
+                            onOpenImportedBook = { docId ->
+                                viewModel.state.value.documents
+                                    .find { it.id == docId }
+                                    ?.let(openReader)
+                            },
                             onPickFile = { picker.launch(LocalLibraryRepository.supportedTypes.toTypedArray()) },
                         )
                     }

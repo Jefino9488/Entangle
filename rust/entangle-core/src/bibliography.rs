@@ -70,42 +70,76 @@ pub(crate) fn normalize_title(raw: &str) -> String {
         .join(" ")
 }
 
-/// Register the document's normalized title and scan early passages (`ordinal <= 2`) for
-/// self-identifying DOIs, ISBNs, arXiv IDs, PMIDs, and PMCIDs.
-pub(crate) fn index_passage_bibliography_tx(
+/// Register the document's normalized title once per batch rather than on every passage.
+pub(crate) fn register_document_title_tx(
     tx: &Transaction<'_>,
     document_id: &str,
     document_title: &str,
+) -> Result<bool, CoreError> {
+    let title_norm = normalize_title(document_title);
+    if title_norm.split_whitespace().count() >= 2 {
+        upsert_document_identifier_tx(tx, document_id, "TITLE_NORM", document_title, "metadata")
+    } else {
+        Ok(false)
+    }
+}
+
+/// Scan a passage for self-identifying DOIs/ISBNs/arXiv/PMIDs (on early passages) and citations.
+/// Returns true if any identifier or reference row was inserted.
+pub(crate) fn index_passage_bibliography_tx(
+    tx: &Transaction<'_>,
+    document_id: &str,
+    _document_title: &str,
     passage_id: &str,
     ordinal: u32,
     section: Option<&str>,
     text: &str,
-) -> Result<(), CoreError> {
-    let title_norm = normalize_title(document_title);
-    if title_norm.split_whitespace().count() >= 2 {
-        upsert_document_identifier_tx(tx, document_id, "TITLE_NORM", document_title, "metadata")?;
+) -> Result<bool, CoreError> {
+    let in_reference_section = is_reference_section(section, text);
+    let has_digits = text.bytes().any(|b| b.is_ascii_digit());
+    let has_bib_entry = text.contains("@article{")
+        || text.contains("@book{")
+        || text.contains("@inproceedings{")
+        || text.contains("TY  - ");
+
+    if !has_digits && !in_reference_section && !has_bib_entry {
+        return Ok(false);
     }
 
-    let extracted = extract_all(text.to_string());
-    let pmids: Vec<(String, usize, usize)> = pmid_regex()
-        .captures_iter(text)
-        .filter_map(|cap| {
-            let full = cap.get(0)?;
-            let val = cap.get(1)?;
-            Some((val.as_str().to_string(), full.start(), full.end()))
-        })
-        .collect();
-    let pmcids: Vec<(String, usize, usize)> = pmcid_regex()
-        .captures_iter(text)
-        .filter_map(|cap| {
-            let m = cap.get(1)?;
-            Some((m.as_str().to_string(), m.start(), m.end()))
-        })
-        .collect();
+    let extracted = if has_digits {
+        extract_all(text.to_string())
+    } else {
+        Vec::new()
+    };
+    let has_pmid_marker = has_digits && text.as_bytes().windows(4).any(|w| w.eq_ignore_ascii_case(b"pmid"));
+    let pmids: Vec<(String, usize, usize)> = if has_pmid_marker {
+        pmid_regex()
+            .captures_iter(text)
+            .filter_map(|cap| {
+                let full = cap.get(0)?;
+                let val = cap.get(1)?;
+                Some((val.as_str().to_string(), full.start(), full.end()))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let pmcids: Vec<(String, usize, usize)> = if has_digits && text.contains("PMC") {
+        pmcid_regex()
+            .captures_iter(text)
+            .filter_map(|cap| {
+                let m = cap.get(1)?;
+                Some((m.as_str().to_string(), m.start(), m.end()))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let mut changed = false;
 
     // Early passages (`ordinal <= 2`) that do not look like a Bibliography section register the
     // document's own scholarly identifiers (unless the passage is an explicit reference list).
-    let in_reference_section = is_reference_section(section, text);
     if ordinal <= 2 && !in_reference_section {
         for id in &extracted {
             let kind = match id.identifier_type.as_str() {
@@ -114,23 +148,19 @@ pub(crate) fn index_passage_bibliography_tx(
                 "arxiv" => "ARXIV",
                 _ => continue,
             };
-            upsert_document_identifier_tx(tx, document_id, kind, &id.value, "extracted")?;
+            changed |= upsert_document_identifier_tx(tx, document_id, kind, &id.value, "extracted")?;
         }
         for (pmid, _, _) in &pmids {
-            upsert_document_identifier_tx(tx, document_id, "PMID", pmid, "extracted")?;
+            changed |= upsert_document_identifier_tx(tx, document_id, "PMID", pmid, "extracted")?;
         }
         for (pmcid, _, _) in &pmcids {
-            upsert_document_identifier_tx(tx, document_id, "PMCID", pmcid, "extracted")?;
+            changed |= upsert_document_identifier_tx(tx, document_id, "PMCID", pmcid, "extracted")?;
         }
-        return Ok(());
+        return Ok(changed);
     }
 
     // Check if the passage contains structured BibTeX/RIS entries parseable by `biblib`.
-    if text.contains("@article{")
-        || text.contains("@book{")
-        || text.contains("@inproceedings{")
-        || text.contains("TY  - ")
-    {
+    if has_bib_entry {
         if let Ok((citations, _)) = biblib::detect_and_parse(text) {
             for cit in citations {
                 let raw = if cit.title.is_empty() {
@@ -155,7 +185,7 @@ pub(crate) fn index_passage_bibliography_tx(
                     .and_then(|v| v.first())
                     .map(|s| s.as_str())
                     .or_else(|| cit.extra_fields.get("ISBN").and_then(|v| v.first()).map(|s| s.as_str()));
-                insert_bib_reference_tx(
+                changed |= insert_bib_reference_tx(
                     tx,
                     document_id,
                     Some(passage_id),
@@ -171,7 +201,7 @@ pub(crate) fn index_passage_bibliography_tx(
                     None,
                 )?;
             }
-            return Ok(());
+            return Ok(changed);
         }
     }
 
@@ -185,7 +215,7 @@ pub(crate) fn index_passage_bibliography_tx(
                 if entry_text.split_whitespace().count() < 3 {
                     continue;
                 }
-                record_freeform_citation_tx(
+                changed |= record_freeform_citation_tx(
                     tx,
                     document_id,
                     passage_id,
@@ -194,7 +224,7 @@ pub(crate) fn index_passage_bibliography_tx(
                     Some(m.end() as u32),
                 )?;
             }
-            return Ok(());
+            return Ok(changed);
         }
     }
 
@@ -208,7 +238,7 @@ pub(crate) fn index_passage_bibliography_tx(
                 _ => (None, None, None),
             };
             let snippet = surrounding_sentence(text, id.start_index as usize, id.end_index as usize);
-            insert_bib_reference_tx(
+            changed |= insert_bib_reference_tx(
                 tx,
                 document_id,
                 Some(passage_id),
@@ -229,7 +259,7 @@ pub(crate) fn index_passage_bibliography_tx(
         }
         for (pmid, start, end) in &pmids {
             let snippet = surrounding_sentence(text, *start, *end);
-            insert_bib_reference_tx(
+            changed |= insert_bib_reference_tx(
                 tx,
                 document_id,
                 Some(passage_id),
@@ -250,7 +280,7 @@ pub(crate) fn index_passage_bibliography_tx(
         }
     }
 
-    Ok(())
+    Ok(changed)
 }
 
 fn is_reference_section(section: Option<&str>, text: &str) -> bool {
@@ -279,7 +309,7 @@ fn record_freeform_citation_tx(
     entry_text: &str,
     start_offset: Option<u32>,
     end_offset: Option<u32>,
-) -> Result<(), CoreError> {
+) -> Result<bool, CoreError> {
     let ids = extract_all(entry_text.to_string());
     let doi = ids
         .iter()
@@ -373,18 +403,18 @@ pub(crate) fn upsert_document_identifier_tx(
     id_type: &str,
     id_value: &str,
     source: &str,
-) -> Result<(), CoreError> {
+) -> Result<bool, CoreError> {
     let norm = normalize_identifier(id_type, id_value);
     if norm.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let id = format!("di:{:016x}", fnv1a_64(&[document_id, id_type, &norm]));
-    tx.execute(
+    let mut stmt = tx.prepare_cached(
         "INSERT OR IGNORE INTO document_identifiers(id, document_id, id_type, id_value, normalized_value, source)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![id, document_id, id_type, id_value.trim(), norm, source],
     )?;
-    Ok(())
+    let changed = stmt.execute(params![id, document_id, id_type, id_value.trim(), norm, source])?;
+    Ok(changed > 0)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -402,7 +432,7 @@ fn insert_bib_reference_tx(
     cited_arxiv: Option<&str>,
     start_offset: Option<u32>,
     end_offset: Option<u32>,
-) -> Result<(), CoreError> {
+) -> Result<bool, CoreError> {
     let norm_doi = cited_doi.map(|d| normalize_identifier("DOI", d));
     let norm_pmid = cited_pmid.map(|p| normalize_identifier("PMID", p));
     let norm_isbn = cited_isbn.map(|i| normalize_identifier("ISBN", i));
@@ -418,33 +448,41 @@ fn insert_bib_reference_tx(
             norm_isbn.as_deref().unwrap_or(""),
         ])
     );
-    tx.execute(
+    let mut stmt = tx.prepare_cached(
         "INSERT OR IGNORE INTO bibliographic_references(
             id, source_document_id, source_passage_id, raw_citation,
             cited_title, cited_authors, cited_year, cited_doi, cited_pmid, cited_isbn, cited_arxiv,
             start_offset, end_offset
          ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-        params![
-            id,
-            source_document_id,
-            source_passage_id,
-            raw_citation.trim(),
-            cited_title.map(str::trim),
-            cited_authors.map(str::trim),
-            cited_year.map(str::trim),
-            norm_doi,
-            norm_pmid,
-            norm_isbn,
-            norm_arxiv,
-            start_offset,
-            end_offset
-        ],
     )?;
-    Ok(())
+    let changed = stmt.execute(params![
+        id,
+        source_document_id,
+        source_passage_id,
+        raw_citation.trim(),
+        cited_title.map(str::trim),
+        cited_authors.map(str::trim),
+        cited_year.map(str::trim),
+        norm_doi,
+        norm_pmid,
+        norm_isbn,
+        norm_arxiv,
+        start_offset,
+        end_offset
+    ])?;
+    Ok(changed > 0)
 }
 
-/// Resolve bibliographic references against all `document_identifiers` in SQLite.
+/// Resolve unresolved bibliographic references against `document_identifiers` in SQLite.
 pub(crate) fn resolve_bibliographic_links_tx(tx: &Transaction<'_>) -> Result<u32, CoreError> {
+    let has_unresolved: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM bibliographic_references WHERE target_document_id IS NULL LIMIT 1)",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_unresolved {
+        return Ok(0);
+    }
     let mut id_lookup: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
     let mut title_lookup: Vec<(String, BTreeSet<String>)> = Vec::new();
     {
@@ -480,9 +518,10 @@ pub(crate) fn resolve_bibliographic_links_tx(tx: &Transaction<'_>) -> Result<u32
     }
 
     let refs = {
-        let mut stmt = tx.prepare(
+        let mut stmt = tx.prepare_cached(
             "SELECT id, source_document_id, cited_doi, cited_pmid, cited_isbn, cited_arxiv, cited_title, raw_citation
-             FROM bibliographic_references",
+             FROM bibliographic_references
+             WHERE target_document_id IS NULL",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok((

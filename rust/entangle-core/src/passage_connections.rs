@@ -1,7 +1,8 @@
 use crate::{
-    bibliography, concept_extraction, index_typed_assertions, passage_row, relevance, semantic,
-    terminology, Concept, ConnectionFeedback, CoreError, GroupedReferences, Passage, Reference,
-    ReferenceEvidence, RelationshipType, ScoreBreakdown, Store, PASSAGE_COLUMNS, PASSAGE_JOIN,
+    bibliography, clause_extraction, concept_extraction, index_typed_assertions_cached,
+    passage_row, relevance, semantic, terminology, Concept, ConnectionFeedback, CoreError,
+    GroupedReferences, Passage, Reference, ReferenceEvidence, RelationshipType, ScoreBreakdown,
+    Store, PASSAGE_COLUMNS, PASSAGE_JOIN,
 };
 use rusqlite::{params, OptionalExtension, Row, TransactionBehavior};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -102,13 +103,22 @@ impl PassageAssertion {
 impl Store {
     /// Fill the assertion index for pre-v8 passages without replacing their IDs or annotations.
     pub fn backfill_passage_assertions(&mut self, limit: u32) -> Result<u32, CoreError> {
+        let has_pending: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM passages WHERE assertions_indexed=0 LIMIT 1)",
+            [],
+            |r| r.get(0),
+        )?;
+        if !has_pending {
+            return Ok(0);
+        }
         let relation_vocab = self.active_relation_vocab();
         let predicate_rules = terminology::load_predicate_rules(&self.connection)?;
+        let predicates = clause_extraction::precompute_predicates(&relation_vocab, &predicate_rules);
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let passages = {
-            let mut query = tx.prepare(
+            let mut query = tx.prepare_cached(
                 "SELECT id, edition_id, text FROM passages WHERE assertions_indexed=0 ORDER BY id LIMIT ?1",
             )?;
             let rows = query.query_map([limit.clamp(1, 32)], |row| {
@@ -121,18 +131,18 @@ impl Store {
             rows.collect::<Result<Vec<_>, _>>()?
         };
         for (id, edition, text) in &passages {
-            let phrases = concept_extraction::keyphrases(text);
-            index_typed_assertions(
+            let (phrases, tagged_sentences) = concept_extraction::keyphrases_with_pos(text);
+            index_typed_assertions_cached(
                 &tx,
                 id,
                 edition,
                 text,
                 &phrases,
-                &relation_vocab,
-                &predicate_rules,
+                &predicates,
+                &tagged_sentences,
             )?;
             semantic::index_distributional_embedding_tx(&tx, id, text)?;
-            tx.execute("UPDATE passages SET assertions_indexed=1 WHERE id=?1", [id])?;
+            crate::execute_cached(&tx, "UPDATE passages SET assertions_indexed=1 WHERE id=?1", [id])?;
         }
         tx.commit()?;
         if !passages.is_empty() {

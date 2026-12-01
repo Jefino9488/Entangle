@@ -254,6 +254,21 @@ pub(crate) fn extract(document: &Document) -> Result<Vec<ExtractedPassage>, Core
                 passage.end_offset = passage.end_offset.map(|offset| offset + source_offset);
             }
         }
+        "application/x-fictionbook+xml" => {
+            let xml = std::fs::read_to_string(&document.local_path)?;
+            let (title, body) = html_text(&xml);
+            append_chunks(
+                &mut passages,
+                &body,
+                title,
+                None,
+                "fb2/html5ever",
+            )?;
+        }
+        "application/vnd.comicbook+zip" | "application/x-cbz" => {
+            check_archive(&document.local_path)?;
+            return Ok(Vec::new());
+        }
         _ => {
             return Err(CoreError::Processing(format!(
                 "Unsupported indexing media type: {}",
@@ -296,6 +311,7 @@ fn is_non_visible_html_tag(name: &str) -> bool {
         || name.eq_ignore_ascii_case("style")
         || name.eq_ignore_ascii_case("noscript")
         || name.eq_ignore_ascii_case("template")
+        || name.eq_ignore_ascii_case("binary")
 }
 
 fn visible_text(element: scraper::ElementRef<'_>) -> String {

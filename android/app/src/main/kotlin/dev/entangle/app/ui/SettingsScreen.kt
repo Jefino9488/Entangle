@@ -2,25 +2,45 @@ package dev.entangle.app.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -28,6 +48,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -35,242 +57,487 @@ import androidx.compose.ui.unit.sp
 import dev.entangle.app.core.AppState
 import dev.entangle.app.core.EntangleViewModel
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SettingsScreen(
     state: AppState,
     viewModel: EntangleViewModel,
 ) {
     val settings = state.readingSettings
-    var removing by rememberSaveable { mutableStateOf<String?>(null) }
+    val haptics = rememberEntangleHaptics(settings.hapticsEnabled)
+    var activeSheet by rememberSaveable { mutableStateOf<String?>(null) }
+    var removingCatId by rememberSaveable { mutableStateOf<String?>(null) }
+    var cacheNotice by rememberSaveable { mutableStateOf<String?>(null) }
+
     val terminologyPicker =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) viewModel.importTerminology(uri)
         }
-    val category = state.categories.find { it.id == removing }
-    if (category != null) {
-        AlertDialog(
-            onDismissRequest = { removing = null },
-            title = { Text("Remove ${category.name}?") },
-            text = { Text("Its books will become uncategorized and stay in your library.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    viewModel.removeCategory(category.id)
-                    removing = null
-                }) { Text("Remove category") }
-            },
-            dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
-        )
-    }
-    LazyColumn(
-        Modifier.fillMaxSize().testTag("settingsPage"),
-        contentPadding = PaddingValues(24.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
-    ) {
-        item {
-            Text("Make yourself comfortable", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-            Text("Settings", style = MaterialTheme.typography.headlineLarge.copy(fontFamily = FontFamily.Serif))
+    val folderPicker =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            if (uri != null) {
+                haptics.confirm()
+                viewModel.addBookFolder(uri)
+            }
         }
-        item {
-            Text("Knowledge Domain & Reading Philosophy", style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(6.dp))
-            androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(state.domainProfiles, key = { it.id }) { profile ->
-                    FilterChip(
-                        selected = profile.isActive,
-                        onClick = { viewModel.applyDomainProfile(profile.id) },
-                        label = { Text(profile.name) },
-                        modifier = Modifier.testTag("settings-domain-${profile.id}"),
+
+    when (activeSheet) {
+        "appearance" -> {
+            ModalBottomSheet(
+                onDismissRequest = { activeSheet = null },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            ) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 620.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Text("Appearance & Dimensions", style = MaterialTheme.typography.titleLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("paper" to "Paper", "white" to "Light", "night" to "Night", "system" to "System").forEach { (value, label) ->
+                            FilterChip(
+                                settings.theme == value,
+                                {
+                                    haptics.tap()
+                                    viewModel.updateReadingSettings(settings.copy(theme = value))
+                                },
+                                label = { Text(label) },
+                                modifier = Modifier.testTag("theme-$value"),
+                            )
+                        }
+                    }
+                    Text("Font size · ${settings.fontSize.toInt()} pt", style = MaterialTheme.typography.titleSmall)
+                    Slider(
+                        settings.fontSize,
+                        { viewModel.updateReadingSettings(settings.copy(fontSize = it)) },
+                        valueRange = 14f..28f,
+                        steps = 13,
+                    )
+                    Text("Line spacing · ${"%.1f".format(settings.lineSpacing)}", style = MaterialTheme.typography.titleSmall)
+                    Slider(
+                        settings.lineSpacing,
+                        { viewModel.updateReadingSettings(settings.copy(lineSpacing = it)) },
+                        valueRange = 1.2f..2f,
+                        steps = 7,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            settings.serif,
+                            { viewModel.updateReadingSettings(settings.copy(serif = true)) },
+                            label = { Text("Serif") },
+                        )
+                        FilterChip(
+                            !settings.serif,
+                            { viewModel.updateReadingSettings(settings.copy(serif = false)) },
+                            label = { Text("Sans serif") },
+                        )
+                    }
+                    Text(
+                        "A quiet page. A little room to think, and a connection when you need it.",
+                        style =
+                            MaterialTheme.typography.bodyLarge.copy(
+                                fontSize = settings.fontSize.sp,
+                                lineHeight = (settings.fontSize * settings.lineSpacing).sp,
+                                fontFamily = if (settings.serif) FontFamily.Serif else FontFamily.SansSerif,
+                            ),
+                    )
+                    HorizontalDivider()
+                    SettingSwitch("Paper fold", "A gentle fold when you turn a page.", settings.pageFold) {
+                        viewModel.updateReadingSettings(settings.copy(pageFold = it))
+                    }
+                    SettingSwitch("Keep screen awake", "While a book is open.", settings.keepScreenOn) {
+                        viewModel.updateReadingSettings(settings.copy(keepScreenOn = it))
+                    }
+                    SettingSwitch("Original PDF pages", "Open PDFs with complete printed layout.", settings.originalPdf) {
+                        viewModel.updateReadingSettings(settings.copy(originalPdf = it))
+                    }
+                    SettingSwitch("Connection underlines", "Mark connected passages while reading.", settings.showConnections) {
+                        viewModel.updateReadingSettings(settings.copy(showConnections = it))
+                    }
+                    SettingSwitch("Haptic feedback", "Subtle vibrations on selection, page turns, and holds.", settings.hapticsEnabled) {
+                        viewModel.updateReadingSettings(settings.copy(hapticsEnabled = it))
+                    }
+                }
+            }
+        }
+
+        "folders" -> {
+            ModalBottomSheet(
+                onDismissRequest = { activeSheet = null },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            ) {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text("Library Locations", style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        "Entangle scans these folders recursively for PDF, EPUB, TXT, Markdown, HTML, and DOCX books.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (state.bookFolders.isEmpty()) {
+                        Text("No folders configured yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        state.bookFolders.forEach { folder ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(folder.label, style = MaterialTheme.typography.titleSmall)
+                                        Text(
+                                            folder.uri,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                    TextButton(onClick = { viewModel.removeBookFolder(folder.uri) }) { Text("Remove") }
+                                }
+                            }
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = { folderPicker.launch(null) },
+                            modifier = Modifier.weight(1f).testTag("settingsAddFolder"),
+                        ) { Text("+ Add folder") }
+                        OutlinedButton(
+                            onClick = {
+                                haptics.tap()
+                                viewModel.rescanFolders()
+                            },
+                            enabled = state.bookFolders.isNotEmpty() && !state.folderScanning,
+                            modifier = Modifier.weight(1f),
+                        ) { Text(if (state.folderScanning) "Scanning…" else "Scan now") }
+                    }
+                }
+            }
+        }
+
+        "openrouter" -> {
+            ModalBottomSheet(
+                onDismissRequest = { activeSheet = null },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            ) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 600.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    SettingSwitch(
+                        "AI connection proposals",
+                        "Suggest potential connections for manual confirmation.",
+                        settings.aiOptInEnabled,
+                    ) {
+                        viewModel.setAiOptIn(it)
+                    }
+                    HorizontalDivider()
+                    OpenRouterSettingsSection(state, viewModel)
+                }
+            }
+        }
+
+        "retrieval" -> {
+            ModalBottomSheet(
+                onDismissRequest = { activeSheet = null },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            ) {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text("Knowledge & Retrieval Engine", style = MaterialTheme.typography.titleLarge)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Terminology glossary", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "${state.terminologyEntryCount} glossary entries loaded",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        TextButton(
+                            onClick = {
+                                terminologyPicker.launch(arrayOf("application/json", "text/tab-separated-values", "text/plain", "*/*"))
+                            },
+                            modifier = Modifier.testTag("importTerminologyButton"),
+                        ) { Text("Import JSON/TSV") }
+                    }
+                    state.terminologyNotice?.let { notice ->
+                        Text(notice, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    }
+                    HorizontalDivider()
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Semantic embeddings", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "${state.embeddingStats.neuralPassages}/${state.embeddingStats.totalPassages} neural · " +
+                                    "${state.embeddingStats.embeddedPassages} total indexed",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (state.model != null) {
+                            TextButton(
+                                onClick = { viewModel.indexPassagesWithGgufEmbeddings() },
+                                enabled = !state.embeddingRunning,
+                                modifier = Modifier.testTag("indexGgufEmbeddingsButton"),
+                            ) { Text(if (state.embeddingRunning) "Indexing…" else "Index GGUF") }
+                        }
+                    }
+                    val weights = state.retrievalWeights
+                    Text(
+                        "Hybrid ranking · L ${"%.2f".format(weights.lexicalWeight)} · " +
+                            "C ${"%.2f".format(weights.conceptWeight)} · " +
+                            "R ${"%.2f".format(weights.relationWeight)} · " +
+                            "V ${"%.2f".format(weights.vectorWeight)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text("Relation weight", style = MaterialTheme.typography.labelSmall)
+                    Slider(
+                        weights.relationWeight.toFloat(),
+                        { viewModel.updateRetrievalWeights(weights.copy(relationWeight = it.toDouble())) },
+                        valueRange =
+                            0f..1f,
+                    )
+                    Text("Vector similarity weight", style = MaterialTheme.typography.labelSmall)
+                    Slider(
+                        weights.vectorWeight.toFloat(),
+                        { viewModel.updateRetrievalWeights(weights.copy(vectorWeight = it.toDouble())) },
+                        valueRange =
+                            0f..1f,
                     )
                 }
             }
-            Spacer(Modifier.height(8.dp))
-            SettingSwitch(
-                "Optional AI assistance",
-                "Promote direct reading first. When enabled, AI proposals appear with source quotes for your review.",
-                settings.aiOptInEnabled,
+        }
+
+        "collections" -> {
+            ModalBottomSheet(
+                onDismissRequest = { activeSheet = null },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             ) {
-                viewModel.setAiOptIn(it)
-            }
-        }
-        item { HorizontalDivider() }
-        item { OpenRouterSettingsSection(state, viewModel) }
-        item { HorizontalDivider() }
-        item {
-            Text("Appearance", style = MaterialTheme.typography.titleMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("paper" to "Paper", "white" to "Light", "night" to "Night", "system" to "System").forEach { (value, label) ->
-                    FilterChip(settings.theme == value, {
-                        viewModel.updateReadingSettings(settings.copy(theme = value))
-                    }, label = { Text(label) }, modifier = Modifier.testTag("theme-$value"))
-                }
-            }
-        }
-        item {
-            SettingSwitch("Paper fold", "A gentle fold when you turn a page.", settings.pageFold) {
-                viewModel.updateReadingSettings(settings.copy(pageFold = it))
-            }
-        }
-        item {
-            SettingSwitch("Keep screen awake", "While a book is open.", settings.keepScreenOn) {
-                viewModel.updateReadingSettings(settings.copy(keepScreenOn = it))
-            }
-        }
-        item { HorizontalDivider() }
-        item { Text("Reading", style = MaterialTheme.typography.titleMedium) }
-        item {
-            SettingSwitch(
-                "Original PDF pages",
-                "Open PDFs with their complete layout. Text view is always available.",
-                settings.originalPdf,
-            ) {
-                viewModel.updateReadingSettings(settings.copy(originalPdf = it))
-            }
-        }
-        item {
-            SettingSwitch(
-                "Connection underlines",
-                "Mark connected passages with dotted underlines.",
-                settings.showConnections,
-            ) {
-                viewModel.updateReadingSettings(settings.copy(showConnections = it))
-            }
-        }
-        item {
-            Text("Text size · ${settings.fontSize.toInt()}", style = MaterialTheme.typography.titleSmall)
-            Slider(settings.fontSize, {
-                viewModel.updateReadingSettings(settings.copy(fontSize = it))
-            }, valueRange = 14f..28f, steps = 13, modifier = Modifier.testTag("fontSize"))
-            Text("Line spacing · ${"%.1f".format(settings.lineSpacing)}", style = MaterialTheme.typography.titleSmall)
-            Slider(
-                settings.lineSpacing,
-                { viewModel.updateReadingSettings(settings.copy(lineSpacing = it)) },
-                valueRange = 1.2f..2f,
-                steps = 7,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(settings.serif, { viewModel.updateReadingSettings(settings.copy(serif = true)) }, label = { Text("Serif") })
-                FilterChip(
-                    !settings.serif,
-                    { viewModel.updateReadingSettings(settings.copy(serif = false)) },
-                    label = { Text("Sans serif") },
-                )
-            }
-            Text(
-                "A quiet page. A little room to think, and a connection when you need it.",
-                Modifier.fillMaxWidth().padding(vertical = 16.dp),
-                style =
-                    MaterialTheme.typography.bodyLarge.copy(
-                        fontSize = settings.fontSize.sp,
-                        lineHeight =
-                            (
-                                settings.fontSize *
-                                    settings.lineSpacing
-                            ).sp,
-                        fontFamily = if (settings.serif) FontFamily.Serif else FontFamily.SansSerif,
-                    ),
-            )
-            Text(
-                "Text controls apply to the text view. Original PDF typography stays as printed.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        if (state.categories.isNotEmpty()) {
-            item {
-                HorizontalDivider()
-                Text("Categories", Modifier.padding(top = 20.dp), style = MaterialTheme.typography.titleMedium)
-            }
-            items(state.categories, key = { it.id }) { item ->
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(item.name, Modifier.weight(1f))
-                    TextButton(onClick = { removing = item.id }) { Text("Remove") }
-                }
-            }
-        }
-        item { HorizontalDivider() }
-        item {
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Knowledge & retrieval", style = MaterialTheme.typography.titleMedium)
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Terminology glossary", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            "${state.terminologyEntryCount} glossary entries loaded",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    TextButton(
-                        onClick = {
-                            terminologyPicker.launch(
-                                arrayOf("application/json", "text/tab-separated-values", "text/plain", "*/*"),
-                            )
-                        },
-                        modifier = Modifier.testTag("importTerminologyButton"),
-                    ) {
-                        Text("Import JSON/TSV")
-                    }
-                }
-                state.terminologyNotice?.let { notice ->
-                    Text(notice, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Semantic embeddings", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            "${state.embeddingStats.neuralPassages}/${state.embeddingStats.totalPassages} neural · " +
-                                "${state.embeddingStats.embeddedPassages} total indexed",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    if (state.model != null) {
-                        TextButton(
-                            onClick = { viewModel.indexPassagesWithGgufEmbeddings() },
-                            enabled = !state.embeddingRunning,
-                            modifier = Modifier.testTag("indexGgufEmbeddingsButton"),
-                        ) {
-                            Text(if (state.embeddingRunning) "Indexing…" else "Index GGUF")
+                LazyColumn(
+                    Modifier.fillMaxWidth().heightIn(max = 460.dp),
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    item { Text("Collections", style = MaterialTheme.typography.titleLarge) }
+                    if (state.categories.isEmpty()) {
+                        item { Text("No collections created yet.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    } else {
+                        items(state.categories, key = { it.id }) { cat ->
+                            val confirming = removingCatId == cat.id
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(cat.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                                    if (confirming) {
+                                        TextButton(onClick = { removingCatId = null }) { Text("Keep") }
+                                        Button(
+                                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                                            onClick = {
+                                                haptics.confirm()
+                                                viewModel.removeCategory(cat.id)
+                                                removingCatId = null
+                                            },
+                                        ) { Text("Remove") }
+                                    } else {
+                                        TextButton(onClick = { removingCatId = cat.id }) { Text("Remove") }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
-                val weights = state.retrievalWeights
-                Text(
-                    "Hybrid weights · Lexical ${"%.2f".format(weights.lexicalWeight)} · " +
-                        "Concept ${"%.2f".format(weights.conceptWeight)} · " +
-                        "Relation ${"%.2f".format(weights.relationWeight)} · " +
-                        "Vector ${"%.2f".format(weights.vectorWeight)}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Slider(
-                    value = weights.relationWeight.toFloat(),
-                    onValueChange = { value ->
-                        viewModel.updateRetrievalWeights(weights.copy(relationWeight = value.toDouble()))
+            }
+        }
+    }
+
+    LazyColumn(
+        Modifier.fillMaxSize().testTag("settingsScreen"),
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
+        item {
+            Text("Settings", style = MaterialTheme.typography.headlineLarge.copy(fontFamily = FontFamily.Serif))
+        }
+
+        item {
+            SettingsGroup("AESTHETICS & LAYOUT") {
+                SettingsRow(
+                    icon = Icons.Default.Settings,
+                    title = "Appearance & Dimensions",
+                    subtitle = "Themes, font, spacing, page fold, and haptic vibrations",
+                    onClick = {
+                        haptics.tap()
+                        activeSheet = "appearance"
                     },
-                    valueRange = 0f..1f,
+                    tag = "settingsAppearance",
                 )
-                Slider(
-                    value = weights.vectorWeight.toFloat(),
-                    onValueChange = { value ->
-                        viewModel.updateRetrievalWeights(weights.copy(vectorWeight = value.toDouble()))
+                HorizontalDivider(Modifier.padding(start = 56.dp))
+                SettingsRow(
+                    icon = Icons.Default.Search,
+                    title = "Library Locations",
+                    subtitle =
+                        if (state.bookFolders.isEmpty()) {
+                            "Configure book scan folders"
+                        } else {
+                            "${state.bookFolders.size} ${if (state.bookFolders.size == 1) "folder" else "folders"} linked"
+                        },
+                    onClick = {
+                        haptics.tap()
+                        activeSheet = "folders"
                     },
-                    valueRange = 0f..1f,
+                    tag = "settingsFolders",
                 )
             }
         }
-        item { HorizontalDivider() }
+
         item {
-            Text("On your device", style = MaterialTheme.typography.titleMedium)
-            Text(
-                "${state.documents.size} books · ${state.documents.sumOf { it.indexedPassages }} indexed passages",
-                Modifier.padding(top = 8.dp),
-            )
-            Text(
-                "Your library stays on this device. Enabled OpenRouter reviews send selected passage excerpts to the provider.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            SettingsGroup("KNOWLEDGE & RETRIEVAL") {
+                SettingsRow(
+                    icon = Icons.Default.Build,
+                    title = "Terminology & Embeddings",
+                    subtitle = "${state.terminologyEntryCount} glossary entries · ${state.embeddingStats.neuralPassages} neural vectors",
+                    onClick = {
+                        haptics.tap()
+                        activeSheet = "retrieval"
+                    },
+                )
+                HorizontalDivider(Modifier.padding(start = 56.dp))
+                SettingsRow(
+                    icon = Icons.Default.Settings,
+                    title = "OpenRouter & AI Proposals",
+                    subtitle = if (state.openRouter.enabled) "Connected · ${state.openRouter.modelId}" else "Optional cited passage review",
+                    onClick = {
+                        haptics.tap()
+                        activeSheet = "openrouter"
+                    },
+                    tag = "openRouterSettings",
+                )
+                HorizontalDivider(Modifier.padding(start = 56.dp))
+                SettingsRow(
+                    icon = Icons.Default.Search,
+                    title = "Collections",
+                    subtitle = "${state.categories.size} collections",
+                    onClick = {
+                        haptics.tap()
+                        activeSheet = "collections"
+                    },
+                )
+            }
+        }
+
+        item {
+            SettingsGroup("STORAGE & CACHE") {
+                val mb = state.cacheBytes / (1024.0 * 1024.0)
+                SettingsRow(
+                    icon = Icons.Default.Delete,
+                    title = "Clear Cache",
+                    subtitle = cacheNotice ?: "Temporary Cache · ${"%.1f".format(mb)} MB",
+                    onClick = {
+                        haptics.confirm()
+                        viewModel.clearAppCache()
+                        cacheNotice = "Temporary cache cleared"
+                    },
+                )
+            }
+        }
+
+        item {
+            SettingsGroup("APPLICATION INFO") {
+                SettingsRow(
+                    icon = Icons.Default.Info,
+                    title = "About Entangle",
+                    subtitle = "${state.documents.size} books · ${state.documents.sumOf { it.indexedPassages }} indexed passages",
+                    showChevron = false,
+                    onClick = {},
+                )
+                HorizontalDivider(Modifier.padding(start = 56.dp))
+                SettingsRow(
+                    icon = Icons.Default.Build,
+                    title = "Local Knowledge Engine",
+                    subtitle = state.engineSummary,
+                    showChevron = false,
+                    onClick = {},
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsGroup(
+    header: String,
+    content: @Composable () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            header,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    showChevron: Boolean = true,
+    tag: String? = null,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .then(if (tag != null) Modifier.testTag(tag) else Modifier)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(enabled = showChevron, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(MaterialTheme.colorScheme.primaryContainer),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(18.dp))
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (showChevron) {
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

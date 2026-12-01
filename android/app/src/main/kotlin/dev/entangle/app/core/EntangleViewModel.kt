@@ -1,6 +1,7 @@
 package dev.entangle.app.core
 
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import androidx.compose.ui.geometry.Offset
@@ -8,7 +9,10 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.work.WorkManager
+import dev.entangle.app.data.CbzMangaArchive
 import dev.entangle.app.data.DocumentPreview
+import dev.entangle.app.data.EntangleTtsController
+import dev.entangle.app.data.FolderScanner
 import dev.entangle.app.data.IngestionWorker
 import dev.entangle.app.data.LocalLibraryRepository
 import dev.entangle.app.data.LocalModelInfo
@@ -24,6 +28,9 @@ import dev.entangle.app.data.loadPdfWord
 import dev.entangle.app.data.lookupWordPattern
 import dev.entangle.app.domain.AssistantAnswer
 import dev.entangle.app.domain.BibliographicReference
+import dev.entangle.app.domain.BookFolder
+import dev.entangle.app.domain.BottomReaderDetent
+import dev.entangle.app.domain.BottomReaderState
 import dev.entangle.app.domain.ConceptIdentity
 import dev.entangle.app.domain.ConnectionFeedback
 import dev.entangle.app.domain.ConnectionGroup
@@ -47,6 +54,7 @@ import dev.entangle.app.domain.ResearchTrail
 import dev.entangle.app.domain.ResearchTrailStep
 import dev.entangle.app.domain.RetrievalWeights
 import dev.entangle.app.domain.SourcePassage
+import dev.entangle.app.domain.TtsState
 import dev.entangle.app.domain.WordLookupState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -112,6 +120,12 @@ data class AppState(
     val terminologyEntryCount: Int = 0,
     val terminologyNotice: String? = null,
     val researchTrails: List<ResearchTrail> = emptyList(),
+    val bookFolders: List<BookFolder> = emptyList(),
+    val folderScanning: Boolean = false,
+    val importStatus: String? = null,
+    val cacheBytes: Long = 0L,
+    val bottomReader: BottomReaderState? = null,
+    val tts: TtsState = TtsState(),
 )
 
 class EntangleViewModel(
@@ -121,6 +135,7 @@ class EntangleViewModel(
     private val repository = LocalLibraryRepository(application)
     private val passageConnections: PassageConnectionRepository = repository
     private val preferences = ReadingPreferences(application)
+    private val ttsController = EntangleTtsController(application)
     private val dictionary = WordDictionary(application.assets)
     private val openRouterPreferences = OpenRouterPreferences(application)
     private val openRouterConnector = OpenRouterConnector(application, openRouterPreferences)
@@ -130,6 +145,7 @@ class EntangleViewModel(
                 readingSettings = preferences.read(),
                 openRouter = openRouterPreferences.settings(),
                 openRouterModels = openRouterPreferences.models(),
+                bookFolders = preferences.readFolders(),
             ),
         )
     val state = mutableState.asStateFlow()
@@ -141,6 +157,7 @@ class EntangleViewModel(
     private var assistantJob: Job? = null
     private var linksJob: Job? = null
     private var openRouterJob: Job? = null
+    private var bottomReaderJob: Job? = null
     private val positionMutex = Mutex()
     private val connectionMutex = Mutex()
     private val feedbackWrites = mutableSetOf<Set<String>>()
@@ -172,6 +189,7 @@ class EntangleViewModel(
                 val stats = repository.embeddingStats()
                 val termCount = repository.terminologyEntryCount()
                 val trails = repository.researchTrails()
+                val cacheBytes = repository.temporaryCacheBytes()
                 mutableState.update {
                     it.copy(
                         documents = documents,
@@ -183,6 +201,8 @@ class EntangleViewModel(
                         embeddingStats = stats,
                         terminologyEntryCount = termCount,
                         researchTrails = trails,
+                        cacheBytes = cacheBytes,
+                        bookFolders = preferences.readFolders(),
                         model = model,
                         loading = false,
                         engineSummary =
@@ -196,6 +216,27 @@ class EntangleViewModel(
                 documents.find { it.id == savedState.get<String>("documentId") }?.let { openDocumentInternal(it, false) }
             }
             mutableState.update { it.copy(loading = false) }
+        }
+        viewModelScope.launch {
+            ttsController.state.collect { ttsState ->
+                mutableState.update { it.copy(tts = ttsState) }
+                val selected = mutableState.value.selectedDocument
+                if (ttsState.playing && selected != null && selected.id == ttsState.documentId) {
+                    val targetPage =
+                        if (selected.mediaType == "application/pdf") {
+                            (
+                                mutableState.value.passages
+                                    .find { it.id == ttsState.passageId }
+                                    ?.pageNumber ?: (selected.pageIndex + 1)
+                            ) - 1
+                        } else {
+                            ttsState.passageOrdinal
+                        }
+                    if (targetPage >= 0 && targetPage != selected.pageIndex) {
+                        changePage(targetPage)
+                    }
+                }
+            }
         }
         viewModelScope.launch {
             WorkManager.getInstance(application).getWorkInfosByTagFlow(IngestionWorker.TAG).collect {
@@ -230,19 +271,163 @@ class EntangleViewModel(
         categoryId: String? = null,
         onImported: (LibraryDocument) -> Unit = {},
     ) {
-        if (mutableState.value.importing || mutableState.value.loading) return
-        mutableState.update { it.copy(importing = true, error = null) }
+        importDocuments(listOf(uri), categoryId) { imported ->
+            imported.firstOrNull()?.let(onImported)
+        }
+    }
+
+    fun importDocuments(
+        uris: List<Uri>,
+        categoryId: String? = null,
+        onImported: (List<LibraryDocument>) -> Unit = {},
+    ) {
+        if (uris.isEmpty() || mutableState.value.importing || mutableState.value.loading) return
+        mutableState.update {
+            it.copy(
+                importing = true,
+                error = null,
+                importStatus = if (uris.size == 1) "Adding your book…" else "Adding ${uris.size} books…",
+            )
+        }
         viewModelScope.launch {
             try {
                 handleErrors {
-                    val document = repository.importDocument(uri)
+                    val imported = mutableListOf<LibraryDocument>()
+                    for ((index, uri) in uris.withIndex()) {
+                        mutableState.update {
+                            it.copy(
+                                importStatus =
+                                    if (uris.size == 1) "Adding your book…" else "Importing ${index + 1} of ${uris.size} books…",
+                            )
+                        }
+                        val document = repository.importDocument(uri)
+                        preferences.markSourceImported(uri.toString())
+                        if (categoryId != null) repository.assignCategory(document.id, categoryId)
+                        if (document.ingestionState != "ready") {
+                            IngestionWorker.enqueue(getApplication(), document.id)
+                        }
+                        imported.add(document)
+                    }
+                    refreshLibrary()
+                    onImported(imported)
+                }
+            } finally {
+                mutableState.update { it.copy(importing = false, importStatus = null) }
+            }
+        }
+    }
+
+    fun importLocalDocument(
+        title: String,
+        sourceFile: java.io.File,
+        mediaType: String,
+        skipIndexing: Boolean = true,
+        categoryId: String? = null,
+        onImported: (LibraryDocument) -> Unit = {},
+    ) {
+        if (mutableState.value.importing || mutableState.value.loading) return
+        mutableState.update { it.copy(importing = true, error = null, importStatus = "Adding $title…") }
+        viewModelScope.launch {
+            try {
+                handleErrors {
+                    val document =
+                        repository.importLocalFile(
+                            title = title,
+                            sourceFile = sourceFile,
+                            mediaType = mediaType,
+                            skipIndexing = skipIndexing,
+                        )
                     if (categoryId != null) repository.assignCategory(document.id, categoryId)
-                    IngestionWorker.enqueue(getApplication(), document.id)
+                    if (document.ingestionState != "ready") {
+                        IngestionWorker.enqueue(getApplication(), document.id)
+                    }
                     refreshLibrary()
                     onImported(document)
                 }
             } finally {
-                mutableState.update { it.copy(importing = false) }
+                mutableState.update { it.copy(importing = false, importStatus = null) }
+            }
+        }
+    }
+
+    fun enableDocumentIndexing(document: LibraryDocument) {
+        viewModelScope.launch {
+            handleErrors {
+                repository.enableIndexing(document.id)
+                IngestionWorker.enqueue(getApplication(), document.id)
+                refreshLibrary()
+            }
+        }
+    }
+
+    fun addBookFolder(treeUri: Uri) {
+        val app = getApplication<Application>()
+        runCatching {
+            app.contentResolver.takePersistableUriPermission(
+                treeUri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+        }
+        val label = FolderScanner.folderLabel(treeUri)
+        preferences.addFolder(treeUri.toString(), label)
+        mutableState.update { it.copy(bookFolders = preferences.readFolders()) }
+        rescanFolders()
+    }
+
+    fun removeBookFolder(uri: String) {
+        preferences.removeFolder(uri)
+        mutableState.update { it.copy(bookFolders = preferences.readFolders()) }
+    }
+
+    fun rescanFolders() {
+        val folders = preferences.readFolders()
+        if (folders.isEmpty() || mutableState.value.folderScanning || mutableState.value.importing) return
+        mutableState.update { it.copy(folderScanning = true, importStatus = "Scanning folders…", error = null) }
+        viewModelScope.launch {
+            try {
+                handleErrors {
+                    val existingTitles =
+                        mutableState.value.documents
+                            .map { it.title.lowercase() }
+                            .toMutableSet()
+                    val knownKeys = preferences.importedSourceKeys().toMutableSet()
+                    var added = 0
+                    for (folder in folders) {
+                        val treeUri = Uri.parse(folder.uri)
+                        val found = FolderScanner.scanTree(getApplication(), treeUri)
+                        for (file in found) {
+                            val uriKey = file.uri.toString()
+                            if (uriKey in knownKeys || file.dedupKey in knownKeys || file.displayName.lowercase() in existingTitles) {
+                                continue
+                            }
+                            runCatching {
+                                val doc = repository.importDocumentWithName(file.uri, file.displayName)
+                                preferences.markSourceImported(uriKey)
+                                preferences.markSourceImported(file.dedupKey)
+                                knownKeys.add(uriKey)
+                                knownKeys.add(file.dedupKey)
+                                existingTitles.add(file.displayName.lowercase())
+                                if (doc.ingestionState != "ready") {
+                                    IngestionWorker.enqueue(getApplication(), doc.id)
+                                }
+                                added += 1
+                                mutableState.update { it.copy(importStatus = "Imported $added books from folders…") }
+                            }
+                        }
+                    }
+                    if (added > 0) refreshLibrary()
+                }
+            } finally {
+                mutableState.update { it.copy(folderScanning = false, importStatus = null) }
+            }
+        }
+    }
+
+    fun clearAppCache() {
+        viewModelScope.launch {
+            handleErrors {
+                val remaining = repository.clearTemporaryCache()
+                mutableState.update { it.copy(cacheBytes = remaining) }
             }
         }
     }
@@ -784,11 +969,13 @@ class EntangleViewModel(
     fun changePage(pageIndex: Int) {
         val document = mutableState.value.selectedDocument ?: return
         val count =
-            if (document.mediaType == "application/pdf") {
-                mutableState.value.preview?.pageCount ?: 1
-            } else {
-                mutableState.value.passages.size
-                    .coerceAtLeast(1)
+            when (document.mediaType) {
+                "application/pdf" -> mutableState.value.preview?.pageCount ?: 1
+                "application/vnd.comicbook+zip", "application/x-cbz" ->
+                    CbzMangaArchive.listEntries(document.localPath).size.coerceAtLeast(1)
+                else ->
+                    mutableState.value.passages.size
+                        .coerceAtLeast(1)
             }
         if (pageIndex !in 0 until count || pageIndex == document.pageIndex) return
         dismissWordLookup()
@@ -954,8 +1141,129 @@ class EntangleViewModel(
         }
     }
 
-    fun readInReferenceSheet(passage: SourcePassage) =
-        mutableState.update { it.copy(referencePanel = it.referencePanel?.copy(reading = passage)) }
+    fun readInReferenceSheet(passage: SourcePassage) {
+        openBottomReader(passage, mutableState.value.referencePanel)
+    }
+
+    fun openBottomReader(
+        passage: SourcePassage,
+        returnPanel: ReferencePanelState? = null,
+    ) {
+        bottomReaderJob?.cancel()
+        referenceJob?.cancel()
+        wordJob?.cancel()
+        val doc = mutableState.value.documents.find { it.id == passage.documentId }
+        mutableState.update {
+            it.copy(
+                referencePanel = null,
+                wordLookup = null,
+                bottomReader =
+                    BottomReaderState(
+                        document = doc,
+                        passages = listOf(passage),
+                        currentIndex = 0,
+                        detent = BottomReaderDetent.HALF,
+                        loading = true,
+                        returnPanel = returnPanel,
+                    ),
+            )
+        }
+        bottomReaderJob =
+            viewModelScope.launch {
+                try {
+                    val allPassages = repository.passages(passage.documentId)
+                    val ordered = allPassages.ifEmpty { listOf(passage) }
+                    val index = ordered.indexOfFirst { it.id == passage.id }.coerceAtLeast(0)
+                    mutableState.update { state ->
+                        val current = state.bottomReader ?: return@update state
+                        state.copy(
+                            bottomReader =
+                                current.copy(
+                                    passages = ordered,
+                                    currentIndex = index,
+                                    loading = false,
+                                ),
+                        )
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    mutableState.update { state ->
+                        state.copy(
+                            bottomReader =
+                                state.bottomReader?.copy(
+                                    loading = false,
+                                    error = "Could not load full book passages.",
+                                ),
+                        )
+                    }
+                }
+            }
+    }
+
+    fun setBottomReaderDetent(detent: BottomReaderDetent) =
+        mutableState.update { it.copy(bottomReader = it.bottomReader?.copy(detent = detent)) }
+
+    fun setBottomReaderCurrentIndex(index: Int) =
+        mutableState.update { state ->
+            val current = state.bottomReader ?: return@update state
+            if (current.passages.isEmpty()) return@update state
+            state.copy(bottomReader = current.copy(currentIndex = index.coerceIn(0, current.passages.lastIndex)))
+        }
+
+    fun restorePanelFromBottomReader() {
+        val current = mutableState.value.bottomReader ?: return
+        val previous = current.returnPanel
+        if (previous != null) {
+            bottomReaderJob?.cancel()
+            mutableState.update { it.copy(bottomReader = null, referencePanel = previous) }
+        } else {
+            setBottomReaderDetent(BottomReaderDetent.PEEK)
+        }
+    }
+
+    fun jumpBottomReaderToFullscreen() {
+        val target = mutableState.value.bottomReader?.currentPassage ?: return
+        bottomReaderJob?.cancel()
+        mutableState.update { it.copy(bottomReader = null) }
+        jumpToPassage(target)
+    }
+
+    fun closeBottomReader() {
+        bottomReaderJob?.cancel()
+        mutableState.update { it.copy(bottomReader = null) }
+    }
+
+    fun startTtsFromPassage(passageId: String? = null) {
+        val passages = mutableState.value.passages
+        if (passages.isEmpty()) return
+        val idx =
+            passageId
+                ?.let { id -> passages.indexOfFirst { it.id == id }.takeIf { it >= 0 } }
+                ?: mutableState.value.selectedDocument?.let { doc ->
+                    passages
+                        .indexOfFirst {
+                            if (doc.mediaType == "application/pdf") it.pageNumber == doc.pageIndex + 1 else it.ordinal == doc.pageIndex
+                        }.takeIf { it >= 0 }
+                }
+                ?: 0
+        ttsController.start(passages, idx)
+    }
+
+    fun toggleTtsPlayPause() = ttsController.togglePlayPause()
+
+    fun nextTtsPassage() = ttsController.nextPassage()
+
+    fun previousTtsPassage() = ttsController.previousPassage()
+
+    fun cycleTtsSpeed() = ttsController.cycleSpeed()
+
+    fun stopTts() = ttsController.stop()
+
+    override fun onCleared() {
+        super.onCleared()
+        ttsController.shutdown()
+    }
 
     suspend fun referenceReadingWindow(id: String): List<SourcePassage> = repository.readingWindow(id)
 

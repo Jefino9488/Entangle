@@ -11,15 +11,18 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -42,12 +45,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import dev.entangle.app.data.LocalLibraryRepository
 import kotlinx.coroutines.delay
+import java.io.File
 
 @Composable
 internal fun DiscoverScreen(
     model: DiscoverViewModel,
     importing: Boolean,
     onImport: (Uri) -> Unit,
+    onImportLocal: (title: String, file: File, mediaType: String, skipIndexing: Boolean) -> Unit = { _, _, _, _ -> },
+    onOpenImportedBook: (String) -> Unit = {},
     onPickFile: () -> Unit,
 ) {
     val state by model.state.collectAsStateWithLifecycle()
@@ -95,10 +101,14 @@ internal fun DiscoverScreen(
     }
     if (!downloads) {
         catalogueState.SaveableStateProvider("catalogue") {
-            CatalogueScreen(model, open, onDownloads = { downloads = true }, onDownload = { file ->
-                downloads = true
-                model.download(file.url, file.filename)
-            })
+            CatalogueScreen(
+                model = model,
+                discoverState = state,
+                onOpen = open,
+                onDownloads = { downloads = true },
+                onImportLocal = onImportLocal,
+                onOpenImportedBook = onOpenImportedBook,
+            )
         }
         return
     }
@@ -130,33 +140,34 @@ internal fun DiscoverScreen(
         }
         item { TextButton(enabled = !importing, onClick = onPickFile) { Text("Import a file from device") } }
         if (state.downloads.isEmpty()) item { Text(if (state.queueing) "Queuing download…" else "No Entangle downloads yet.") }
-            items(state.downloads, key = { it.id }) { file ->
-                Column(Modifier.fillMaxWidth()) {
-                    Text(file.title, style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        when (file.status) {
-                            DownloadManager.STATUS_SUCCESSFUL ->
-                                when {
-                                    file.webPageInsteadOfFile -> WEB_PAGE_MESSAGE
-                                    !file.canImport -> "Downloaded · Entangle cannot read this format."
-                                    else -> "Downloaded"
-                                }
-                            DownloadManager.STATUS_FAILED -> "Download failed. Open the book page for a fresh link."
-                            DownloadManager.STATUS_PAUSED -> "Waiting to resume"
-                            DownloadManager.STATUS_RUNNING ->
-                                if (file.total > 0) "Downloading · ${100 * file.received / file.total}%" else "Downloading"
-                            else -> "Queued"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    if (file.canImport) {
-                        TextButton(enabled = !importing, onClick = { model.addToLibrary(file, onImport) }) { Text("Add to library") }
-                    }
+        items(state.downloads, key = { it.id }) { file ->
+            Column(Modifier.fillMaxWidth()) {
+                Text(file.title, style = MaterialTheme.typography.titleMedium)
+                Text(
+                    when (file.status) {
+                        DownloadManager.STATUS_SUCCESSFUL ->
+                            when {
+                                file.webPageInsteadOfFile -> WEB_PAGE_MESSAGE
+                                !file.canImport -> "Downloaded · Entangle cannot read this format."
+                                else -> "Downloaded"
+                            }
+                        DownloadManager.STATUS_FAILED -> "Download failed. Open the book page for a fresh link."
+                        DownloadManager.STATUS_PAUSED -> "Waiting to resume"
+                        DownloadManager.STATUS_RUNNING ->
+                            if (file.total > 0) "Downloading · ${100 * file.received / file.total}%" else "Downloading"
+                        else -> "Queued"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (file.canImport) {
+                    TextButton(enabled = !importing, onClick = { model.addToLibrary(file, onImport) }) { Text("Add to library") }
                 }
             }
+        }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DirectDownloadDialog(
     onDismiss: () -> Unit,
@@ -168,48 +179,51 @@ private fun DirectDownloadDialog(
     var manuallyNamed by remember { mutableStateOf(false) }
     val uri = directFileUri(link)
     val validName = usableFilename(name)
-    AlertDialog(
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = { Text("Download from link") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    link,
-                    {
-                        link = it
-                        if (!manuallyNamed) {
-                            name =
-                                directFileUri(it)
-                                    ?.lastPathSegment
-                                    .orEmpty()
-                                    .takeIf(::usableFilename)
-                                    ?.takeIf { file -> LocalLibraryRepository.documentTypeForName(file) != null }
-                                    .orEmpty()
-                        }
-                    },
-                    label = { Text("Direct HTTPS file link") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                    isError = link.isNotBlank() && uri == null,
-                    supportingText = { Text("For links requiring sign-in or a queue, download in the catalogue.") },
-                    modifier = Modifier.testTag("directFileLink"),
-                )
-                OutlinedTextField(
-                    name,
-                    {
-                        name = it
-                        manuallyNamed = it.isNotBlank()
-                    },
-                    label = { Text("File name with extension") },
-                    singleLine = true,
-                    isError = name.isNotEmpty() && !validName,
-                    modifier = Modifier.testTag("downloadFilename"),
-                )
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text("Download from link", style = MaterialTheme.typography.titleLarge)
+            OutlinedTextField(
+                link,
+                {
+                    link = it
+                    if (!manuallyNamed) {
+                        name =
+                            directFileUri(it)
+                                ?.lastPathSegment
+                                .orEmpty()
+                                .takeIf(::usableFilename)
+                                ?.takeIf { file -> LocalLibraryRepository.documentTypeForName(file) != null }
+                                .orEmpty()
+                    }
+                },
+                label = { Text("Direct HTTPS file link") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                isError = link.isNotBlank() && uri == null,
+                supportingText = { Text("For links requiring sign-in or a queue, download in the catalogue.") },
+                modifier = Modifier.fillMaxWidth().testTag("directFileLink"),
+            )
+            OutlinedTextField(
+                name,
+                {
+                    name = it
+                    manuallyNamed = it.isNotBlank()
+                },
+                label = { Text("File name with extension") },
+                singleLine = true,
+                isError = name.isNotEmpty() && !validName,
+                modifier = Modifier.fillMaxWidth().testTag("downloadFilename"),
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+                Button(enabled = uri != null && validName, onClick = { onDownload(link, name) }) { Text("Download") }
             }
-        },
-        confirmButton = {
-            Button(enabled = uri != null && validName, onClick = { onDownload(link, name) }) { Text("Download") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
+        }
+    }
 }

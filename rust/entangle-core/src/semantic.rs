@@ -2,7 +2,7 @@
 //! integration, and configurable hybrid retrieval weights (`w1 L + w2 C + w3 R + w4 V`).
 use crate::models::{EmbeddingStats, Passage, RetrievalWeights};
 use crate::relevance;
-use crate::{fnv1a_64, passage_row, CoreError, Store, PASSAGE_COLUMNS, PASSAGE_JOIN};
+use crate::{passage_row, CoreError, Store, PASSAGE_COLUMNS, PASSAGE_JOIN};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -79,17 +79,52 @@ pub(crate) fn compute_distributional_vector(
     }
     for term in &terms {
         let weight = idf_lookup.get(term).copied().unwrap_or(1.5) as f32;
-        project_feature(&mut vec, &format!("t:{term}"), weight * 1.4);
+        project_prefixed_feature(&mut vec, b"t:", term.as_bytes(), weight * 1.4);
 
         // Character 3-grams and 4-grams capture subword/root overlap across related terminology
         // (e.g. "cerebellar" <-> "cerebellum", "cardiac" <-> "cardiomyopathy").
+        if term.is_ascii() {
+            let mut buf = [0_u8; 64];
+            let bytes = term.as_bytes();
+            let padded_len = bytes.len() + 2;
+            if padded_len <= buf.len() {
+                buf[0] = b'^';
+                buf[1..1 + bytes.len()].copy_from_slice(bytes);
+                buf[1 + bytes.len()] = b'$';
+                let padded = &buf[..padded_len];
+                for (prefix, n) in [(b"g3:".as_slice(), 3usize), (b"g4:".as_slice(), 4usize)] {
+                    if padded.len() >= n {
+                        for window in padded.windows(n) {
+                            project_prefixed_feature(&mut vec, prefix, window, weight * 0.35);
+                        }
+                    }
+                }
+                continue;
+            }
+        }
         let padded = format!("^{term}$");
         let chars: Vec<char> = padded.chars().collect();
         for n in [3usize, 4] {
+            let prefix = if n == 3 { "g3:" } else { "g4:" };
             if chars.len() >= n {
                 for window in chars.windows(n) {
-                    let gram: String = window.iter().collect();
-                    project_feature(&mut vec, &format!("g{n}:{gram}"), weight * 0.35);
+                    let mut gram_buf = [0_u8; 16];
+                    let mut pos = 0usize;
+                    let mut fits = true;
+                    for &ch in window {
+                        if pos + ch.len_utf8() > gram_buf.len() {
+                            fits = false;
+                            break;
+                        }
+                        let encoded = ch.encode_utf8(&mut gram_buf[pos..]);
+                        pos += encoded.len();
+                    }
+                    if fits {
+                        project_prefixed_feature(&mut vec, prefix.as_bytes(), &gram_buf[..pos], weight * 0.35);
+                    } else {
+                        let gram: String = window.iter().collect();
+                        project_prefixed_feature(&mut vec, prefix.as_bytes(), gram.as_bytes(), weight * 0.35);
+                    }
                 }
             }
         }
@@ -98,9 +133,30 @@ pub(crate) fn compute_distributional_vector(
     vec
 }
 
-fn project_feature(vec: &mut [f32], feature: &str, weight: f32) {
-    let h1 = fnv1a_64(&[feature, "idx1"]);
-    let h2 = fnv1a_64(&[feature, "idx2"]);
+#[inline]
+fn project_prefixed_feature(vec: &mut [f32], prefix: &[u8], body: &[u8], weight: f32) {
+    let mut base: u64 = 0xcbf29ce484222325;
+    for &b in prefix {
+        base ^= u64::from(b);
+        base = base.wrapping_mul(0x100000001b3);
+    }
+    for &b in body {
+        base ^= u64::from(b);
+        base = base.wrapping_mul(0x100000001b3);
+    }
+    base ^= 0xff;
+    base = base.wrapping_mul(0x100000001b3);
+
+    let mut h1 = base;
+    for &b in b"idx1" {
+        h1 ^= u64::from(b);
+        h1 = h1.wrapping_mul(0x100000001b3);
+    }
+    let mut h2 = base;
+    for &b in b"idx2" {
+        h2 ^= u64::from(b);
+        h2 = h2.wrapping_mul(0x100000001b3);
+    }
     let dims = vec.len();
     let idx1 = (h1 as usize) % dims;
     let idx2 = (h2 as usize) % dims;
@@ -118,21 +174,10 @@ pub(crate) fn index_distributional_embedding_tx(
     if text.split_whitespace().count() < 4 {
         return Ok(());
     }
-    // Never overwrite a neural embedding with a distributional vector.
-    let has_neural: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM passage_embeddings WHERE passage_id = ?1 AND is_neural = 1)",
-            [passage_id],
-            |r| r.get(0),
-        )
-        .unwrap_or(false);
-    if has_neural {
-        return Ok(());
-    }
     let idf = BTreeMap::new();
     let vec = compute_distributional_vector(text, &idf);
     let blob = encode_f32_le(&vec);
-    tx.execute(
+    let mut stmt = tx.prepare_cached(
         "INSERT INTO passage_embeddings(passage_id, model_id, dimensions, vector_blob, norm, is_neural)
          VALUES (?1, ?2, ?3, ?4, 1.0, 0)
          ON CONFLICT(passage_id) DO UPDATE SET
@@ -141,8 +186,8 @@ pub(crate) fn index_distributional_embedding_tx(
          vector_blob = excluded.vector_blob,
          updated_at = CURRENT_TIMESTAMP
          WHERE passage_embeddings.is_neural = 0",
-        params![passage_id, DISTRIBUTIONAL_MODEL_ID, DISTRIBUTIONAL_DIMS as u32, blob],
     )?;
+    stmt.execute(params![passage_id, DISTRIBUTIONAL_MODEL_ID, DISTRIBUTIONAL_DIMS as u32, blob])?;
     Ok(())
 }
 

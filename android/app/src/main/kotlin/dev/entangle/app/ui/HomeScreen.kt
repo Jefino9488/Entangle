@@ -2,9 +2,13 @@ package dev.entangle.app.ui
 
 import android.graphics.Bitmap
 import android.util.LruCache
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,357 +20,845 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.entangle.app.core.AppState
 import dev.entangle.app.core.EntangleViewModel
+import dev.entangle.app.data.CbzMangaArchive
 import dev.entangle.app.data.loadDocumentPreview
+import dev.entangle.app.domain.LibraryCategory
 import dev.entangle.app.domain.LibraryDocument
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun HomeScreen(
     state: AppState,
     viewModel: EntangleViewModel,
     onImport: () -> Unit,
+    onAddFolder: () -> Unit = {},
     onOpen: (LibraryDocument) -> Unit,
     onKnowledge: () -> Unit,
     onAssistant: () -> Unit,
 ) {
+    val haptics = rememberEntangleHaptics(state.readingSettings.hapticsEnabled)
     var query by rememberSaveable { mutableStateOf("") }
+    var tabIndex by rememberSaveable { mutableIntStateOf(0) } // 0 = Books, 1 = Collections
     var filter by rememberSaveable { mutableStateOf("all") }
-    LaunchedEffect(state.categories, state.loading, filter) {
-        if (!state.loading && filter != "all" && filter != "none" && state.categories.none { it.id == filter }) filter = "all"
-    }
-    var createCategory by rememberSaveable { mutableStateOf(false) }
+    var sortMode by rememberSaveable { mutableIntStateOf(0) } // 0 = Date Read, 1 = Title, 2 = Passages
+    var shelfLayout by rememberSaveable { mutableStateOf(true) }
+    var showFilterSheet by rememberSaveable { mutableStateOf(false) }
+    var createCollectionSheet by rememberSaveable { mutableStateOf(false) }
     var categoryName by rememberSaveable { mutableStateOf("") }
-    var deletingId by rememberSaveable { mutableStateOf<String?>(null) }
-    var assigningId by rememberSaveable { mutableStateOf<String?>(null) }
-    val deleting = state.documents.find { it.id == deletingId }
-    val assigning = state.documents.find { it.id == assigningId }
-    if (createCategory) {
-        AlertDialog(
-            onDismissRequest = { createCategory = false },
-            title = { Text("Create category") },
-            text = {
-                OutlinedTextField(categoryName, {
-                    categoryName = it.take(80)
-                }, label = { Text("Category name") }, singleLine = true, modifier = Modifier.testTag("categoryName"))
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    viewModel.createCategory(categoryName)
-                    categoryName = ""
-                    createCategory = false
-                }, enabled = categoryName.isNotBlank()) { Text("Create") }
-            },
-            dismissButton = { TextButton(onClick = { createCategory = false }) { Text("Cancel") } },
-        )
+    var holdBookId by rememberSaveable { mutableStateOf<String?>(null) }
+    var confirmRemoveInSheet by rememberSaveable(holdBookId) { mutableStateOf(false) }
+    var removingCollectionId by rememberSaveable { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(state.categories, state.loading, filter) {
+        if (!state.loading && filter != "all" && filter != "none" && state.categories.none { it.id == filter }) {
+            filter = "all"
+        }
     }
-    if (assigning != null) {
-        AlertDialog(
-            onDismissRequest = {
-                assigningId = null
-            },
-            title = { Text("Move to category") },
-            text = {
-                LazyColumn {
-                    item { Text("Choose a category, or keep the book uncategorized.", style = MaterialTheme.typography.bodyMedium) }
+
+    val holdBook = state.documents.find { it.id == holdBookId }
+    val removingCollection = state.categories.find { it.id == removingCollectionId }
+
+    if (createCollectionSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { createCollectionSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("New collection", style = MaterialTheme.typography.titleLarge.copy(fontFamily = FontFamily.Serif))
+                OutlinedTextField(
+                    categoryName,
+                    { categoryName = it.take(80) },
+                    label = { Text("Collection name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("categoryName"),
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = { createCollectionSheet = false }) { Text("Cancel") }
+                    Button(
+                        onClick = {
+                            haptics.confirm()
+                            viewModel.createCategory(categoryName)
+                            categoryName = ""
+                            createCollectionSheet = false
+                        },
+                        enabled = categoryName.isNotBlank(),
+                    ) { Text("Create") }
+                }
+            }
+        }
+    }
+
+    if (showFilterSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showFilterSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("Filter by collection", style = MaterialTheme.typography.titleLarge)
+                FilterOptionRow("All books (${state.documents.size})", filter == "all") {
+                    haptics.tap()
+                    filter = "all"
+                    showFilterSheet = false
+                }
+                FilterOptionRow("Uncategorized", filter == "none") {
+                    haptics.tap()
+                    filter = "none"
+                    showFilterSheet = false
+                }
+                state.categories.forEach { category ->
+                    val count = state.documents.count { it.categoryId == category.id }
+                    FilterOptionRow("${category.name} ($count)", filter == category.id) {
+                        haptics.tap()
+                        filter = category.id
+                        showFilterSheet = false
+                    }
+                }
+            }
+        }
+    }
+
+    if (removingCollection != null) {
+        ModalBottomSheet(
+            onDismissRequest = { removingCollectionId = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("Remove ${removingCollection.name}?", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    "Books inside this collection will stay in your library as uncategorized.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = { removingCollectionId = null }) { Text("Cancel") }
+                    Button(
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                        onClick = {
+                            haptics.confirm()
+                            viewModel.removeCategory(removingCollection.id)
+                            removingCollectionId = null
+                        },
+                    ) { Text("Remove") }
+                }
+            }
+        }
+    }
+
+    if (holdBook != null) {
+        ModalBottomSheet(
+            onDismissRequest = { holdBookId = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            modifier = Modifier.testTag("bookHoldSheet"),
+        ) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.Top) {
+                    Box(Modifier.width(82.dp)) { BookCover(holdBook, compactBadge = true) }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            holdBook.title,
+                            style = MaterialTheme.typography.titleLarge.copy(fontFamily = FontFamily.Serif),
+                        )
+                        val formatLabel = holdBook.mediaType.substringAfterLast('/').uppercase()
+                        val isComic = holdBook.mediaType in setOf("application/vnd.comicbook+zip", "application/x-cbz")
+                        val locLabel =
+                            if (holdBook.mediaType == "application/pdf" || isComic) {
+                                "Page ${holdBook.pageIndex + 1}"
+                            } else {
+                                "Passage ${holdBook.pageIndex + 1}"
+                            }
+                        val statusText =
+                            when {
+                                isComic -> "CBZ · Manga / Comic · $locLabel"
+                                holdBook.ingestionState == "ready" && holdBook.indexedPassages == 0 ->
+                                    "$formatLabel · Read-only · $locLabel"
+                                holdBook.ingestionState == "ready" ->
+                                    "$formatLabel · ${holdBook.indexedPassages} passages · $locLabel"
+                                holdBook.ingestionState == "failed" -> "$formatLabel · Indexing failed"
+                                holdBook.ingestionState == "paused" -> "$formatLabel · Indexing paused"
+                                else -> "$formatLabel · Indexing ${holdBook.indexedPassages} passages…"
+                            }
+                        Text(statusText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        holdBook.error?.let { msg ->
+                            Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, maxLines = 3)
+                        }
+                    }
+                }
+                HorizontalDivider()
+                Text("Collection", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     item {
-                        TextButton(onClick = {
-                            viewModel.assignCategory(assigning, null)
-                            assigningId = null
-                        }, modifier = Modifier.testTag("moveUncategorized")) { Text("Without category") }
+                        FilterChip(
+                            selected = holdBook.categoryId == null,
+                            onClick = {
+                                haptics.tap()
+                                viewModel.assignCategory(holdBook, null)
+                            },
+                            label = { Text("Uncategorized") },
+                            modifier = Modifier.testTag("moveUncategorized"),
+                        )
                     }
                     items(state.categories, key = { it.id }) { category ->
-                        TextButton(onClick = {
-                            viewModel.assignCategory(assigning, category.id)
-                            assigningId = null
-                        }) { Text(category.name) }
+                        FilterChip(
+                            selected = holdBook.categoryId == category.id,
+                            onClick = {
+                                haptics.tap()
+                                viewModel.assignCategory(holdBook, category.id)
+                            },
+                            label = { Text(category.name) },
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                holdBookId = null
+                                createCollectionSheet = true
+                            },
+                            label = { Text("+ New") },
+                        )
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { assigningId = null }) { Text("Cancel") }
-            },
-        )
-    }
-    if (deleting != null) {
-        AlertDialog(
-            onDismissRequest = { deletingId = null },
-            title = { Text("Remove ${deleting.title}?") },
-            text = { Text("Remove the local book, its notes and indexed passages. Your original file is kept.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    viewModel.removeDocument(deleting)
-                    deletingId = null
-                }) { Text("Remove") }
-            },
-            dismissButton = { TextButton(onClick = { deletingId = null }) { Text("Cancel") } },
-        )
-    }
-    val books =
-        state.documents.filter { book ->
-            book.title.contains(query.trim(), ignoreCase = true) &&
-                when (filter) {
-                    "all" -> true
-                    "none" -> book.categoryId == null
-                    else -> book.categoryId == filter
+                if (holdBook.ingestionState == "failed") {
+                    OutlinedButton(
+                        onClick = {
+                            haptics.tap()
+                            viewModel.retryIngestion(holdBook)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Retry indexing") }
+                } else if (holdBook.ingestionState in setOf("pending", "extracting", "indexing", "paused")) {
+                    OutlinedButton(
+                        onClick = {
+                            haptics.tap()
+                            viewModel.setIngestionPaused(holdBook, holdBook.ingestionState != "paused")
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(if (holdBook.ingestionState == "paused") "Resume indexing" else "Pause indexing")
+                    }
+                } else if (holdBook.ingestionState == "ready" &&
+                    holdBook.indexedPassages == 0 &&
+                    holdBook.mediaType !in setOf("application/vnd.comicbook+zip", "application/x-cbz")
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            haptics.tap()
+                            viewModel.enableDocumentIndexing(holdBook)
+                            holdBookId = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Index for Knowledge Graph")
+                    }
                 }
+                if (confirmRemoveInSheet) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(
+                            onClick = { confirmRemoveInSheet = false },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Keep book") }
+                        Button(
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                            onClick = {
+                                haptics.confirm()
+                                viewModel.removeDocument(holdBook)
+                                holdBookId = null
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Confirm remove") }
+                    }
+                } else {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(
+                            onClick = { confirmRemoveInSheet = true },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Remove") }
+                        Button(
+                            onClick = {
+                                haptics.tap()
+                                holdBookId = null
+                                onOpen(holdBook)
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Read book") }
+                    }
+                }
+            }
         }
+    }
+
+    val filteredBooks =
+        state.documents
+            .filter { book ->
+                book.title.contains(query.trim(), ignoreCase = true) &&
+                    when (filter) {
+                        "all" -> true
+                        "none" -> book.categoryId == null
+                        else -> book.categoryId == filter
+                    }
+            }.let { list ->
+                when (sortMode) {
+                    1 -> list.sortedBy { it.title.lowercase() }
+                    2 -> list.sortedByDescending { it.indexedPassages }
+                    else -> list.sortedByDescending { it.lastReadAt ?: "" }
+                }
+            }
+
     LazyColumn(
         Modifier.fillMaxSize().testTag("homeLibrary"),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(22.dp),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         item {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                Column {
-                    Text("Entangle", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                    Text("Your library", style = MaterialTheme.typography.headlineLarge.copy(fontFamily = FontFamily.Serif))
-                }
-                IconButton(
-                    onClick = onImport,
-                    enabled = !state.loading && !state.importing,
-                    modifier =
-                        Modifier.testTag(
-                            "importDocument",
-                        ),
-                ) { Icon(Icons.Default.Add, "Add book") }
-            }
-        }
-        item {
-            OutlinedTextField(query, {
-                query = it
-            }, placeholder = {
-                Text("Search books by name")
-            }, leadingIcon = {
-                Icon(Icons.Default.Search, null)
-            }, singleLine = true, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().testTag("librarySearch"))
-            if (query.isBlank()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onKnowledge, modifier = Modifier.testTag("openKnowledge")) { Text("Knowledge graph") }
-                    TextButton(onAssistant, modifier = Modifier.testTag("openAssistant")) { Text("Ask library") }
-                }
-            }
-        }
-        if (state.loading ||
-            state.importing
-        ) {
-            item {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator()
-                    Text(if (state.importing) "Adding your book…" else "Opening library…")
-                }
-            }
-        }
-        item {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Books", style = MaterialTheme.typography.titleLarge.copy(fontFamily = FontFamily.Serif))
-                TextButton(onClick = { createCategory = true }, modifier = Modifier.testTag("createCategory")) { Text("+ Category") }
-            }
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item { FilterChip(filter == "all", { filter = "all" }, label = { Text("All (${state.documents.size})") }) }
-                item { FilterChip(filter == "none", { filter = "none" }, label = { Text("Uncategorized") }) }
-                items(state.categories, key = {
-                    it.id
-                }) { category -> FilterChip(filter == category.id, { filter = category.id }, label = { Text(category.name) }) }
-            }
-        }
-        if (filter == "none" && books.isNotEmpty()) {
-            item {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-                    modifier = Modifier.fillMaxWidth().testTag("uncategorizedPrompt"),
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.weight(1f).padding(end = 4.dp).height(44.dp),
                 ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    Row(
+                        Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(
-                            "${books.size} uncategorized ${if (books.size == 1) "book" else "books"}",
-                            style = MaterialTheme.typography.titleSmall,
+                        Icon(
+                            Icons.Default.Search,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
                         )
-                        Text(
-                            "Confirm a suggested category below or tap the menu on any book to organize your shelf.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        )
-                    }
-                }
-            }
-        }
-        if (books.isEmpty() && !state.loading) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
-                        if (state.documents.isEmpty()) "A little room for your next book." else "No books here yet.",
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    Text(
-                        if (query.isNotBlank()) "No book names match “$query”." else "Add a PDF, EPUB or document to begin reading.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (query.isBlank()) Button(onClick = onImport) { Text("Add book") }
-                }
-            }
-        }
-        items(books.chunked(3), key = { it.first().id }) { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                row.forEach { book ->
-                    Column(Modifier.weight(1f)) {
-                        Column(Modifier.clickable { onOpen(book) }.testTag("document-${book.id}")) {
-                            BookCover(book)
-                            Spacer(Modifier.height(10.dp))
-                            Text(book.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        }
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                if (book.ingestionState ==
-                                    "ready"
-                                ) {
-                                    state.categories.find { it.id == book.categoryId }?.name
-                                        ?: book.mediaType.substringAfterLast('/').uppercase()
-                                } else {
-                                    when (book.ingestionState) {
-                                        "failed" -> "Indexing failed"
-                                        "paused" -> "Indexing paused"
-                                        else -> "Indexing…"
-                                    }
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1f),
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                            BasicTextField(
+                                value = query,
+                                onValueChange = { query = it },
+                                singleLine = true,
+                                textStyle =
+                                    MaterialTheme.typography.bodyMedium.copy(
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    ),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                modifier = Modifier.fillMaxWidth().testTag("librarySearch"),
                             )
-                            var menu by rememberSaveable(book.id) { mutableStateOf(false) }
-                            Box {
-                                IconButton(
-                                    onClick = { menu = true },
-                                    modifier = Modifier.testTag("bookMenu-${book.id}"),
-                                ) { Icon(Icons.Default.MoreVert, "Book options") }
-                                DropdownMenu(menu, { menu = false }) {
-                                    DropdownMenuItem(text = { Text("Move to category") }, onClick = {
-                                        assigningId = book.id
-                                        menu = false
-                                    })
-                                    if (book.ingestionState ==
-                                        "failed"
-                                    ) {
-                                        DropdownMenuItem(text = { Text("Retry indexing") }, onClick = {
-                                            viewModel.retryIngestion(book)
-                                            menu =
-                                                false
-                                        })
-                                    }
-                                    if (book.ingestionState in
-                                        setOf("pending", "extracting", "indexing", "paused")
-                                    ) {
-                                        DropdownMenuItem(text = {
-                                            Text(
-                                                if (book.ingestionState ==
-                                                    "paused"
-                                                ) {
-                                                    "Resume indexing"
-                                                } else {
-                                                    "Pause indexing"
-                                                },
-                                            )
-                                        }, onClick = {
-                                            viewModel.setIngestionPaused(
-                                                book,
-                                                book.ingestionState != "paused",
-                                            )
-                                            ; menu = false
-                                        })
-                                    }
-                                    DropdownMenuItem(text = { Text("Remove book") }, onClick = {
-                                        deletingId = book.id
-                                        menu = false
-                                    })
-                                }
-                            }
-                        }
-                        if (book.categoryId == null) {
-                            val suggested = state.categories.find { it.id == book.suggestedCategoryId }
-                            TextButton(
-                                onClick = {
-                                    if (suggested != null) {
-                                        viewModel.assignCategory(book, suggested.id)
-                                    } else {
-                                        assigningId = book.id
-                                    }
-                                },
-                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
-                                modifier = Modifier.testTag("classify-${book.id}"),
-                            ) {
+                            if (query.isEmpty()) {
                                 Text(
-                                    if (suggested != null) {
-                                        "Move to ${suggested.name}?"
-                                    } else {
-                                        "Classify book"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
+                                    "Search library…",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
-                        book.error?.let { message ->
-                            Text(
-                                message,
-                                color =
-                                    if (book.ingestionState ==
-                                        "failed"
-                                    ) {
-                                        MaterialTheme.colorScheme.error
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 4,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                        if (query.isNotEmpty()) {
+                            IconButton(
+                                onClick = { query = "" },
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Clear search",
+                                    modifier = Modifier.size(16.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
                 }
-                repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                IconButton(
+                    onClick = {
+                        haptics.tap()
+                        viewModel.rescanFolders()
+                    },
+                    enabled = state.bookFolders.isNotEmpty() && !state.folderScanning && !state.importing,
+                    modifier = Modifier.size(38.dp).testTag("rescanFoldersButton"),
+                ) { Icon(Icons.Default.Refresh, "Scan book folders", modifier = Modifier.size(20.dp)) }
+                IconButton(
+                    onClick = {
+                        haptics.tap()
+                        onImport()
+                    },
+                    enabled = !state.loading && !state.importing,
+                    modifier = Modifier.size(38.dp).testTag("importDocument"),
+                ) { Icon(Icons.Default.Add, "Import books", modifier = Modifier.size(22.dp)) }
+                IconButton(
+                    onClick = {
+                        haptics.tap()
+                        onAddFolder()
+                    },
+                    enabled = !state.loading,
+                    modifier = Modifier.size(38.dp).testTag("addBookFolder"),
+                ) { FolderAddIcon() }
             }
         }
+
+        item {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(Modifier.fillMaxWidth().padding(4.dp)) {
+                    listOf("Books" to 0, "Collections" to 1).forEach { (label, idx) ->
+                        val active = tabIndex == idx
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (active) MaterialTheme.colorScheme.primary else Color.Transparent,
+                            modifier =
+                                Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        haptics.tap()
+                                        tabIndex = idx
+                                    }.testTag("tab-$label"),
+                        ) {
+                            Box(Modifier.padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
+                                Text(
+                                    label,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (state.loading || state.importing || state.folderScanning) {
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    Text(
+                        state.importStatus
+                            ?: if (state.importing) "Adding books…" else "Opening library…",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+        }
+
+        if (tabIndex == 0) {
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    item {
+                        val sortLabel =
+                            when (sortMode) {
+                                1 -> "Title A–Z"
+                                2 -> "Indexed"
+                                else -> "Date Read ↓"
+                            }
+                        FilterChip(
+                            selected = sortMode != 0,
+                            onClick = {
+                                haptics.tap()
+                                sortMode = (sortMode + 1) % 3
+                            },
+                            label = { Text(sortLabel, maxLines = 1) },
+                        )
+                    }
+                    item {
+                        val activeLabel =
+                            when (filter) {
+                                "all" -> "Filter"
+                                "none" -> "Uncategorized"
+                                else -> state.categories.find { it.id == filter }?.name ?: "Filter"
+                            }
+                        FilterChip(
+                            selected = filter != "all",
+                            onClick = {
+                                haptics.tap()
+                                showFilterSheet = true
+                            },
+                            label = { Text(activeLabel, maxLines = 1) },
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = !shelfLayout,
+                            onClick = {
+                                haptics.tap()
+                                shelfLayout = !shelfLayout
+                            },
+                            label = { Text(if (shelfLayout) "Shelves" else "Grid", maxLines = 1) },
+                        )
+                    }
+                    item {
+                        Text(
+                            "${filteredBooks.size} ${if (filteredBooks.size == 1) "book" else "books"}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                    }
+                }
+            }
+
+            if (query.isBlank()) {
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onKnowledge, modifier = Modifier.testTag("openKnowledge")) { Text("Knowledge graph") }
+                        TextButton(onAssistant, modifier = Modifier.testTag("openAssistant")) { Text("Ask library") }
+                    }
+                }
+            }
+
+            if (filteredBooks.isEmpty() && !state.loading) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                if (state.documents.isEmpty()) "Your shelf is ready." else "No books match here.",
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Text(
+                                if (query.isNotBlank()) {
+                                    "No book titles match “$query”."
+                                } else {
+                                    "Pick one or more books, or point Entangle to a book folder on your device."
+                                },
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            if (query.isBlank()) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(onClick = onImport) { Text("Pick books") }
+                                    OutlinedButton(onClick = onAddFolder) { Text("Point folder") }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                val showShelves =
+                    shelfLayout &&
+                        query.isBlank() &&
+                        filter == "all" &&
+                        (state.categories.isNotEmpty() || filteredBooks.any { it.lastReadAt != null })
+                if (showShelves) {
+                    val continueReading = filteredBooks.filter { it.lastReadAt != null }
+                    if (continueReading.isNotEmpty()) {
+                        item(key = "shelf-continue") {
+                            ShelfSection(
+                                title = "Continue Reading",
+                                books = continueReading,
+                                onMore = { shelfLayout = false },
+                                onOpen = {
+                                    haptics.tap()
+                                    onOpen(it)
+                                },
+                                onHold = {
+                                    haptics.longPress()
+                                    holdBookId = it.id
+                                },
+                            )
+                        }
+                    }
+                    state.categories.forEach { category ->
+                        val catBooks = filteredBooks.filter { it.categoryId == category.id }
+                        if (catBooks.isNotEmpty()) {
+                            item(key = "shelf-${category.id}") {
+                                ShelfSection(
+                                    title = category.name,
+                                    books = catBooks,
+                                    onMore = { filter = category.id },
+                                    onOpen = {
+                                        haptics.tap()
+                                        onOpen(it)
+                                    },
+                                    onHold = {
+                                        haptics.longPress()
+                                        holdBookId = it.id
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    val uncategorized = filteredBooks.filter { it.categoryId == null }
+                    if (uncategorized.isNotEmpty()) {
+                        item(key = "shelf-uncategorized") {
+                            ShelfSection(
+                                title = "All & Uncategorized",
+                                books = uncategorized,
+                                onMore = { filter = "none" },
+                                onOpen = {
+                                    haptics.tap()
+                                    onOpen(it)
+                                },
+                                onHold = {
+                                    haptics.longPress()
+                                    holdBookId = it.id
+                                },
+                            )
+                        }
+                    }
+                } else {
+                    items(filteredBooks.chunked(3), key = { it.first().id }) { row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            row.forEach { book ->
+                                PortraitBookCard(
+                                    book = book,
+                                    onOpen = {
+                                        haptics.tap()
+                                        onOpen(book)
+                                    },
+                                    onHold = {
+                                        haptics.longPress()
+                                        holdBookId = book.id
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
+                }
+            }
+        } else {
+            item {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        "${state.categories.size} ${if (state.categories.size == 1) "collection" else "collections"}",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    TextButton(
+                        onClick = { createCollectionSheet = true },
+                        modifier = Modifier.testTag("createCategory"),
+                    ) { Text("+ New collection") }
+                }
+            }
+            if (state.categories.isEmpty()) {
+                item {
+                    Text(
+                        "Create collections to organize your books by subject, specialty, or reading goal.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                items(state.categories, key = { it.id }) { category ->
+                    CollectionCard(
+                        category = category,
+                        books = state.documents.filter { it.categoryId == category.id },
+                        onOpen = {
+                            haptics.tap()
+                            filter = category.id
+                            tabIndex = 0
+                        },
+                        onRemove = { removingCollectionId = category.id },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShelfSection(
+    title: String,
+    books: List<LibraryDocument>,
+    onMore: () -> Unit,
+    onOpen: (LibraryDocument) -> Unit,
+    onHold: (LibraryDocument) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            Modifier.fillMaxWidth().clickable { onMore() },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(title, style = MaterialTheme.typography.titleLarge.copy(fontFamily = FontFamily.Serif))
+            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Open $title", modifier = Modifier.size(20.dp))
+        }
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(books, key = { it.id }) { book ->
+                PortraitBookCard(
+                    book = book,
+                    onOpen = { onOpen(book) },
+                    onHold = { onHold(book) },
+                    modifier = Modifier.width(114.dp),
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PortraitBookCard(
+    book: LibraryDocument,
+    onOpen: () -> Unit,
+    onHold: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier
+            .clip(RoundedCornerShape(12.dp))
+            .combinedClickable(onClick = onOpen, onLongClick = onHold)
+            .testTag("document-${book.id}"),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        BookCover(book, compactBadge = true)
+        Text(
+            book.title,
+            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun CollectionCard(
+    category: LibraryCategory,
+    books: List<LibraryDocument>,
+    onOpen: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(onClick = onOpen),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(category.name, style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "${books.size} ${if (books.size == 1) "book" else "books"}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            TextButton(onClick = onRemove) { Text("Remove") }
+        }
+    }
+}
+
+@Composable
+private fun FilterOptionRow(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick),
+    ) {
+        Text(
+            label,
+            Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            style = MaterialTheme.typography.bodyLarge,
+            color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+        )
+    }
+}
+
+@Composable
+private fun FolderAddIcon() {
+    val tint = MaterialTheme.colorScheme.onSurface
+    Canvas(Modifier.size(22.dp)) {
+        val w = size.width
+        val h = size.height
+        val path =
+            androidx.compose.ui.graphics.Path().apply {
+                moveTo(w * 0.1f, h * 0.25f)
+                lineTo(w * 0.42f, h * 0.25f)
+                lineTo(w * 0.52f, h * 0.36f)
+                lineTo(w * 0.9f, h * 0.36f)
+                lineTo(w * 0.9f, h * 0.82f)
+                lineTo(w * 0.1f, h * 0.82f)
+                close()
+            }
+        drawPath(path, tint, style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round))
+        drawLine(tint, Offset(w * 0.5f, h * 0.48f), Offset(w * 0.5f, h * 0.7f), strokeWidth = 1.8.dp.toPx(), cap = StrokeCap.Round)
+        drawLine(tint, Offset(w * 0.39f, h * 0.59f), Offset(w * 0.61f, h * 0.59f), strokeWidth = 1.8.dp.toPx(), cap = StrokeCap.Round)
     }
 }
 
@@ -380,7 +872,10 @@ private val covers =
     }
 
 @Composable
-internal fun BookCover(book: LibraryDocument) {
+internal fun BookCover(
+    book: LibraryDocument,
+    compactBadge: Boolean = false,
+) {
     val bitmap by produceState<Bitmap?>(null, book.id, book.localPath) {
         if (book.mediaType == "application/pdf") {
             value = covers.get(book.localPath) ?: coverSlots.withPermit {
@@ -392,28 +887,50 @@ internal fun BookCover(book: LibraryDocument) {
                     null
                 }
             }
+        } else if (book.mediaType in setOf("application/vnd.comicbook+zip", "application/x-cbz")) {
+            value = covers.get(book.localPath) ?: coverSlots.withPermit {
+                covers.get(book.localPath) ?: CbzMangaArchive.loadCoverBitmap(book.localPath)?.also {
+                    covers.put(book.localPath, it)
+                }
+            }
         }
     }
+    val topRightBadge =
+        when {
+            book.ingestionState == "failed" -> "!"
+            book.ingestionState !in setOf("ready", "complete", "completed") -> "…"
+            book.lastReadAt != null -> "p.${book.pageIndex + 1}"
+            else ->
+                book.mediaType
+                    .substringAfterLast('/')
+                    .uppercase()
+                    .take(4)
+        }
     Surface(
-        shape = RoundedCornerShape(4.dp),
+        shape = RoundedCornerShape(12.dp),
         shadowElevation = 3.dp,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = Modifier.fillMaxWidth().aspectRatio(0.72f),
+        modifier = Modifier.fillMaxWidth().aspectRatio(0.68f),
     ) {
         Box(contentAlignment = Alignment.Center) {
             val cover = bitmap
-            if (cover !=
-                null
-            ) {
+            if (cover != null) {
                 Image(
                     cover.asImageBitmap(),
                     "First page of ${book.title}",
-                    contentScale = ContentScale.Fit,
+                    contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {
+                val gradient =
+                    Brush.linearGradient(
+                        listOf(
+                            MaterialTheme.colorScheme.primaryContainer,
+                            MaterialTheme.colorScheme.secondaryContainer,
+                        ),
+                    )
                 Column(
-                    Modifier.fillMaxSize().background(MaterialTheme.colorScheme.primaryContainer).padding(16.dp),
+                    Modifier.fillMaxSize().background(gradient).padding(12.dp),
                     verticalArrangement = Arrangement.Center,
                 ) {
                     Text(
@@ -423,11 +940,25 @@ internal fun BookCover(book: LibraryDocument) {
                         overflow = TextOverflow.Ellipsis,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(10.dp))
                     Text(
                         book.mediaType.substringAfterLast('/').uppercase(),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                }
+            }
+            if (compactBadge) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = Color(0xCC121417),
+                    modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
+                ) {
+                    Text(
+                        topRightBadge,
+                        Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
                     )
                 }
             }

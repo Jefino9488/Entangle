@@ -17,6 +17,10 @@ internal data class CatalogueBook(
     val url: String,
     val metadata: String = "",
     val downloadPage: String? = null,
+    val kind: String = "book",
+    val providerId: String = "",
+    val iaIdentifiers: List<String> = emptyList(),
+    val directFile: CatalogueFile? = null,
 )
 
 internal data class CataloguePage(
@@ -27,6 +31,7 @@ internal data class CataloguePage(
 internal data class CatalogueFile(
     val url: String,
     val filename: String,
+    val label: String = "",
 )
 
 internal suspend fun archiveBooks(request: CatalogueRequest): CataloguePage {
@@ -49,14 +54,17 @@ internal suspend fun archiveBooks(request: CatalogueRequest): CataloguePage {
                     val row = docs.getJSONObject(i)
                     val id = Uri.encode(row.getString("identifier"))
                     val authors = row.optJSONArray("creator")
-                    val creator = authors?.let { (0 until it.length()).joinToString(", ") { i -> authors.optString(i) } } ?: row.optString("creator")
+                    val creator =
+                        authors?.let { (0 until it.length()).joinToString(", ") { idx -> authors.optString(idx) } }
+                            ?: row.optString("creator")
                     add(
                         CatalogueBook(
-                            row.getString("title"),
-                            creator,
-                            "https://archive.org/services/img/$id",
-                            "https://archive.org/details/$id",
-                            row.optString("language"),
+                            title = row.getString("title"),
+                            author = creator,
+                            cover = "https://archive.org/services/img/$id",
+                            url = "https://archive.org/details/$id",
+                            metadata = row.optString("language"),
+                            providerId = id,
                         ),
                     )
                 }
@@ -68,21 +76,38 @@ internal suspend fun archiveBooks(request: CatalogueRequest): CataloguePage {
 internal suspend fun archiveFiles(book: CatalogueBook): List<CatalogueFile> =
     withContext(Dispatchers.IO) {
         val id = requireNotNull(book.url.toUri().lastPathSegment)
+        archiveFilesForId(id, book.title)
+    }
+
+internal suspend fun archiveFilesForId(
+    id: String,
+    title: String,
+): List<CatalogueFile> =
+    withContext(Dispatchers.IO) {
         val data = readArchiveJson("https://archive.org/metadata/".toUri().buildUpon().appendPath(id).build())
-        archiveFiles(id, data.getJSONArray("files")).map { file ->
+        val files = data.optJSONArray("files") ?: return@withContext emptyList()
+        archiveFiles(id, files).map { file ->
             val extension = file.filename.substringAfterLast('.')
-            val stem = book.title.map { c -> if (c.isISOControl() || c in "/\\:*?\\\"<>|") ' ' else c }.joinToString("").trim(' ', '.')
+            val stem = sanitizeFileStem(title)
             val name = "$stem.$extension"
             if (usableFilename(name)) file.copy(filename = name) else file
         }
     }
+
+internal fun sanitizeFileStem(title: String): String =
+    title
+        .map { c -> if (c.isISOControl() || c in "/\\:*?\"<>|") ' ' else c }
+        .joinToString("")
+        .replace(Regex("""\s+"""), " ")
+        .trim(' ', '.')
+        .ifBlank { "EntangleBook" }
 
 internal fun archiveFiles(
     id: String,
     files: JSONArray,
 ): List<CatalogueFile> {
     val result = mutableMapOf<String, CatalogueFile>()
-    val order = listOf("epub", "pdf", "txt", "html", "htm")
+    val order = listOf("epub", "pdf", "txt", "html", "htm", "fb2", "cbz")
     for (i in 0 until files.length()) {
         val file = files.getJSONObject(i)
         val path = file.optString("name")
@@ -137,7 +162,14 @@ internal fun cataloguePage(
             }
         byUrl.putIfAbsent(
             uri.toString(),
-            CatalogueBook(title, item.optString("author"), cover, uri.toString(), item.optString("metadata"), downloadPage),
+            CatalogueBook(
+                title = title,
+                author = item.optString("author"),
+                cover = cover,
+                url = uri.toString(),
+                metadata = item.optString("metadata"),
+                downloadPage = downloadPage,
+            ),
         )
     }
     return CataloguePage(byUrl.values.toList(), json.optBoolean("hasNext"))

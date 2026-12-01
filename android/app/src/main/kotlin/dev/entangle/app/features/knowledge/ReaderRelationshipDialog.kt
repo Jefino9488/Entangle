@@ -2,17 +2,23 @@ package dev.entangle.app.features.knowledge
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -30,6 +36,7 @@ import dev.entangle.app.domain.SourcePassage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ReaderRelationshipDialog(
     passage: SourcePassage,
@@ -50,70 +57,74 @@ internal fun ReaderRelationshipDialog(
     val relation = type
     val exactQuote = quote.trim()
     val quoteValid = exactQuote.isNotEmpty() && exactQuote in passage.text
-    AlertDialog(
+    ModalBottomSheet(
         onDismissRequest = { if (!saving) onDismiss() },
-        title = { Text("Save a relationship") },
-        text = {
-            Column(
-                Modifier.heightIn(max = 435.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text("Choose two concepts and cite the words that support your interpretation.")
-                RelationshipPicker(source?.label ?: "Choose source concept", concepts.filter { it.id != targetId }, { it.label }) {
-                    sourceId = it.id
-                }
-                RelationshipPicker(relation?.label ?: "Choose relationship", KnowledgeRelation.entries, { it.label }) { type = it }
-                RelationshipPicker(target?.label ?: "Choose target concept", concepts.filter { it.id != sourceId }, { it.label }) {
-                    targetId = it.id
-                }
-                TextButton(onClick = { quote = passage.text }, enabled = !saving) { Text("Quote this passage") }
-                OutlinedTextField(
-                    quote,
-                    { quote = it },
-                    label = { Text("Exact quote") },
-                    maxLines = 4,
-                    isError = quote.isNotBlank() && !quoteValid,
-                    supportingText = { if (quote.isNotBlank() && !quoteValid) Text("Use exact wording from the passage.") },
-                    modifier = Modifier.fillMaxWidth().testTag("relationshipQuote"),
-                    enabled = !saving,
-                )
-                OutlinedTextField(
-                    interpretation,
-                    { interpretation = it.take(500) },
-                    label = { Text("Your interpretation") },
-                    maxLines = 3,
-                    modifier = Modifier.fillMaxWidth().testTag("relationshipInterpretation"),
-                    enabled = !saving,
-                )
-                error?.let { Text(it) }
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(max = 540.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text("Save a relationship", style = MaterialTheme.typography.titleLarge)
+            Text("Choose two concepts and cite the words that support your interpretation.")
+            RelationshipPicker(source?.label ?: "Choose source concept", concepts.filter { it.id != targetId }, { it.label }) {
+                sourceId = it.id
             }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    if (source != null && target != null && relation != null) {
-                        saving = true
-                        error = null
-                        scope.launch {
-                            try {
-                                onSave(ReaderRelationship(passage, source, target, relation, exactQuote, interpretation.trim()))
-                                onDismiss()
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (_: Exception) {
-                                error = "Could not save. Check that the passage is still indexed."
-                            } finally {
-                                saving = false
+            RelationshipPicker(relation?.label ?: "Choose relationship", KnowledgeRelation.entries, { it.label }) { type = it }
+            RelationshipPicker(target?.label ?: "Choose target concept", concepts.filter { it.id != sourceId }, { it.label }) {
+                targetId = it.id
+            }
+            TextButton(onClick = { quote = passage.text }, enabled = !saving) { Text("Quote this passage") }
+            OutlinedTextField(
+                quote,
+                { quote = it },
+                label = { Text("Exact quote") },
+                maxLines = 4,
+                isError = quote.isNotBlank() && !quoteValid,
+                supportingText = { if (quote.isNotBlank() && !quoteValid) Text("Use exact wording from the passage.") },
+                modifier = Modifier.fillMaxWidth().testTag("relationshipQuote"),
+                enabled = !saving,
+            )
+            OutlinedTextField(
+                interpretation,
+                { interpretation = it.take(500) },
+                label = { Text("Your interpretation") },
+                maxLines = 3,
+                modifier = Modifier.fillMaxWidth().testTag("relationshipInterpretation"),
+                enabled = !saving,
+            )
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onDismiss, enabled = !saving) { Text("Cancel") }
+                Button(
+                    onClick = {
+                        if (source != null && target != null && relation != null) {
+                            saving = true
+                            error = null
+                            scope.launch {
+                                try {
+                                    onSave(ReaderRelationship(passage, source, target, relation, exactQuote, interpretation.trim()))
+                                    onDismiss()
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    error = "Could not save. Check that the passage is still indexed."
+                                } finally {
+                                    saving = false
+                                }
                             }
                         }
-                    }
-                },
-                enabled = !saving && source != null && target != null && relation != null && quoteValid && interpretation.isNotBlank(),
-                modifier = Modifier.testTag("saveRelationship"),
-            ) { Text(if (saving) "Saving…" else "Save relationship") }
-        },
-        dismissButton = { TextButton(onDismiss, enabled = !saving) { Text("Cancel") } },
-    )
+                    },
+                    enabled = !saving && source != null && target != null && relation != null && quoteValid && interpretation.isNotBlank(),
+                    modifier = Modifier.testTag("saveRelationship"),
+                ) { Text(if (saving) "Saving…" else "Save relationship") }
+            }
+        }
+    }
 }
 
 @Composable

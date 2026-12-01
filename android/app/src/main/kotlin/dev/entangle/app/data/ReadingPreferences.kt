@@ -1,6 +1,7 @@
 package dev.entangle.app.data
 
 import android.content.Context
+import dev.entangle.app.domain.BookFolder
 import dev.entangle.app.domain.ReadingSettings
 
 class ReadingPreferences(
@@ -22,6 +23,7 @@ class ReadingPreferences(
             onboardingCompleted = preferences.getBoolean("onboardingCompleted", false),
             activeDomainId = preferences.getString("activeDomainId", "general") ?: "general",
             aiOptInEnabled = preferences.getBoolean("aiOptInEnabled", false),
+            hapticsEnabled = preferences.getBoolean("hapticsEnabled", true),
         )
 
     fun save(settings: ReadingSettings) {
@@ -39,6 +41,48 @@ class ReadingPreferences(
             .putBoolean("onboardingCompleted", settings.onboardingCompleted)
             .putString("activeDomainId", settings.activeDomainId)
             .putBoolean("aiOptInEnabled", settings.aiOptInEnabled)
+            .putBoolean("hapticsEnabled", settings.hapticsEnabled)
             .apply()
+    }
+
+    fun readFolders(): List<BookFolder> {
+        val raw = preferences.getStringSet("bookFolders", emptySet()).orEmpty()
+        return raw
+            .mapNotNull { entry ->
+                val parts = entry.split("\t", limit = 2)
+                if (parts.first().isBlank()) null else BookFolder(parts[0], parts.getOrElse(1) { parts[0] })
+            }.sortedBy { it.label.lowercase() }
+    }
+
+    fun addFolder(
+        uri: String,
+        label: String,
+    ) {
+        val next =
+            preferences
+                .getStringSet("bookFolders", emptySet())
+                .orEmpty()
+                .filterNot { it.startsWith("$uri\t") }
+                .toMutableSet()
+        next.add("$uri\t${label.ifBlank { uri }}")
+        preferences.edit().putStringSet("bookFolders", next).apply()
+    }
+
+    fun removeFolder(uri: String) {
+        val next =
+            preferences
+                .getStringSet("bookFolders", emptySet())
+                .orEmpty()
+                .filterNot { it.startsWith("$uri\t") || it == uri }
+                .toSet()
+        preferences.edit().putStringSet("bookFolders", next).apply()
+    }
+
+    fun importedSourceKeys(): Set<String> = preferences.getStringSet("importedSourceKeys", emptySet()).orEmpty()
+
+    fun markSourceImported(key: String) {
+        val next = importedSourceKeys().toMutableSet()
+        next.add(key)
+        preferences.edit().putStringSet("importedSourceKeys", next).apply()
     }
 }

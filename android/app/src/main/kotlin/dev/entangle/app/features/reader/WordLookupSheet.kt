@@ -103,7 +103,7 @@ internal fun WordLookupSheet(
                                     overflow = TextOverflow.Ellipsis,
                                     style = MaterialTheme.typography.bodyMedium,
                                 )
-                                OutlinedButton(onClick = { onRead(passage) }) { Text("Read in book") }
+                                OutlinedButton(onClick = { onRead(passage) }) { Text("Read book") }
                             }
                         }
                     }

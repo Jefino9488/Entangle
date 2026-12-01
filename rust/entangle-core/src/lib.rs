@@ -65,10 +65,15 @@ type RelationCache = BTreeMap<(String, bool), Vec<Reference>>;
 impl Store {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, CoreError> {
         let mut connection = Connection::open(path)?;
-        connection.busy_timeout(Duration::from_secs(5))?;
+        connection.busy_timeout(Duration::from_secs(30))?;
         for attempt in 0..5 {
             match connection.execute_batch(
-                "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA cache_size=-2048;",
+                "PRAGMA foreign_keys=ON;
+                 PRAGMA journal_mode=WAL;
+                 PRAGMA synchronous=NORMAL;
+                 PRAGMA temp_store=MEMORY;
+                 PRAGMA mmap_size=67108864;
+                 PRAGMA cache_size=-4096;",
             ) {
                 Ok(()) => break,
                 Err(rusqlite::Error::SqliteFailure(err, _))
@@ -129,6 +134,11 @@ impl Store {
             }
             tx.commit()?;
         }
+        connection.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_concepts_canonical_name ON concepts(canonical_name);
+             CREATE INDEX IF NOT EXISTS idx_concept_aliases_lower_alias ON concept_aliases(lower(alias));
+             CREATE INDEX IF NOT EXISTS idx_bib_refs_unresolved ON bibliographic_references(id) WHERE target_document_id IS NULL;",
+        )?;
         Ok(Self {
             connection,
             relation_cache: RefCell::new((-1, BTreeMap::new())),
@@ -184,6 +194,16 @@ impl Store {
     }
 
     pub fn register(&mut self, document: &Document) -> Result<(), CoreError> {
+        self.register_with_options(document, false)
+    }
+
+    /// Registers a document either for full knowledge indexing or as a lightweight read-only
+    /// source (`skip_indexing = true`, ideal for manga CBZ, web novels, and fast HTML reading).
+    pub fn register_with_options(
+        &mut self,
+        document: &Document,
+        skip_indexing: bool,
+    ) -> Result<(), CoreError> {
         self.invalidate_caches();
         if document.id.is_empty() || document.title.trim().is_empty() {
             return Err(CoreError::InvalidDocument(
@@ -193,14 +213,24 @@ impl Store {
         if !Path::new(&document.local_path).is_file() {
             return Err(CoreError::InvalidDocument("local file is missing"));
         }
+        let is_comic = matches!(
+            document.media_type.as_str(),
+            "application/vnd.comicbook+zip" | "application/x-cbz"
+        );
+        let initial_state = if skip_indexing || is_comic {
+            "ready"
+        } else {
+            "pending"
+        };
         let tx = self.connection.transaction()?;
         tx.execute(
-            "INSERT INTO documents(id,title,local_path,media_type) VALUES (?1,?2,?3,?4)",
+            "INSERT INTO documents(id,title,local_path,media_type,ingestion_state) VALUES (?1,?2,?3,?4,?5)",
             params![
                 document.id,
                 document.title,
                 document.local_path,
-                document.media_type
+                document.media_type,
+                initial_state
             ],
         )?;
         tx.execute(
@@ -213,6 +243,18 @@ impl Store {
         )?;
         auto_classification::apply(&tx, &document.id, &document.title, 0)?;
         tx.commit()?;
+        Ok(())
+    }
+
+    pub fn enable_document_indexing(&mut self, id: &str) -> Result<(), CoreError> {
+        self.invalidate_caches();
+        if self.connection.execute(
+            "UPDATE documents SET ingestion_state='pending',error=NULL WHERE id=?1",
+            [id],
+        )? != 1
+        {
+            return Err(CoreError::InvalidDocument("document does not exist"));
+        }
         Ok(())
     }
 
@@ -416,6 +458,13 @@ impl Store {
                 return self.progress(id);
             }
             match extract(&document) {
+                Ok(passages) if passages.is_empty() => {
+                    self.connection.execute(
+                        "UPDATE documents SET ingestion_state='ready',error=NULL WHERE id=?1",
+                        [id],
+                    )?;
+                    return self.progress(id);
+                }
                 Ok(passages) => {
                     let tx = self.connection.transaction()?;
                     for (ordinal, passage) in passages.into_iter().enumerate() {
@@ -442,12 +491,18 @@ impl Store {
         }
         let relation_vocab = self.active_relation_vocab();
         let predicate_rules = terminology::load_predicate_rules(&self.connection)?;
+        let predicates = clause_extraction::precompute_predicates(&relation_vocab, &predicate_rules);
         let tx = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current: String = tx.query_row("SELECT ingestion_state FROM documents WHERE id=?1", [id], |row| row.get(0))?;
         if matches!(current.as_str(), "paused" | "ready" | "failed") {
             drop(tx);
             return self.progress(id);
         }
+        let has_terminology_entries: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM terminology_entries LIMIT 1)",
+            [],
+            |r| r.get(0),
+        )?;
         let batch = {
             let mut statement = tx.prepare_cached("SELECT ordinal,section,page_number,text,start_offset,end_offset,extraction_method FROM extraction_queue WHERE document_id=?1 ORDER BY ordinal LIMIT ?2")?;
             let rows = statement.query_map(params![id, batch_size.clamp(1, 128)], |r| {
@@ -466,19 +521,20 @@ impl Store {
             rows.collect::<Result<Vec<_>, _>>()?
         };
         let edition = format!("{id}:initial");
+        let mut bib_changed = bibliography::register_document_title_tx(&tx, id, &document.title)?;
         for (ordinal, passage) in &batch {
             let passage_id = format!("{id}:p:{ordinal}");
-            tx.execute("INSERT INTO passages(id,edition_id,section,page_number,text,start_offset,end_offset,extraction_method,processing_version,ordinal,assertions_indexed) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,1)",params![passage_id,edition,passage.section,passage.page_number,passage.text,passage.start_offset,passage.end_offset,passage.extraction_method,PROCESSING_VERSION,ordinal])?;
-            index_concepts(
+            execute_cached(&tx, "INSERT INTO passages(id,edition_id,section,page_number,text,start_offset,end_offset,extraction_method,processing_version,ordinal,assertions_indexed) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,1)",params![passage_id,edition,passage.section,passage.page_number,passage.text,passage.start_offset,passage.end_offset,passage.extraction_method,PROCESSING_VERSION,ordinal])?;
+            index_concepts_fast(
                 &tx,
                 id,
                 &passage_id,
                 &edition,
                 &passage.text,
-                &relation_vocab,
-                &predicate_rules,
+                &predicates,
+                has_terminology_entries,
             )?;
-            bibliography::index_passage_bibliography_tx(
+            bib_changed |= bibliography::index_passage_bibliography_tx(
                 &tx,
                 id,
                 &document.title,
@@ -488,13 +544,14 @@ impl Store {
                 &passage.text,
             )?;
             semantic::index_distributional_embedding_tx(&tx, &passage_id, &passage.text)?;
-            tx.execute(
+            execute_cached(
+                &tx,
                 "DELETE FROM extraction_queue WHERE document_id=?1 AND ordinal=?2",
                 params![id, ordinal],
             )?;
         }
-        tx.execute("UPDATE documents SET indexed_passages=indexed_passages+?2,ingestion_state=CASE WHEN pdf_next_page<pdf_page_count THEN 'extracting' WHEN EXISTS(SELECT 1 FROM extraction_queue WHERE document_id=?1) THEN 'indexing' ELSE 'ready' END, error=CASE WHEN pdf_next_page=pdf_page_count AND pdf_skipped_pages>0 AND NOT EXISTS(SELECT 1 FROM extraction_queue WHERE document_id=?1) THEN printf('%d pages without indexable text were skipped.', pdf_skipped_pages) ELSE NULL END WHERE id=?1",params![id,batch.len() as u32])?;
-        if !batch.is_empty() {
+        execute_cached(&tx, "UPDATE documents SET indexed_passages=indexed_passages+?2,ingestion_state=CASE WHEN pdf_next_page<pdf_page_count THEN 'extracting' WHEN EXISTS(SELECT 1 FROM extraction_queue WHERE document_id=?1) THEN 'indexing' ELSE 'ready' END, error=CASE WHEN pdf_next_page=pdf_page_count AND pdf_skipped_pages>0 AND NOT EXISTS(SELECT 1 FROM extraction_queue WHERE document_id=?1) THEN printf('%d pages without indexable text were skipped.', pdf_skipped_pages) ELSE NULL END WHERE id=?1",params![id,batch.len() as u32])?;
+        if !batch.is_empty() && bib_changed {
             bibliography::resolve_bibliographic_links_tx(&tx)?;
         }
         tx.commit()?;
@@ -2033,28 +2090,31 @@ fn execute_cached<P: rusqlite::Params>(tx: &Transaction<'_>, sql: &str, params: 
     tx.prepare_cached(sql)?.execute(params)
 }
 
-fn index_concepts(
+fn index_concepts_fast(
     tx: &Transaction<'_>,
     document_id: &str,
     passage: &str,
     edition: &str,
     text: &str,
-    relation_vocab: &[String],
-    predicate_rules: &[PredicateRule],
+    predicates: &[clause_extraction::CanonicalPredicate],
+    has_terminology_entries: bool,
 ) -> Result<(), CoreError> {
     // Short PDF headings and running headers do not provide paragraph context on their own.
     if text.split_whitespace().count() < 4 {
         return Ok(());
     }
-    let phrases = concept_extraction::keyphrases(text);
+    let (phrases, tagged_sentences) = concept_extraction::keyphrases_with_pos(text);
     for phrase in &phrases {
         let id = format!("c:{}", phrase.canonical);
-        execute_cached(tx, 
-            "INSERT OR IGNORE INTO concepts(id,canonical_name,label) VALUES (?1,?2,?3)",
-            params![id, phrase.canonical, phrase.label],
-        )?;
+        let inserted = {
+            let mut stmt = tx.prepare_cached(
+                "INSERT OR IGNORE INTO concepts(id,canonical_name,label) VALUES (?1,?2,?3)",
+            )?;
+            stmt.execute(params![id, phrase.canonical, phrase.label])?
+        };
         for alias in &phrase.aliases {
-            execute_cached(tx, 
+            execute_cached(
+                tx,
                 "INSERT OR IGNORE INTO concept_aliases(concept_id,alias) VALUES (?1,?2)",
                 params![id, alias],
             )?;
@@ -2062,23 +2122,25 @@ fn index_concepts(
         for (start, end) in &phrase.mentions {
             execute_cached(tx, "INSERT OR IGNORE INTO concept_mentions(id,concept_id,passage_id,start_offset,end_offset) VALUES (?1,?2,?3,?4,?5)",params![format!("{passage}:{id}:{start}"),id,passage,start,end])?;
         }
-        terminology::resolve_concept_in_tx(
+        terminology::resolve_concept_in_tx_fast(
             tx,
             &id,
             &phrase.canonical,
             &phrase.aliases,
             document_id,
             text,
+            has_terminology_entries,
+            inserted > 0,
         )?;
     }
-    index_typed_assertions(
+    index_typed_assertions_cached(
         tx,
         passage,
         edition,
         text,
         &phrases,
-        relation_vocab,
-        predicate_rules,
+        predicates,
+        &tagged_sentences,
     )?;
     // At most 28 observed co-occurrence edges per passage, avoiding unbounded quadratic fan-out.
     let selected: Vec<_> = phrases.iter().take(8).collect();
@@ -2099,7 +2161,8 @@ fn index_concepts(
                 co_occurrence_excerpt(text, &source.mentions, &target.mentions);
             execute_cached(tx, "INSERT OR IGNORE INTO relationships(id,source_concept_id,target_concept_id,relationship_type) VALUES (?1,?2,?3,'CO_OCCURS_WITH')",params![relationship,format!("c:{}",source.canonical),format!("c:{}",target.canonical)])?;
             execute_cached(tx, "INSERT OR IGNORE INTO assertions(id,relationship_id,edition_id,verification_status,processing_version,provenance,claim_summary,confidence,subject_concept_id,predicate,object_concept_id,modality,negated,review_status) VALUES (?1,?2,?3,'observed-co-occurrence',?4,'deterministic',?5,1.0,?6,'CO_OCCURS_WITH',?7,'observed',0,'observed')",params![assertion,relationship,edition,PROCESSING_VERSION,claim_summary,format!("c:{}",source.canonical),format!("c:{}",target.canonical)])?;
-            execute_cached(tx, 
+            execute_cached(
+                tx,
                 "INSERT OR IGNORE INTO evidence(assertion_id,passage_id,excerpt_quote,start_offset,end_offset) VALUES (?1,?2,?3,?4,?5)",
                 params![assertion, passage, excerpt_quote, start_offset, end_offset],
             )?;
@@ -2108,20 +2171,20 @@ fn index_concepts(
     Ok(())
 }
 
-fn index_typed_assertions(
+fn index_typed_assertions_cached(
     tx: &Transaction<'_>,
     passage: &str,
     edition: &str,
     text: &str,
     phrases: &[concept_extraction::Keyphrase],
-    relation_vocab: &[String],
-    predicate_rules: &[PredicateRule],
+    predicates: &[clause_extraction::CanonicalPredicate],
+    tagged_sentences: &[concept_extraction::SentencePosTokens],
 ) -> Result<(), CoreError> {
-    for cand in concept_extraction::extract_semantic_candidates_with_rules(
+    for cand in concept_extraction::extract_semantic_candidates_cached(
         text,
         phrases,
-        relation_vocab,
-        predicate_rules,
+        predicates,
+        tagged_sentences,
     ) {
         let subj_id = format!("c:{}", cand.subject_canonical);
         let obj_id = format!("c:{}", cand.object_canonical);

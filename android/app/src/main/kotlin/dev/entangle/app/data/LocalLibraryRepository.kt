@@ -69,6 +69,7 @@ import uniffi.entangle_android.generateLocalAnswer
 import uniffi.entangle_android.validateLocalModel
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import uniffi.entangle_android.ConnectionFeedback as NativeConnectionFeedback
 
 /** All engine calls and file access run on IO. Rust exclusively owns library.sqlite. */
@@ -83,7 +84,8 @@ class LocalLibraryRepository internal constructor(
 
     private val engine: Engine by lazy {
         val directory = File(context.noBackupFilesDir, "knowledge").apply { mkdirs() }
-        Engine.open(File(directory, "library.sqlite").absolutePath)
+        val dbPath = File(directory, "library.sqlite").absolutePath
+        sharedEngine(dbPath)
     }
 
     suspend fun status(): EngineStatus = withContext(Dispatchers.IO) { engine.status() }
@@ -204,28 +206,97 @@ class LocalLibraryRepository internal constructor(
             }
         }
 
-    suspend fun importDocument(uri: Uri): LibraryDocument =
+    suspend fun importDocument(
+        uri: Uri,
+        skipIndexing: Boolean = false,
+    ): LibraryDocument = importDocumentWithName(uri, null, skipIndexing)
+
+    suspend fun importDocumentWithName(
+        uri: Uri,
+        overrideTitle: String? = null,
+        skipIndexing: Boolean = false,
+    ): LibraryDocument =
         withContext(Dispatchers.IO) {
             val resolver = context.contentResolver
             val title =
-                resolver
-                    .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                    ?.use { cursor ->
-                        if (cursor.moveToFirst()) cursor.getString(0) else null
-                    }?.takeIf { it.isNotBlank() } ?: "Imported document"
+                overrideTitle?.takeIf { it.isNotBlank() }
+                    ?: resolver
+                        .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                        ?.use { cursor ->
+                            if (cursor.moveToFirst()) cursor.getString(0) else null
+                        }?.takeIf { it.isNotBlank() } ?: "Imported document"
             val mediaType = documentTypeForName(title) ?: resolver.getType(uri) ?: "application/octet-stream"
-            require(mediaType in supportedTypes) { "Choose a PDF, EPUB, text, Markdown, HTML, or DOCX document." }
+            require(mediaType in supportedTypes) { "Choose a PDF, EPUB, CBZ manga, HTML, FB2, text, Markdown, or DOCX document." }
             val id = UUID.randomUUID().toString()
             try {
                 val input = resolver.openInputStream(uri) ?: error("The document provider could not open this file.")
                 val destination = input.use { sourceStorage.store(id, it) }
-                engine.registerDocument(id, title, destination.absolutePath, mediaType)
-                LibraryDocument(id, title, destination.absolutePath, mediaType)
+                val readOnly = skipIndexing || mediaType in readOnlyByDefaultTypes
+                if (readOnly) {
+                    engine.registerReadOnlyDocument(id, title, destination.absolutePath, mediaType)
+                } else {
+                    engine.registerDocument(id, title, destination.absolutePath, mediaType)
+                }
+                LibraryDocument(
+                    id = id,
+                    title = title,
+                    localPath = destination.absolutePath,
+                    mediaType = mediaType,
+                    ingestionState = if (readOnly) "ready" else "pending",
+                )
             } catch (error: Exception) {
                 sourceStorage.remove(id)
                 throw error
             }
         }
+
+    suspend fun importLocalFile(
+        title: String,
+        sourceFile: File,
+        mediaType: String,
+        skipIndexing: Boolean = true,
+    ): LibraryDocument =
+        withContext(Dispatchers.IO) {
+            val id = UUID.randomUUID().toString()
+            try {
+                val destination = sourceFile.inputStream().use { sourceStorage.store(id, it) }
+                if (skipIndexing || mediaType in readOnlyByDefaultTypes) {
+                    engine.registerReadOnlyDocument(id, title, destination.absolutePath, mediaType)
+                } else {
+                    engine.registerDocument(id, title, destination.absolutePath, mediaType)
+                }
+                LibraryDocument(
+                    id = id,
+                    title = title,
+                    localPath = destination.absolutePath,
+                    mediaType = mediaType,
+                    ingestionState = if (skipIndexing || mediaType in readOnlyByDefaultTypes) "ready" else "pending",
+                )
+            } catch (error: Exception) {
+                sourceStorage.remove(id)
+                throw error
+            }
+        }
+
+    suspend fun enableIndexing(documentId: String) =
+        withContext(Dispatchers.IO) {
+            engine.enableDocumentIndexing(documentId)
+        }
+
+    suspend fun temporaryCacheBytes(): Long =
+        withContext(Dispatchers.IO) {
+            directoryBytes(context.cacheDir)
+        }
+
+    suspend fun clearTemporaryCache(): Long =
+        withContext(Dispatchers.IO) {
+            context.cacheDir.listFiles()?.forEach { child ->
+                child.deleteRecursively()
+            }
+            directoryBytes(context.cacheDir)
+        }
+
+    private fun directoryBytes(dir: File): Long = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
 
     override suspend fun savePosition(
         documentId: String,
@@ -567,16 +638,34 @@ class LocalLibraryRepository internal constructor(
         }
 
     companion object {
+        private val engineCache = ConcurrentHashMap<String, Engine>()
+
+        internal fun sharedEngine(dbPath: String): Engine =
+            engineCache[dbPath] ?: synchronized(engineCache) {
+                engineCache.getOrPut(dbPath) { Engine.open(dbPath) }
+            }
+
         private val typesByExtension =
             mapOf(
                 "pdf" to "application/pdf",
                 "epub" to "application/epub+zip",
+                "cbz" to "application/vnd.comicbook+zip",
+                "zip" to "application/vnd.comicbook+zip",
+                "fb2" to "application/x-fictionbook+xml",
                 "txt" to "text/plain",
                 "md" to "text/markdown",
                 "markdown" to "text/markdown",
                 "html" to "text/html",
                 "htm" to "text/html",
+                "xhtml" to "application/xhtml+xml",
                 "docx" to "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            )
+        val readOnlyByDefaultTypes =
+            setOf(
+                "application/vnd.comicbook+zip",
+                "application/x-cbz",
+                "text/html",
+                "application/xhtml+xml",
             )
         val supportedTypes = typesByExtension.values.toSet()
 

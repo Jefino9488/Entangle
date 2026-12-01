@@ -7,10 +7,16 @@ import java.net.URI
 internal enum class ArchiveCatalogue(
     val label: String,
     val host: String,
+    val usesWebBrowser: Boolean = false,
 ) {
     InternetArchive("Internet Archive", "archive.org"),
-    Anna("Anna’s Archive", "annas-archive.gl"),
-    ZLibrary("Z-Library", "z-library.sk"),
+    ZLibrary("Z-Library", "z-library.sk", usesWebBrowser = true),
+    Anna("Anna’s Archive", "annas-archive.gl", usesWebBrowser = true),
+    MangaDex("MangaDex (Manga)", "api.mangadex.org"),
+    ReadNovelFull("ReadNovelFull (Novels)", "readnovelfull.com"),
+    StandardEbooks("Standard Ebooks", "standardebooks.org"),
+    OpenLibrary("Open Library", "openlibrary.org"),
+    Arxiv("arXiv Papers", "export.arxiv.org"),
     ;
 
     fun owns(uri: Uri): Boolean =
@@ -60,8 +66,36 @@ internal data class CatalogueRequest(
                 }
                 if (language != CatalogueLanguage.Any) base.appendQueryParameter("languages[]", language.label.lowercase())
             }
+            ArchiveCatalogue.MangaDex -> {
+                base.authority("mangadex.org").appendPath("titles")
+                if (terms.isNotEmpty()) base.appendQueryParameter("q", terms)
+            }
+            ArchiveCatalogue.ReadNovelFull -> {
+                if (terms.isNotEmpty()) {
+                    base.appendPath("novel-list").appendPath("search").appendQueryParameter("keyword", terms)
+                } else {
+                    base.appendPath("novel-list").appendPath("most-popular-novel")
+                }
+            }
+            ArchiveCatalogue.StandardEbooks -> {
+                base.appendPath("ebooks")
+                if (terms.isNotEmpty()) base.appendQueryParameter("query", terms)
+            }
+            ArchiveCatalogue.OpenLibrary -> {
+                base.appendPath("search")
+                if (terms.isNotEmpty()) base.appendQueryParameter("q", terms) else base.appendQueryParameter("q", "subject:fiction")
+            }
+            ArchiveCatalogue.Arxiv -> {
+                base.authority("arxiv.org").appendPath("search")
+                if (terms.isNotEmpty()) base.appendQueryParameter("query", terms)
+            }
         }
-        if (page > 1) base.appendQueryParameter("page", page.toString())
+        if (page > 1 &&
+            provider in
+            setOf(ArchiveCatalogue.InternetArchive, ArchiveCatalogue.Anna, ArchiveCatalogue.ZLibrary, ArchiveCatalogue.StandardEbooks)
+        ) {
+            base.appendQueryParameter("page", page.toString())
+        }
         return base.build()
     }
 

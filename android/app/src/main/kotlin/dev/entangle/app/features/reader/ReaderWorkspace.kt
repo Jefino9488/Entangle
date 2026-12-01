@@ -4,8 +4,10 @@ import android.graphics.Bitmap
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +15,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -20,15 +23,18 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -40,6 +46,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -52,6 +59,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -61,15 +69,21 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.entangle.app.core.AppState
+import dev.entangle.app.data.CbzMangaArchive
 import dev.entangle.app.data.loadDocumentPreview
+import dev.entangle.app.domain.BottomReaderDetent
 import dev.entangle.app.domain.ConnectionFeedback
 import dev.entangle.app.domain.ConnectionGroup
 import dev.entangle.app.domain.KnowledgeConcept
@@ -77,8 +91,10 @@ import dev.entangle.app.domain.LibraryDocument
 import dev.entangle.app.domain.ReaderAnnotation
 import dev.entangle.app.domain.ReaderRelationship
 import dev.entangle.app.domain.SourcePassage
+import dev.entangle.app.domain.TtsState
 import dev.entangle.app.features.references.ReferencePanel
 import dev.entangle.app.features.references.ReferenceReadingPane
+import dev.entangle.app.ui.rememberEntangleHaptics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
@@ -122,6 +138,17 @@ fun ReaderWorkspace(
     onSaveResearchTrail: () -> Unit = {},
     onReadReference: (SourcePassage) -> Unit = {},
     loadReferenceWindow: suspend (String) -> List<SourcePassage> = { emptyList() },
+    onBottomReaderDetent: (BottomReaderDetent) -> Unit = {},
+    onBottomReaderIndex: (Int) -> Unit = {},
+    onBottomReaderBack: () -> Unit = {},
+    onBottomReaderFullscreen: () -> Unit = {},
+    onBottomReaderClose: () -> Unit = {},
+    onStartTts: (String?) -> Unit = {},
+    onToggleTts: () -> Unit = {},
+    onNextTts: () -> Unit = {},
+    onPrevTts: () -> Unit = {},
+    onCycleTtsSpeed: () -> Unit = {},
+    onStopTts: () -> Unit = {},
 ) {
     val document = state.selectedDocument
     var dialog by rememberSaveable(document?.id) { mutableStateOf<String?>(null) }
@@ -148,9 +175,16 @@ fun ReaderWorkspace(
             state.readingSettings.originalPdf && document.mediaType == "application/pdf",
         )
     }
+    var mangaMode by rememberSaveable(document.id) { mutableStateOf(MangaReadMode.WEBTOON) }
+    var htmlFormatted by rememberSaveable(document.id) { mutableStateOf(true) }
     var menu by remember { mutableStateOf(false) }
     var pageNumber by rememberSaveable(document.id, document.pageIndex) { mutableStateOf((document.pageIndex + 1).toString()) }
     val pdf = document.mediaType == "application/pdf"
+    val isComic = document.mediaType in setOf("application/vnd.comicbook+zip", "application/x-cbz")
+    val isHtml = document.mediaType in setOf("text/html", "application/xhtml+xml")
+    val comicEntries by produceState<List<String>>(emptyList(), document.id, document.localPath, isComic) {
+        value = if (isComic) CbzMangaArchive.listEntries(document.localPath) else emptyList()
+    }
     val passages =
         if (pdf) {
             state.passages.filter { it.pageNumber == document.pageIndex + 1 }
@@ -161,11 +195,18 @@ fun ReaderWorkspace(
             }
         }
     val currentPassage = passages.find { it.id == state.selectedPassage?.id } ?: passages.firstOrNull()
-    val count = if (pdf) state.preview?.pageCount ?: 1 else state.passages.size.coerceAtLeast(1)
+    val count =
+        when {
+            pdf -> state.preview?.pageCount ?: 1
+            isComic -> comicEntries.size.coerceAtLeast(1)
+            else -> state.passages.size.coerceAtLeast(1)
+        }
     val panel = state.referencePanel
     val fold = state.readingSettings.pageFold
+    val haptics = rememberEntangleHaptics(state.readingSettings.hapticsEnabled)
     var buttonTurn by remember(document.id, document.pageIndex) { mutableIntStateOf(0) }
     val stepPage: (Int) -> Unit = { direction ->
+        haptics.tap()
         if (pdf && showPageImage && fold && state.preview?.bitmap != null) {
             buttonTurn = direction
         } else {
@@ -191,142 +232,251 @@ fun ReaderWorkspace(
             }
         }
     }
-    Column(Modifier.fillMaxSize().testTag("readerWorkspace")) {
-        if (controls) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onOpenLibrary) { Icon(Icons.AutoMirrored.Filled.ArrowBack, exitLabel) }
-                TextButton(onClick = { dialog = "books" }, modifier = Modifier.weight(1f).testTag("readerBookSearch")) {
-                    Text(document.title, style = MaterialTheme.typography.titleSmall)
-                }
-                IconButton(
-                    onClick = { dialog = "search" },
-                    modifier = Modifier.testTag("readerSearch"),
-                ) { Icon(Icons.Default.Search, "Search this book") }
-                Box {
+    val bottomDockPadding = if (state.bottomReader != null) 74.dp else 0.dp
+    Box(Modifier.fillMaxSize().testTag("readerWorkspace")) {
+        Column(Modifier.fillMaxSize().padding(bottom = bottomDockPadding)) {
+            if (controls) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onOpenLibrary) { Icon(Icons.AutoMirrored.Filled.ArrowBack, exitLabel) }
+                    TextButton(onClick = { dialog = "books" }, modifier = Modifier.weight(1f).testTag("readerBookSearch")) {
+                        Text(document.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                     IconButton(
-                        onClick = { menu = true },
-                        modifier = Modifier.testTag("readerMenu"),
-                    ) { Icon(Icons.Default.MoreVert, "Reading options") }
-                    DropdownMenu(menu, { menu = false }) {
-                        DropdownMenuItem(text = { Text("Contents") }, onClick = {
-                            menu = false
-                            dialog = "contents"
-                        }, modifier = Modifier.testTag("readerContents"))
-                        DropdownMenuItem(text = { Text("Notes & bookmarks (${state.annotations.size})") }, onClick = {
-                            menu = false
-                            dialog =
-                                "annotations"
-                        }, modifier = Modifier.testTag("readerAnnotations"))
-                        DropdownMenuItem(text = { Text("Bookmark page") }, onClick = {
-                            menu = false
-                            onSaveAnnotation(newAnnotation(document.id, currentPassage, document.pageIndex, "bookmark"))
-                        }, modifier = Modifier.testTag("bookmarkPage"))
-                        if (currentPassage != null && onOpenKnowledge != null) {
-                            DropdownMenuItem(
-                                text = { Text("Passage connections") },
-                                onClick = {
-                                    menu = false
-                                    onPassageRelations(currentPassage)
-                                },
-                                modifier = Modifier.testTag("currentPassageConnections"),
-                            )
+                        onClick = {
+                            haptics.tap()
+                            if (state.tts.active) onToggleTts() else onStartTts(currentPassage?.id)
+                        },
+                        enabled = state.passages.isNotEmpty(),
+                        modifier = Modifier.testTag("readerTtsButton"),
+                    ) { HeadphonesIcon(active = state.tts.active && state.tts.playing) }
+                    IconButton(
+                        onClick = { dialog = "search" },
+                        modifier = Modifier.testTag("readerSearch"),
+                    ) { Icon(Icons.Default.Search, "Search this book") }
+                    Box {
+                        IconButton(
+                            onClick = { menu = true },
+                            modifier = Modifier.testTag("readerMenu"),
+                        ) { Icon(Icons.Default.MoreVert, "Reading options") }
+                        DropdownMenu(menu, { menu = false }) {
+                            DropdownMenuItem(text = { Text("Contents") }, onClick = {
+                                menu = false
+                                dialog = "contents"
+                            }, modifier = Modifier.testTag("readerContents"))
+                            DropdownMenuItem(text = { Text("Notes & bookmarks (${state.annotations.size})") }, onClick = {
+                                menu = false
+                                dialog =
+                                    "annotations"
+                            }, modifier = Modifier.testTag("readerAnnotations"))
+                            DropdownMenuItem(text = { Text("Bookmark page") }, onClick = {
+                                menu = false
+                                onSaveAnnotation(newAnnotation(document.id, currentPassage, document.pageIndex, "bookmark"))
+                            }, modifier = Modifier.testTag("bookmarkPage"))
+                            if (currentPassage != null && onOpenKnowledge != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Passage connections") },
+                                    onClick = {
+                                        menu = false
+                                        onPassageRelations(currentPassage)
+                                    },
+                                    modifier = Modifier.testTag("currentPassageConnections"),
+                                )
+                            }
+                            if (pdf) {
+                                DropdownMenuItem(text = { Text(if (showPageImage) "Read as text" else "Original PDF page") }, onClick = {
+                                    menu =
+                                        false
+                                    ; showPageImage = !showPageImage
+                                }, modifier = Modifier.testTag("toggleReaderView"))
+                            }
+                            if (isComic) {
+                                DropdownMenuItem(
+                                    text = { Text("Mode: Vertical (Webtoon)") },
+                                    onClick = {
+                                        menu = false
+                                        mangaMode = MangaReadMode.WEBTOON
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Mode: Manga (Right to Left)") },
+                                    onClick = {
+                                        menu = false
+                                        mangaMode = MangaReadMode.MANGA_RTL
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Mode: Comic (Left to Right)") },
+                                    onClick = {
+                                        menu = false
+                                        mangaMode = MangaReadMode.COMIC_LTR
+                                    },
+                                )
+                            }
+                            if (isHtml && state.passages.isNotEmpty()) {
+                                DropdownMenuItem(
+                                    text = { Text(if (htmlFormatted) "Read indexed passages" else "Formatted HTML") },
+                                    onClick = {
+                                        menu = false
+                                        htmlFormatted = !htmlFormatted
+                                    },
+                                )
+                            }
+                            DropdownMenuItem(text = { Text("Reading settings") }, onClick = {
+                                menu = false
+                                onOpenSettings()
+                            })
+                            DropdownMenuItem(text = { Text("Hide controls") }, onClick = {
+                                menu = false
+                                controls = false
+                            })
                         }
-                        if (pdf) {
-                            DropdownMenuItem(text = { Text(if (showPageImage) "Read as text" else "Original PDF page") }, onClick = {
-                                menu =
-                                    false
-                                ; showPageImage = !showPageImage
-                            }, modifier = Modifier.testTag("toggleReaderView"))
-                        }
-                        DropdownMenuItem(text = { Text("Reading settings") }, onClick = {
-                            menu = false
-                            onOpenSettings()
-                        })
-                        DropdownMenuItem(text = { Text("Hide controls") }, onClick = {
-                            menu = false
-                            controls = false
-                        })
                     }
                 }
             }
-        }
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            if (pdf && showPageImage) {
-                val bitmap = state.preview?.bitmap
-                val pageReady = !state.previewLoading && state.preview?.pageIndex == document.pageIndex
-                if (bitmap != null) {
-                    key(document.id) {
-                        PaperPage(
-                            bitmap,
-                            state.preview?.pageIndex ?: document.pageIndex,
-                            state.pdfPassageBounds,
-                            state.readingSettings.showConnections,
-                            fold,
-                            { id -> passages.find { it.id == id }?.let(onPassageRelations) },
-                            { controls = !controls },
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                if (isComic) {
+                    MangaReader(
+                        localPath = document.localPath,
+                        entries = comicEntries,
+                        pageIndex = document.pageIndex,
+                        mode = mangaMode,
+                        hapticsEnabled = state.readingSettings.hapticsEnabled,
+                        onPageChange = onPageChange,
+                        onToggleControls = { controls = !controls },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else if (isHtml && (htmlFormatted || state.passages.isEmpty())) {
+                    HtmlBookReader(
+                        localPath = document.localPath,
+                        scrollOffset = document.scrollOffset,
+                        settings = state.readingSettings,
+                        onScrollChanged = { scroll -> onPositionChange(document.pageIndex, scroll) },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else if (pdf && showPageImage) {
+                    val bitmap = state.preview?.bitmap
+                    val pageReady = !state.previewLoading && state.preview?.pageIndex == document.pageIndex
+                    if (bitmap != null) {
+                        key(document.id) {
+                            PaperPage(
+                                bitmap,
+                                state.preview?.pageIndex ?: document.pageIndex,
+                                state.pdfPassageBounds,
+                                state.readingSettings.showConnections,
+                                fold,
+                                { id -> passages.find { it.id == id }?.let(onPassageRelations) },
+                                { controls = !controls },
+                                Modifier.fillMaxSize(),
+                                pageCount = count,
+                                neighbors = neighbors,
+                                linkedPassages = state.passageLinks.mapTo(mutableSetOf()) { it.passageId },
+                                ready = pageReady,
+                                onWord = onPdfWord,
+                                buttonTurn = buttonTurn,
+                                onTurnPage = { direction -> if (!state.previewLoading) onPageChange(document.pageIndex + direction) },
+                            )
+                        }
+                    }
+                    if (state.previewLoading) CircularProgressIndicator(Modifier.align(Alignment.Center))
+                } else {
+                    key(document.id, document.pageIndex) {
+                        ReaderContent(
+                            state,
+                            passages,
+                            false,
+                            panel != null || state.wordLookup != null,
+                            onPositionChange,
+                            onSelectPassage,
+                            onPassageRelations,
+                            onSaveAnnotation,
                             Modifier.fillMaxSize(),
-                            pageCount = count,
-                            neighbors = neighbors,
-                            linkedPassages = state.passageLinks.mapTo(mutableSetOf()) { it.passageId },
-                            ready = pageReady,
-                            onWord = onPdfWord,
-                            buttonTurn = buttonTurn,
-                            onTurnPage = { direction -> if (!state.previewLoading) onPageChange(document.pageIndex + direction) },
+                            onTextWord,
+                            onStartTts,
                         )
                     }
                 }
-                if (state.previewLoading) CircularProgressIndicator(Modifier.align(Alignment.Center))
-            } else {
-                key(document.id, document.pageIndex) {
-                    ReaderContent(
-                        state,
-                        passages,
-                        false,
-                        panel != null || state.wordLookup != null,
-                        onPositionChange,
-                        onSelectPassage,
-                        onPassageRelations,
-                        onSaveAnnotation,
-                        Modifier.fillMaxSize(),
-                        onTextWord,
+            }
+            if (state.tts.active && state.tts.documentId == document.id) {
+                TtsMiniPanel(
+                    tts = state.tts,
+                    onTogglePlayPause = {
+                        haptics.tap()
+                        onToggleTts()
+                    },
+                    onPrev = {
+                        haptics.tap()
+                        onPrevTts()
+                    },
+                    onNext = {
+                        haptics.tap()
+                        onNextTts()
+                    },
+                    onCycleSpeed = {
+                        haptics.tap()
+                        onCycleTtsSpeed()
+                    },
+                    onClose = {
+                        haptics.tap()
+                        onStopTts()
+                    },
+                )
+            }
+            if (controls) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = {
+                        stepPage(-1)
+                    }, enabled = document.pageIndex > 0 && !state.previewLoading, modifier = Modifier.testTag("previousPage")) {
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Previous page")
+                    }
+                    TextButton(
+                        onClick = { dialog = "page" },
+                        modifier = Modifier.testTag("readerPagePicker"),
+                    ) { Text("${document.pageIndex + 1} / $count", style = MaterialTheme.typography.labelMedium) }
+                    var target by remember(document.id, document.pageIndex) { mutableFloatStateOf(document.pageIndex.toFloat()) }
+                    Slider(
+                        target,
+                        { target = it },
+                        onValueChangeFinished = { onPageChange(target.toInt()) },
+                        valueRange =
+                            0f..(count - 1).coerceAtLeast(1).toFloat(),
+                        enabled = count > 1 && !state.previewLoading,
+                        modifier = Modifier.weight(1f),
                     )
+                    IconButton(onClick = {
+                        stepPage(1)
+                    }, enabled = document.pageIndex + 1 < count && !state.previewLoading, modifier = Modifier.testTag("nextPage")) {
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Next page")
+                    }
+                }
+            } else {
+                // A narrow tap target remains available even with a selectable text page.
+                TextButton(onClick = {
+                    controls = true
+                }, modifier = Modifier.align(Alignment.CenterHorizontally).testTag("showReaderControls")) {
+                    Text("${document.pageIndex + 1} / $count", style = MaterialTheme.typography.labelSmall)
                 }
             }
         }
-        if (controls) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = {
-                    stepPage(-1)
-                }, enabled = document.pageIndex > 0 && !state.previewLoading, modifier = Modifier.testTag("previousPage")) {
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Previous page")
-                }
-                TextButton(
-                    onClick = { dialog = "page" },
-                    modifier = Modifier.testTag("readerPagePicker"),
-                ) { Text("${document.pageIndex + 1} / $count", style = MaterialTheme.typography.labelMedium) }
-                var target by remember(document.id, document.pageIndex) { mutableFloatStateOf(document.pageIndex.toFloat()) }
-                Slider(
-                    target,
-                    { target = it },
-                    onValueChangeFinished = { onPageChange(target.toInt()) },
-                    valueRange =
-                        0f..(count - 1).coerceAtLeast(1).toFloat(),
-                    enabled = count > 1 && !state.previewLoading,
-                    modifier = Modifier.weight(1f),
-                )
-                IconButton(onClick = {
-                    stepPage(1)
-                }, enabled = document.pageIndex + 1 < count && !state.previewLoading, modifier = Modifier.testTag("nextPage")) {
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Next page")
-                }
+        state.bottomReader?.let { bottomState ->
+            BackHandler(enabled = bottomState.detent != BottomReaderDetent.PEEK && panel == null) {
+                val next =
+                    when (bottomState.detent) {
+                        BottomReaderDetent.EXPANDED -> BottomReaderDetent.HALF
+                        BottomReaderDetent.HALF -> BottomReaderDetent.PEEK
+                        BottomReaderDetent.PEEK -> BottomReaderDetent.PEEK
+                    }
+                onBottomReaderDetent(next)
             }
-        } else {
-            // A narrow tap target remains available even with a selectable text page.
-            TextButton(onClick = {
-                controls = true
-            }, modifier = Modifier.align(Alignment.CenterHorizontally).testTag("showReaderControls")) {
-                Text("${document.pageIndex + 1} / $count", style = MaterialTheme.typography.labelSmall)
-            }
+            BottomBookReaderDock(
+                state = bottomState,
+                settings = state.readingSettings,
+                onDetentChange = onBottomReaderDetent,
+                onCurrentIndexChange = onBottomReaderIndex,
+                onBack = onBottomReaderBack,
+                onConnections = onPassageRelations,
+                onFullscreen = onBottomReaderFullscreen,
+                onClose = onBottomReaderClose,
+            )
         }
     }
     if (panel != null) {
@@ -400,18 +550,29 @@ fun ReaderWorkspace(
     state.wordLookup?.let { lookup ->
         WordLookupSheet(lookup, onDismissWord) { source ->
             onDismissWord()
-            onJumpToPassage(source)
+            onReadReference(source)
         }
     }
     when (dialog) {
         "books" ->
-            AlertDialog(onDismissRequest = { dialog = null }, title = { Text("Switch book") }, text = {
-                BookPicker(state.documents) {
-                    dialog =
-                        null
-                    ; onOpenBook(it)
+            ModalBottomSheet(
+                onDismissRequest = { dialog = null },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            ) {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Switch book", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                        TextButton(onClick = { dialog = null }) { Text("Close") }
+                    }
+                    BookPicker(state.documents) {
+                        dialog = null
+                        onOpenBook(it)
+                    }
                 }
-            }, confirmButton = { TextButton(onClick = { dialog = null }) { Text("Close") } })
+            }
         "search" ->
             ReaderSearchDialog(state.readerSearchResults, state.readerSearchLoading, onSearch, {
                 onJumpToPassage(it)
@@ -433,38 +594,35 @@ fun ReaderWorkspace(
                 dialog = null
             }, onDeleteAnnotation, { dialog = null })
         "page" ->
-            AlertDialog(
+            ModalBottomSheet(
                 onDismissRequest = { dialog = null },
-                title = { Text("Go to ${if (pdf) "page" else "passage"}") },
-                text = {
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            ) {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text("Go to ${if (pdf) "page" else "passage"}", style = MaterialTheme.typography.titleLarge)
                     OutlinedTextField(
                         pageNumber,
-                        {
-                            pageNumber = it.filter(Char::isDigit)
-                        },
-                        label = {
-                            Text("1–$count")
-                        },
+                        { pageNumber = it.filter(Char::isDigit) },
+                        label = { Text("1–$count") },
                         singleLine = true,
-                        keyboardOptions =
-                            KeyboardOptions(
-                                keyboardType = KeyboardType.Number,
-                            ),
-                        modifier = Modifier.testTag("goToPage"),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth().testTag("goToPage"),
                     )
-                },
-                confirmButton = {
-                    TextButton(
-                        onClick = {
-                            pageNumber.toIntOrNull()?.let { onPageChange(it - 1) }
-                            dialog = null
-                        },
-                        enabled =
-                            (pageNumber.toIntOrNull() ?: 0) in 1..count,
-                    ) { Text("Go") }
-                },
-                dismissButton = { TextButton(onClick = { dialog = null }) { Text("Cancel") } },
-            )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { dialog = null }) { Text("Cancel") }
+                        Button(
+                            onClick = {
+                                pageNumber.toIntOrNull()?.let { onPageChange(it - 1) }
+                                dialog = null
+                            },
+                            enabled = (pageNumber.toIntOrNull() ?: 0) in 1..count,
+                        ) { Text("Go") }
+                    }
+                }
+            }
     }
 }
 
@@ -519,6 +677,7 @@ private fun ReaderContent(
     onSaveAnnotation: (ReaderAnnotation) -> Unit,
     modifier: Modifier,
     onTextWord: (String) -> Unit,
+    onSpeakPassage: ((String) -> Unit)? = null,
 ) {
     val document = state.selectedDocument ?: return
     val scroll = rememberScrollState(document.scrollOffset)
@@ -601,6 +760,8 @@ private fun ReaderContent(
                     onRelations = onPassageRelations,
                     onWord = onTextWord,
                     settings = state.readingSettings,
+                    isTtsActive = state.tts.active && state.tts.documentId == document.id && state.tts.passageId == passage.id,
+                    onSpeakPassage = onSpeakPassage,
                 )
             }
         } else {
@@ -616,5 +777,135 @@ private fun ReaderContent(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun TtsMiniPanel(
+    tts: TtsState,
+    onTogglePlayPause: () -> Unit,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    onCycleSpeed: () -> Unit,
+    onClose: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        tonalElevation = 4.dp,
+        shadowElevation = 4.dp,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).testTag("ttsMiniPanel"),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            IconButton(onClick = onPrev, enabled = tts.passageOrdinal > 0) {
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Previous spoken passage")
+            }
+            IconButton(onClick = onTogglePlayPause, modifier = Modifier.testTag("ttsPlayPause")) {
+                if (tts.playing) {
+                    PauseIcon()
+                } else {
+                    Icon(Icons.Default.PlayArrow, "Play")
+                }
+            }
+            IconButton(onClick = onNext, enabled = tts.passageOrdinal + 1 < tts.totalPassages) {
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Next spoken passage")
+            }
+            Column(Modifier.weight(1f)) {
+                Text(
+                    if (tts.playing) "Reading aloud" else "Paused",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    tts.error ?: "Passage ${tts.passageOrdinal + 1} of ${tts.totalPassages.coerceAtLeast(1)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (tts.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClick = onCycleSpeed),
+            ) {
+                Text(
+                    "${"%.2g".format(tts.speed)}x",
+                    Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+            }
+            IconButton(onClick = onClose, modifier = Modifier.testTag("ttsClose")) {
+                Icon(Icons.Default.Close, "Stop speech")
+            }
+        }
+    }
+}
+
+@Composable
+private fun PauseIcon() {
+    val tint = MaterialTheme.colorScheme.onSurface
+    Canvas(Modifier.size(20.dp)) {
+        val barWidth = size.width * 0.22f
+        val barHeight = size.height * 0.65f
+        val top = (size.height - barHeight) / 2f
+        drawRect(
+            tint,
+            topLeft = Offset(size.width * 0.22f, top),
+            size =
+                androidx.compose.ui.geometry
+                    .Size(barWidth, barHeight),
+        )
+        drawRect(
+            tint,
+            topLeft = Offset(size.width * 0.56f, top),
+            size =
+                androidx.compose.ui.geometry
+                    .Size(barWidth, barHeight),
+        )
+    }
+}
+
+@Composable
+private fun HeadphonesIcon(active: Boolean) {
+    val tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+    Canvas(Modifier.size(20.dp)) {
+        val w = size.width
+        val h = size.height
+        drawArc(
+            color = tint,
+            startAngle = 180f,
+            sweepAngle = 180f,
+            useCenter = false,
+            topLeft = Offset(w * 0.15f, h * 0.16f),
+            size =
+                androidx.compose.ui.geometry
+                    .Size(w * 0.70f, h * 0.68f),
+            style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round),
+        )
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(w * 0.10f, h * 0.48f),
+            size =
+                androidx.compose.ui.geometry
+                    .Size(w * 0.18f, h * 0.34f),
+            cornerRadius =
+                androidx.compose.ui.geometry
+                    .CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+        )
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(w * 0.72f, h * 0.48f),
+            size =
+                androidx.compose.ui.geometry
+                    .Size(w * 0.18f, h * 0.34f),
+            cornerRadius =
+                androidx.compose.ui.geometry
+                    .CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+        )
     }
 }

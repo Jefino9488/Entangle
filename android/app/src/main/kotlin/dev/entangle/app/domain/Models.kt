@@ -42,6 +42,7 @@ data class ReadingSettings(
     val onboardingCompleted: Boolean = false,
     val activeDomainId: String = "general",
     val aiOptInEnabled: Boolean = false,
+    val hapticsEnabled: Boolean = true,
 )
 
 data class SourcePassage(
@@ -429,4 +430,38 @@ data class BibliographicReference(
     val targetDocumentTitle: String?,
     val matchMethod: String?,
     val matchConfidence: Double,
+)
+
+data class BookFolder(
+    val uri: String,
+    val label: String,
+)
+
+enum class BottomReaderDetent {
+    PEEK,
+    HALF,
+    EXPANDED,
+}
+
+data class BottomReaderState(
+    val document: LibraryDocument? = null,
+    val passages: List<SourcePassage> = emptyList(),
+    val currentIndex: Int = 0,
+    val detent: BottomReaderDetent = BottomReaderDetent.HALF,
+    val loading: Boolean = false,
+    val error: String? = null,
+    val returnPanel: ReferencePanelState? = null,
+) {
+    val currentPassage: SourcePassage? get() = passages.getOrNull(currentIndex)
+}
+
+data class TtsState(
+    val active: Boolean = false,
+    val playing: Boolean = false,
+    val documentId: String? = null,
+    val passageId: String? = null,
+    val passageOrdinal: Int = 0,
+    val totalPassages: Int = 0,
+    val speed: Float = 1.0f,
+    val error: String? = null,
 )
