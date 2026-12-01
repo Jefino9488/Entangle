@@ -7,6 +7,7 @@ Generated from locked Cargo metadata with all features. Includes host, optional,
 | adler2 | 2.0.1 | 0BSD OR MIT OR Apache-2.0 |
 | adobe-cmap-parser | 0.4.1 | MIT |
 | aes | 0.8.4 | MIT OR Apache-2.0 |
+| ahash | 0.8.15 | MIT OR Apache-2.0 |
 | aho-corasick | 1.1.5 | Unlicense OR MIT |
 | allocator-api2 | 0.2.22 | MIT OR Apache-2.0 |
 | anstyle | 1.0.14 | MIT OR Apache-2.0 |
@@ -16,6 +17,7 @@ Generated from locked Cargo metadata with all features. Includes host, optional,
 | askama_derive | 0.13.1 | MIT OR Apache-2.0 |
 | askama_parser | 0.13.0 | MIT OR Apache-2.0 |
 | autocfg | 1.5.1 | Apache-2.0 OR MIT |
+| base64 | 0.13.1 | MIT/Apache-2.0 |
 | base64 | 0.22.1 | MIT OR Apache-2.0 |
 | basic-toml | 0.1.10 | MIT OR Apache-2.0 |
 | biblib | 0.10.0 | MIT OR Apache-2.0 |
@@ -47,6 +49,7 @@ Generated from locked Cargo metadata with all features. Includes host, optional,
 | clap_lex | 1.1.2 | MIT OR Apache-2.0 |
 | cmake | 0.1.58 | MIT OR Apache-2.0 |
 | compact_str | 0.10.0 | MIT |
+| compact_str | 0.9.1 | MIT |
 | constant_time_eq | 0.6.1 | CC0-1.0 OR MIT-0 OR Apache-2.0 |
 | core_detect | 1.0.0 | MIT/Apache-2.0 |
 | cpufeatures | 0.2.17 | MIT OR Apache-2.0 |
@@ -60,7 +63,15 @@ Generated from locked Cargo metadata with all features. Includes host, optional,
 | cssparser-macros | 0.6.1 | MPL-2.0 |
 | csv | 1.4.0 | Unlicense/MIT |
 | csv-core | 0.1.13 | Unlicense/MIT |
+| daachorse | 3.0.3 | MIT OR Apache-2.0 |
+| darling | 0.20.11 | MIT |
+| darling_core | 0.20.11 | MIT |
+| darling_macro | 0.20.11 | MIT |
+| dary_heap | 0.3.9 | MIT OR Apache-2.0 |
 | derive_arbitrary | 1.5.0 | MIT OR Apache-2.0 |
+| derive_builder | 0.20.2 | MIT OR Apache-2.0 |
+| derive_builder_core | 0.20.2 | MIT OR Apache-2.0 |
+| derive_builder_macro | 0.20.2 | MIT OR Apache-2.0 |
 | derive_more | 0.99.20 | MIT |
 | digest | 0.10.7 | MIT OR Apache-2.0 |
 | displaydoc | 0.2.7 | MIT OR Apache-2.0 |
@@ -76,16 +87,21 @@ Generated from locked Cargo metadata with all features. Includes host, optional,
 | enumflags2_derive | 0.7.12 | MIT OR Apache-2.0 |
 | equivalent | 1.0.3 | Apache-2.0 OR MIT |
 | errno | 0.3.15 | MIT OR Apache-2.0 |
+| esaxx-rs | 0.1.10 | Apache-2.0 |
 | euclid | 0.20.14 | MIT / Apache-2.0 |
 | fallible-iterator | 0.3.0 | MIT/Apache-2.0 |
 | fallible-streaming-iterator | 0.1.9 | MIT/Apache-2.0 |
 | fancy-regex | 0.14.0 | MIT |
+| fancy-regex | 0.17.0 | MIT |
+| fastembed | 7.8.0 | Apache-2.0 |
 | fastrand | 2.5.0 | Apache-2.0 OR MIT |
 | find-msvc-tools | 0.1.15 | MIT OR Apache-2.0 |
 | find_cuda_helper | 0.2.0 | MIT OR Apache-2.0 |
 | fixedbitset | 0.5.9 | MIT OR Apache-2.0 |
 | flate2 | 1.1.11 | MIT OR Apache-2.0 |
+| fnv | 1.0.7 | Apache-2.0 / MIT |
 | foldhash | 0.1.5 | Zlib |
+| foldhash | 0.2.0 | Zlib |
 | form_urlencoded | 1.2.3 | MIT OR Apache-2.0 |
 | fs-err | 2.11.0 | MIT/Apache-2.0 |
 | futf | 0.1.5 | MIT / Apache-2.0 |
@@ -100,6 +116,7 @@ Generated from locked Cargo metadata with all features. Includes host, optional,
 | glob | 0.3.4 | MIT OR Apache-2.0 |
 | goblin | 0.8.2 | MIT |
 | hashbrown | 0.15.5 | MIT OR Apache-2.0 |
+| hashbrown | 0.16.1 | MIT OR Apache-2.0 |
 | hashbrown | 0.17.1 | MIT OR Apache-2.0 |
 | hashlink | 0.10.0 | MIT OR Apache-2.0 |
 | heck | 0.5.0 | MIT OR Apache-2.0 |
@@ -112,6 +129,7 @@ Generated from locked Cargo metadata with all features. Includes host, optional,
 | icu_properties | 2.4.0 | Unicode-3.0 |
 | icu_properties_data | 2.4.0 | Unicode-3.0 |
 | icu_provider | 2.4.0 | Unicode-3.0 |
+| ident_case | 1.0.1 | MIT/Apache-2.0 |
 | idna | 1.1.0 | MIT OR Apache-2.0 |
 | idna_adapter | 1.2.2 | Apache-2.0 OR MIT |
 | im-identifiers | 0.2.0 | MIT |
@@ -127,6 +145,7 @@ Generated from locked Cargo metadata with all features. Includes host, optional,
 | levenshtein | 1.0.5 | MIT |
 | libc | 0.2.191 | MIT OR Apache-2.0 |
 | libloading | 0.8.9 | ISC |
+| libloading | 0.9.1 | ISC |
 | libsqlite3-sys | 0.35.0 | MIT |
 | linux-raw-sys | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | litemap | 0.8.3 | Unicode-3.0 |
@@ -136,24 +155,36 @@ Generated from locked Cargo metadata with all features. Includes host, optional,
 | log | 0.4.35 | MIT OR Apache-2.0 |
 | lopdf | 0.42.0 | MIT |
 | mac | 0.1.1 | MIT/Apache-2.0 |
+| macro_rules_attribute | 0.2.3 | Apache-2.0 OR MIT OR Zlib |
+| macro_rules_attribute-proc_macro | 0.2.3 | Apache-2.0 OR MIT OR Zlib |
 | markup5ever | 0.14.1 | MIT OR Apache-2.0 |
 | match_token | 0.1.0 | MIT OR Apache-2.0 |
 | matchgen | 0.4.0 | MIT OR Apache-2.0 |
+| matrixmultiply | 0.3.11 | MIT/Apache-2.0 |
 | md-5 | 0.10.6 | MIT OR Apache-2.0 |
 | memchr | 2.8.3 | Unlicense OR MIT |
 | memmap2 | 0.9.12 | MIT OR Apache-2.0 |
 | minimal-lexical | 0.2.1 | MIT/Apache-2.0 |
 | miniz_oxide | 0.9.1 | MIT OR Zlib OR Apache-2.0 |
+| monostate | 0.1.18 | MIT OR Apache-2.0 |
+| monostate-impl | 0.1.18 | MIT OR Apache-2.0 |
 | multiversion_no_op | 1.0.0 | Apache-2.0 OR MIT |
+| ndarray | 0.17.2 | MIT OR Apache-2.0 |
 | new_debug_unreachable | 1.0.6 | MIT |
 | nix | 0.32.0 | MIT |
 | nom | 7.1.3 | MIT |
 | nom | 8.0.0 | MIT |
+| num-complex | 0.4.6 | MIT OR Apache-2.0 |
+| num-integer | 0.1.47 | MIT OR Apache-2.0 |
 | num-traits | 0.2.19 | MIT OR Apache-2.0 |
 | once_cell | 1.21.4 | MIT OR Apache-2.0 |
+| ort | 2.0.0-rc.15 | MIT OR Apache-2.0 |
+| ort-sys | 2.0.0-rc.15 | MIT OR Apache-2.0 |
 | parking_lot | 0.12.5 | MIT OR Apache-2.0 |
 | parking_lot_core | 0.9.12 | MIT OR Apache-2.0 |
+| paste | 1.0.15 | MIT OR Apache-2.0 |
 | pastey | 0.1.1 | MIT OR Apache-2.0 |
+| pastey | 0.2.3 | MIT OR Apache-2.0 |
 | pdf-extract | 0.12.1 | MIT |
 | percent-encoding | 2.3.2 | MIT OR Apache-2.0 |
 | petgraph | 0.8.3 | MIT OR Apache-2.0 |
@@ -166,8 +197,11 @@ Generated from locked Cargo metadata with all features. Includes host, optional,
 | pkg-config | 0.3.34 | MIT OR Apache-2.0 |
 | plain | 0.2.3 | MIT/Apache-2.0 |
 | pom | 1.1.0 | MIT |
+| portable-atomic | 1.15.0 | Apache-2.0 OR MIT |
+| portable-atomic-util | 0.2.8 | Apache-2.0 OR MIT |
 | postscript | 0.14.1 | Apache-2.0/MIT |
 | potential_utf | 0.1.6 | Unicode-3.0 |
+| ppv-lite86 | 0.2.21 | MIT OR Apache-2.0 |
 | precomputed-hash | 0.1.1 | MIT |
 | prettyplease | 0.2.37 | MIT OR Apache-2.0 |
 | proc-macro2 | 1.0.107 | MIT OR Apache-2.0 |
@@ -179,10 +213,15 @@ Generated from locked Cargo metadata with all features. Includes host, optional,
 | rake | 0.3.6 | MIT/Apache-2.0 |
 | rand | 0.10.4 | MIT OR Apache-2.0 |
 | rand | 0.8.8 | MIT OR Apache-2.0 |
+| rand | 0.9.5 | MIT OR Apache-2.0 |
+| rand_chacha | 0.9.0 | MIT OR Apache-2.0 |
 | rand_core | 0.10.1 | MIT OR Apache-2.0 |
 | rand_core | 0.6.4 | MIT OR Apache-2.0 |
+| rand_core | 0.9.5 | MIT OR Apache-2.0 |
 | rangemap | 1.8.0 | MIT/Apache-2.0 |
+| rawpointer | 0.2.1 | MIT/Apache-2.0 |
 | rayon | 1.12.0 | MIT OR Apache-2.0 |
+| rayon-cond | 0.4.0 | Apache-2.0/MIT |
 | rayon-core | 1.13.0 | MIT OR Apache-2.0 |
 | rbook | 0.7.13 | Apache-2.0 |
 | redox_syscall | 0.5.18 | MIT |
@@ -196,6 +235,7 @@ Generated from locked Cargo metadata with all features. Includes host, optional,
 | rustix | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | rustversion | 1.0.23 | MIT OR Apache-2.0 |
 | ryu | 1.0.23 | Apache-2.0 OR BSL-1.0 |
+| safetensors | 0.8.0 | Apache-2.0 |
 | same-file | 1.0.6 | Unlicense/MIT |
 | scopeguard | 1.2.0 | MIT OR Apache-2.0 |
 | scraper | 0.22.0 | ISC |
@@ -219,6 +259,7 @@ Generated from locked Cargo metadata with all features. Includes host, optional,
 | slab | 0.4.12 | MIT |
 | smallvec | 1.16.6 | MIT OR Apache-2.0 |
 | smawk | 0.3.3 | MIT |
+| spm_precompiled | 0.1.4 | Apache-2.0 |
 | stable_deref_trait | 1.2.1 | MIT OR Apache-2.0 |
 | static_assertions | 1.1.0 | MIT OR Apache-2.0 |
 | stop-words | 0.10.1 | MIT OR Apache-2.0 |
@@ -239,6 +280,7 @@ Generated from locked Cargo metadata with all features. Includes host, optional,
 | thiserror-impl | 2.0.21 | MIT OR Apache-2.0 |
 | tinystr | 0.8.5 | Unicode-3.0 |
 | tinyvec | 1.13.3 | Zlib OR Apache-2.0 OR MIT |
+| tokenizers | 0.23.2 | Apache-2.0 |
 | toml | 0.5.11 | MIT/Apache-2.0 |
 | tracing | 0.1.44 | MIT |
 | tracing-attributes | 0.1.31 | MIT |
@@ -251,9 +293,11 @@ Generated from locked Cargo metadata with all features. Includes host, optional,
 | unicode-bidi | 0.3.18 | MIT OR Apache-2.0 |
 | unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 |
 | unicode-normalization | 0.1.26 | (MIT OR Apache-2.0) AND Unicode-3.0 |
+| unicode-normalization-alignments | 0.1.12 | MIT/Apache-2.0 |
 | unicode-properties | 0.1.5 | (MIT OR Apache-2.0) AND Unicode-3.0 |
 | unicode-segmentation | 1.12.0 | MIT OR Apache-2.0 |
 | unicode-width | 0.2.3 | MIT OR Apache-2.0 |
+| unicode_categories | 0.1.1 | MIT OR Apache-2.0 |
 | uniffi | 0.29.4 | MPL-2.0 |
 | uniffi_bindgen | 0.29.4 | MPL-2.0 |
 | uniffi_core | 0.29.4 | MPL-2.0 |
@@ -290,6 +334,8 @@ Generated from locked Cargo metadata with all features. Includes host, optional,
 | yake-rust | 1.0.3 | MIT |
 | yoke | 0.8.4 | Unicode-3.0 |
 | yoke-derive | 0.8.4 | Unicode-3.0 |
+| zerocopy | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT |
+| zerocopy-derive | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT |
 | zerofrom | 0.1.8 | Unicode-3.0 |
 | zerofrom-derive | 0.1.8 | Unicode-3.0 |
 | zeroize | 1.9.2 | Apache-2.0 OR MIT |

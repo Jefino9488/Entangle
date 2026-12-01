@@ -3,6 +3,7 @@ package dev.entangle.app.data
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import dev.entangle.app.domain.AssistantAnswer
 import dev.entangle.app.domain.BibliographicReference
@@ -16,7 +17,6 @@ import dev.entangle.app.domain.DocumentIngestionProcessor
 import dev.entangle.app.domain.DocumentIngestionProgress
 import dev.entangle.app.domain.DocumentRepository
 import dev.entangle.app.domain.DocumentSection
-import dev.entangle.app.domain.EmbeddingStats
 import dev.entangle.app.domain.GroupedReferences
 import dev.entangle.app.domain.KnowledgeCatalog
 import dev.entangle.app.domain.KnowledgeConcept
@@ -45,6 +45,8 @@ import dev.entangle.app.domain.TerminologyMapping
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import uniffi.entangle_android.AnnotationRecord
 import uniffi.entangle_android.BibliographicReferenceRecord
@@ -52,7 +54,6 @@ import uniffi.entangle_android.ConceptEquivalenceRecord
 import uniffi.entangle_android.ConceptIdentityRecord
 import uniffi.entangle_android.ConceptRecord
 import uniffi.entangle_android.DocumentIdentifierRecord
-import uniffi.entangle_android.EmbeddingStatsRecord
 import uniffi.entangle_android.Engine
 import uniffi.entangle_android.EngineStatus
 import uniffi.entangle_android.GraphEdgeSummaryRecord
@@ -64,6 +65,7 @@ import uniffi.entangle_android.ResearchTrailRecord
 import uniffi.entangle_android.ResearchTrailStepRecord
 import uniffi.entangle_android.RetrievalWeightsRecord
 import uniffi.entangle_android.ScoreBreakdownRecord
+import uniffi.entangle_android.SemanticProgressRecord
 import uniffi.entangle_android.TerminologyMappingRecord
 import uniffi.entangle_android.generateLocalAnswer
 import uniffi.entangle_android.validateLocalModel
@@ -638,6 +640,10 @@ class LocalLibraryRepository internal constructor(
         }
 
     companion object {
+        private val semanticControls = Mutex()
+        private const val SEMANTIC_THREADS = 3
+        private const val MAX_EMBEDDING_ARCHIVE_BYTES = 192L * 1024 * 1024
+
         private val engineCache = ConcurrentHashMap<String, Engine>()
 
         internal fun sharedEngine(dbPath: String): Engine =
@@ -831,20 +837,113 @@ class LocalLibraryRepository internal constructor(
             engine.importBibliography(documentId, rawBibliography).toInt()
         }
 
-    suspend fun embedPassagesWithGguf(
-        modelPath: String,
-        modelId: String,
-        documentId: String? = null,
-        limit: Int = 64,
-    ): Int =
+    suspend fun semanticProgress(): SemanticProgressRecord = withContext(Dispatchers.IO) { engine.semanticProgress() }
+
+    suspend fun importSemanticModel(uri: Uri) =
         withContext(Dispatchers.IO) {
-            engine.embedPassagesWithGguf(modelPath, modelId, documentId, limit.coerceAtLeast(1).toUInt()).toInt()
+            val archive = File.createTempFile("embedding-", ".zip", context.cacheDir)
+            try {
+                val input = requireNotNull(context.contentResolver.openInputStream(uri)) { "Could not open the model ZIP" }
+                input.use {
+                    archive.outputStream().use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        var total = 0L
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            total += count
+                            require(total <= MAX_EMBEDDING_ARCHIVE_BYTES) { "Model ZIP exceeds the 192 MiB package limit" }
+                            output.write(buffer, 0, count)
+                        }
+                    }
+                }
+                semanticControls.withLock {
+                    val old = engine.semanticProgress().model?.fingerprint
+                    val selected = engine.importSemanticModel(archive.absolutePath)
+                    if (old != null && old != selected) {
+                        SemanticIndexWorker.cancel(context, old)
+                        val progress = engine.semanticProgress()
+                        if (progress.model?.autoIndex == true && progress.embeddedPassages < progress.totalPassages) {
+                            SemanticIndexWorker.enqueue(context, selected, followUp = false, skipComplete = true)
+                        }
+                    }
+                }
+            } finally {
+                archive.delete()
+            }
         }
 
-    suspend fun embeddingStats(): EmbeddingStats =
+    suspend fun removeSemanticModel() =
         withContext(Dispatchers.IO) {
-            engine.embeddingStats().toDomain()
+            semanticControls.withLock {
+                val old = engine.semanticProgress().model?.fingerprint
+                engine.removeSemanticModel()
+                if (old != null) SemanticIndexWorker.cancel(context, old)
+            }
         }
+
+    suspend fun startSemanticIndex() =
+        withContext(Dispatchers.IO) {
+            semanticControls.withLock {
+                val model = engine.semanticProgress().model ?: error("Import a model to start semantic indexing")
+                check(model.filesAvailable) { "Model files are missing. Import the bundle again." }
+                if (engine.setSemanticAutoIndex(model.fingerprint, true)) {
+                    SemanticIndexWorker.enqueue(context, model.fingerprint, followUp = false, skipComplete = false)
+                }
+            }
+        }
+
+    suspend fun pauseSemanticIndex() =
+        withContext(Dispatchers.IO) {
+            semanticControls.withLock {
+                val model = engine.semanticProgress().model ?: return@withLock
+                engine.setSemanticAutoIndex(model.fingerprint, false)
+                SemanticIndexWorker.cancel(context, model.fingerprint)
+            }
+        }
+
+    suspend fun scheduleSemanticIndexIfNeeded(followUp: Boolean) =
+        withContext(Dispatchers.IO) {
+            semanticControls.withLock {
+                val progress = engine.semanticProgress()
+                val model = progress.model ?: return@withLock
+                if (model.autoIndex && model.lastError == null && progress.embeddedPassages < progress.totalPassages) {
+                    SemanticIndexWorker.enqueue(context, model.fingerprint, followUp, skipComplete = true)
+                }
+            }
+        }
+
+    suspend fun recordSemanticIndexError(
+        fingerprint: String,
+        message: String,
+    ) = withContext(Dispatchers.IO) { engine.setSemanticIndexError(fingerprint, message) }
+
+    suspend fun runSemanticIndex(
+        fingerprint: String,
+        publish: suspend (SemanticProgressRecord) -> Unit,
+    ) = withContext(Dispatchers.IO) {
+        val index = engine.openSemanticIndex(fingerprint, SEMANTIC_THREADS.toUInt()) ?: return@withContext
+        try {
+            suspend fun publishSelectedModel() {
+                val progress = engine.semanticProgress()
+                if (progress.model?.fingerprint == fingerprint) publish(progress)
+            }
+            var lastUpdate = SystemClock.elapsedRealtime()
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                if (!index.advance()) break
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastUpdate >= 1_500) {
+                    publishSelectedModel()
+                    lastUpdate = now
+                }
+            }
+            publishSelectedModel()
+        } finally {
+            index.destroy()
+        }
+    }
 
     suspend fun retrievalWeights(profileKey: String = "default"): RetrievalWeights =
         withContext(Dispatchers.IO) {
@@ -1014,6 +1113,7 @@ private fun GroupedReferencesRecord.toDomain() =
         sameConcept = sameConcept.map(ReferenceRecord::toDomain),
         similarMeaning = similarMeaning.map(ReferenceRecord::toDomain),
         samePhrase = samePhrase.map(ReferenceRecord::toDomain),
+        lexicalMatches = lexicalMatches.map(ReferenceRecord::toDomain),
         bibliographic = bibliographic.map(ReferenceRecord::toDomain),
     )
 
@@ -1060,14 +1160,6 @@ private fun BibliographicReferenceRecord.toDomain() =
         targetDocumentTitle = targetDocumentTitle,
         matchMethod = matchMethod,
         matchConfidence = matchConfidence,
-    )
-
-private fun EmbeddingStatsRecord.toDomain() =
-    EmbeddingStats(
-        totalPassages = totalPassages.toInt(),
-        embeddedPassages = embeddedPassages.toInt(),
-        neuralPassages = neuralPassages.toInt(),
-        activeModelId = activeModelId,
     )
 
 private fun RetrievalWeightsRecord.toDomain() = RetrievalWeights(profileKey, lexicalWeight, conceptWeight, relationWeight, vectorWeight)

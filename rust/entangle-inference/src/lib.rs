@@ -2,6 +2,9 @@
 //!
 //! The runtime is a backend implementation, not a source of research evidence. Android
 //! supplies retrieved, numbered passages and retains their citations separately.
+mod embedding;
+pub use embedding::{EmbeddingBundle, EmbeddingError, EmbeddingSession};
+
 use llama_cpp_2::context::params::LlamaContextParams;
 use llama_cpp_2::llama_backend::LlamaBackend;
 use llama_cpp_2::llama_batch::LlamaBatch;

@@ -114,6 +114,7 @@ pub struct GroupedReferences {
     pub same_concept: Vec<Reference>,
     pub similar_meaning: Vec<Reference>,
     pub same_phrase: Vec<Reference>,
+    pub lexical_matches: Vec<Reference>,
     pub bibliographic: Vec<Reference>,
 }
 

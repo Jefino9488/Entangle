@@ -274,6 +274,7 @@ fun ReferencePanel(
                                     ConnectionGroup.SAME_CONCEPT to grouped.sameConcept,
                                     ConnectionGroup.SIMILAR_MEANING to grouped.similarMeaning,
                                     ConnectionGroup.SAME_PHRASE to grouped.samePhrase,
+                                    ConnectionGroup.LEXICAL to grouped.lexicalMatches,
                                     ConnectionGroup.BIBLIOGRAPHIC to grouped.bibliographic,
                                 ).filter { it.second.isNotEmpty() }
                             } else {

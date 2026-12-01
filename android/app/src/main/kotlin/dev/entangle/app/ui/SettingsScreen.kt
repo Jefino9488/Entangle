@@ -1,5 +1,8 @@
 package dev.entangle.app.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -32,6 +35,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -50,10 +54,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.work.WorkInfo
 import dev.entangle.app.core.AppState
 import dev.entangle.app.core.EntangleViewModel
 import dev.entangle.app.diagnostics.DebugDiagnosticsSettingsSection
@@ -254,7 +261,11 @@ internal fun SettingsScreen(
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             ) {
                 Column(
-                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 650.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text("Knowledge & Retrieval Engine", style = MaterialTheme.typography.titleLarge)
@@ -278,24 +289,7 @@ internal fun SettingsScreen(
                         Text(notice, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                     }
                     HorizontalDivider()
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Semantic embeddings", style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                "${state.embeddingStats.neuralPassages}/${state.embeddingStats.totalPassages} neural · " +
-                                    "${state.embeddingStats.embeddedPassages} total indexed",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        if (state.model != null) {
-                            TextButton(
-                                onClick = { viewModel.indexPassagesWithGgufEmbeddings() },
-                                enabled = !state.embeddingRunning,
-                                modifier = Modifier.testTag("indexGgufEmbeddingsButton"),
-                            ) { Text(if (state.embeddingRunning) "Indexing…" else "Index GGUF") }
-                        }
-                    }
+                    SemanticIndexSettings(state, viewModel)
                     val weights = state.retrievalWeights
                     Text(
                         "Hybrid ranking · L ${"%.2f".format(weights.lexicalWeight)} · " +
@@ -413,11 +407,14 @@ internal fun SettingsScreen(
                 SettingsRow(
                     icon = Icons.Default.Build,
                     title = "Terminology & Embeddings",
-                    subtitle = "${state.terminologyEntryCount} glossary entries · ${state.embeddingStats.neuralPassages} neural vectors",
+                    subtitle =
+                        "${state.terminologyEntryCount} glossary entries · " +
+                            "${state.semanticProgress?.embeddedPassages ?: 0u} embedded passages",
                     onClick = {
                         haptics.tap()
                         activeSheet = "retrieval"
                     },
+                    tag = "settingsTerminology",
                 )
                 HorizontalDivider(Modifier.padding(start = 56.dp))
                 SettingsRow(
@@ -557,5 +554,127 @@ private fun SettingSwitch(
             Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Switch(enabled, onChange, modifier = Modifier.testTag(title))
+    }
+}
+
+@Composable
+private fun SemanticIndexSettings(
+    state: AppState,
+    viewModel: EntangleViewModel,
+) {
+    val context = LocalContext.current
+    val picker =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            uri?.let(viewModel::importSemanticModel)
+        }
+    val notifications =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+            viewModel.startSemanticIndex()
+        }
+    SemanticIndexSection(
+        progress = state.semanticProgress,
+        workState = state.semanticWork,
+        busy = state.semanticModelBusy,
+        actionError = state.semanticActionError,
+        onImport = { picker.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
+        onRemove = viewModel::removeSemanticModel,
+        onStart = {
+            if (Build.VERSION.SDK_INT >= 33 &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                viewModel.startSemanticIndex()
+            }
+        },
+        onPause = viewModel::pauseSemanticIndex,
+    )
+}
+
+@Composable
+internal fun SemanticIndexSection(
+    progress: uniffi.entangle_android.SemanticProgressRecord?,
+    workState: WorkInfo.State?,
+    busy: Boolean,
+    actionError: String?,
+    onImport: () -> Unit,
+    onRemove: () -> Unit,
+    onStart: () -> Unit,
+    onPause: () -> Unit,
+) {
+    val model = progress?.model
+    val working = workState != null && model?.autoIndex == true
+    val total = progress?.totalPassages ?: 0u
+    val embedded = progress?.embeddedPassages ?: 0u
+    val fraction = if (total == 0u) 0f else (embedded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+    val modelStatus =
+        when {
+            model == null -> "No model imported"
+            !model.filesAvailable -> "Model files missing"
+            else -> "Ready"
+        }
+    val indexStatus =
+        when {
+            workState == WorkInfo.State.RUNNING && working -> "Indexing"
+            working -> "Queued"
+            model?.lastError != null -> "Indexing failed"
+            model == null || embedded == 0u && !model.autoIndex -> "Waiting to start"
+            total == embedded && total != 0u -> "Complete"
+            !model.autoIndex -> "Paused"
+            else -> "Ready to resume"
+        }
+    Text("Semantic indexing", style = MaterialTheme.typography.titleSmall)
+    if (model != null) Text("${model.modelId} · ${model.modelVersion}", style = MaterialTheme.typography.bodyMedium)
+    Text(modelStatus, style = MaterialTheme.typography.bodySmall)
+    if (model != null) {
+        Text("$indexStatus · $embedded of $total passages · ${(fraction * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
+        LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+    }
+    (actionError ?: model?.lastError)?.let { error ->
+        Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(
+            onClick = onImport,
+            enabled = !busy,
+            modifier = Modifier.testTag("importSemanticModelButton"),
+        ) {
+            Text(
+                if (busy) {
+                    "Working…"
+                } else if (model == null) {
+                    "Import ZIP"
+                } else {
+                    "Replace ZIP"
+                },
+            )
+        }
+        if (model != null) {
+            TextButton(onClick = onRemove, enabled = !busy) { Text("Remove model") }
+        }
+    }
+    if (model != null) {
+        if (working) {
+            TextButton(
+                onClick = onPause,
+                enabled = !busy,
+                modifier = Modifier.testTag("cancelSemanticIndexButton"),
+            ) { Text("Cancel indexing") }
+        } else {
+            Button(
+                onClick = onStart,
+                enabled = model.filesAvailable && !busy,
+                modifier = Modifier.testTag("startSemanticIndexButton"),
+            ) {
+                Text(
+                    when {
+                        total != 0u && total == embedded -> "Check index"
+                        embedded != 0u || model.lastError != null -> "Resume indexing"
+                        else -> "Start indexing"
+                    },
+                )
+            }
+        }
     }
 }

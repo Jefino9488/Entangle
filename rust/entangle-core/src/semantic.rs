@@ -238,14 +238,20 @@ pub(crate) fn semantic_similar_passages(
     other_books_only: bool,
     limit: usize,
 ) -> Result<Vec<SemanticHit>, CoreError> {
+    if let Some(hits) =
+        crate::semantic_index::dense_hits(conn, source, other_books_only, limit, 0.42)?
+    {
+        return Ok(hits);
+    }
     if source.text.split_whitespace().count() < 4 {
         return Ok(Vec::new());
     }
 
+    let selected = crate::semantic_index::onnx_selected(conn)?;
     let source_neural = conn
         .query_row(
-            "SELECT model_id, vector_blob FROM passage_embeddings WHERE passage_id = ?1 AND is_neural = 1",
-            [&source.id],
+            "SELECT model_id, vector_blob FROM passage_embeddings WHERE passage_id = ?1 AND is_neural = 1 AND NOT ?2",
+            params![source.id, selected],
             |r| Ok((r.get::<_, String>(0)?, decode_f32_le(&r.get::<_, Vec<u8>>(1)?))),
         )
         .optional()?;
@@ -275,36 +281,10 @@ pub(crate) fn semantic_similar_passages(
         }
     }
 
-    let terms = relevance::surface_terms(&source.text);
-    if terms.is_empty() {
+    let expression = bm25_expression(conn, &source.text, 20)?;
+    if expression.is_empty() {
         return Ok(Vec::new());
     }
-    let mut vocabulary = conn.prepare_cached("SELECT doc FROM passage_terms WHERE term=?1")?;
-    let mut ranked_terms = Vec::with_capacity(terms.len());
-    for (stem, word) in &terms {
-        let df = vocabulary
-            .query_row([word], |r| r.get::<_, u32>(0))
-            .optional()?
-            .unwrap_or(0);
-        // Terms seen across multiple passages help BM25 discriminate. Keep inflected
-        // forms and prefix matches available even if the exact form occurs only once.
-        ranked_terms.push((df < 2, df, stem, word));
-    }
-    ranked_terms.sort_unstable();
-    let expression = ranked_terms
-        .iter()
-        .take(20)
-        .map(|(_, _, stem, word)| {
-            let stem = stem.replace('"', "");
-            let word = word.replace('"', "");
-            if stem == word {
-                format!("\"{word}\"*")
-            } else {
-                format!("(\"{word}\" OR \"{stem}\"*)")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" OR ");
 
     let mut stmt = conn.prepare_cached(
         "WITH candidates AS MATERIALIZED (
@@ -355,7 +335,44 @@ pub(crate) fn semantic_similar_passages(
     hydrate_semantic_hits(conn, hits, limit, DISTRIBUTIONAL_MODEL_ID, false)
 }
 
-fn hydrate_semantic_hits(
+pub(crate) fn bm25_expression(
+    conn: &Connection,
+    text: &str,
+    limit: usize,
+) -> Result<String, CoreError> {
+    let terms = relevance::surface_terms(text);
+    if terms.is_empty() {
+        return Ok(String::new());
+    }
+    let mut vocabulary = conn.prepare_cached("SELECT doc FROM passage_terms WHERE term=?1")?;
+    let mut ranked_terms = Vec::with_capacity(terms.len());
+    for (stem, word) in &terms {
+        let df = vocabulary
+            .query_row([word], |r| r.get::<_, u32>(0))
+            .optional()?
+            .unwrap_or(0);
+        // Terms seen across multiple passages help BM25 discriminate. Keep inflected
+        // forms and prefix matches available even if the exact form occurs only once.
+        ranked_terms.push((df < 2, df, stem, word));
+    }
+    ranked_terms.sort_unstable();
+    Ok(ranked_terms
+        .iter()
+        .take(limit)
+        .map(|(_, _, stem, word)| {
+            let stem = stem.replace('"', "");
+            let word = word.replace('"', "");
+            if stem == word {
+                format!("\"{word}\"*")
+            } else {
+                format!("(\"{word}\" OR \"{stem}\"*)")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" OR "))
+}
+
+pub(crate) fn hydrate_semantic_hits(
     conn: &Connection,
     mut scored: Vec<(String, f64, f64)>,
     limit: usize,
@@ -390,7 +407,8 @@ pub(crate) fn pairwise_vector_similarity(
     let pair: Option<(Vec<f32>, Vec<f32>)> = (|| -> rusqlite::Result<Option<(Vec<f32>, Vec<f32>)>> {
         let s_row = conn
             .query_row(
-                "SELECT model_id, is_neural, vector_blob FROM passage_embeddings WHERE passage_id = ?1",
+                "SELECT model_id, is_neural, vector_blob FROM passage_embeddings WHERE passage_id = ?1
+                 AND (is_neural=0 OR NOT EXISTS(SELECT 1 FROM semantic_model))",
                 [&source.id],
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, i32>(1)?, r.get::<_, Vec<u8>>(2)?)),
             )
@@ -466,30 +484,6 @@ impl Store {
         )?;
         self.invalidate_caches();
         Ok(())
-    }
-
-    pub fn passages_needing_neural_embedding(
-        &self,
-        model_id: &str,
-        document_id: Option<&str>,
-        limit: u32,
-    ) -> Result<Vec<(String, String)>, CoreError> {
-        let mut stmt = self.connection.prepare(
-            "SELECT p.id, p.text
-             FROM passages p
-             JOIN document_editions e ON e.id = p.edition_id
-             WHERE (?2 IS NULL OR e.document_id = ?2)
-               AND NOT EXISTS (
-                   SELECT 1 FROM passage_embeddings pe
-                   WHERE pe.passage_id = p.id AND pe.is_neural = 1 AND pe.model_id = ?1
-               )
-             ORDER BY p.ordinal ASC
-             LIMIT ?3",
-        )?;
-        let rows = stmt.query_map(params![model_id, document_id, limit.clamp(1, 256)], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        })?;
-        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     pub fn embedding_stats(&self) -> Result<EmbeddingStats, CoreError> {

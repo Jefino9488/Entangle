@@ -269,7 +269,7 @@ fn migration_preserves_foundation_documents_and_unknown_schema_is_rejected() {
     old.execute_batch("INSERT INTO documents(id,title,local_path,media_type) VALUES ('d','Original','/original','text/plain'); INSERT INTO document_editions(id,document_id) VALUES ('d:initial','d'); INSERT INTO reading_positions(document_id,page_index,scroll_offset) VALUES ('d',8,321);").unwrap();
     drop(old);
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, 11);
+    assert_eq!(store.status().unwrap().schema_version, 12);
     assert_eq!(store.documents().unwrap()[0].scroll_offset, 321);
     let future = Connection::open(dir.path().join("future.sqlite")).unwrap();
     future.execute_batch("PRAGMA user_version=99;").unwrap();
@@ -290,7 +290,7 @@ fn concurrent_first_opens_migrate_the_same_database_once() {
                 scope.spawn(|| {
                     barrier.wait();
                     let store = Store::open(&path).unwrap();
-                    assert_eq!(store.status().unwrap().schema_version, 11);
+                    assert_eq!(store.status().unwrap().schema_version, 12);
                 })
             })
             .collect();
@@ -787,6 +787,9 @@ fn upgrading_and_backfilling_assertions_preserves_passages_and_annotations() {
          DROP TABLE connection_feedback;
          DROP INDEX passages_assertion_version;
          ALTER TABLE passages DROP COLUMN assertion_index_version;
+         DROP TRIGGER semantic_vector_text_update;
+         DROP TABLE semantic_vectors;
+         DROP TABLE semantic_model;
          PRAGMA user_version=7;",
         )
         .unwrap();
@@ -798,7 +801,7 @@ fn upgrading_and_backfilling_assertions_preserves_passages_and_annotations() {
     drop(store);
 
     let mut upgraded = Store::open(&db).unwrap();
-    assert_eq!(upgraded.status().unwrap().schema_version, 11);
+    assert_eq!(upgraded.status().unwrap().schema_version, 12);
     assert_eq!(upgraded.backfill_passage_assertions(1).unwrap(), 1);
     assert_eq!(upgraded.backfill_passage_assertions(1).unwrap(), 0);
     assert_eq!(
@@ -909,7 +912,7 @@ fn migration_v5_to_v6_preserves_existing_graph_and_populates_defaults() {
     drop(old);
 
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, 11);
+    assert_eq!(store.status().unwrap().schema_version, 12);
     assert_eq!(store.graph("c:solar flares").unwrap().len(), 1);
 
     let assertions = store
@@ -2394,6 +2397,9 @@ fn schema_v10_refresh_restores_distinct_claims_and_preserves_reviewed_rows() {
          ALTER TABLE passages RENAME COLUMN assertion_index_version TO assertions_indexed;
          UPDATE passages SET assertions_indexed=1;
          CREATE INDEX passages_needing_assertions ON passages(id) WHERE assertions_indexed=0;
+         DROP TRIGGER semantic_vector_text_update;
+         DROP TABLE semantic_vectors;
+         DROP TABLE semantic_model;
          PRAGMA user_version=10;",
         )
         .unwrap();
@@ -2561,7 +2567,7 @@ fn populated_schema_v9_gains_current_assertions_and_embeddings() {
     drop(legacy);
 
     let mut store = Store::open(&db).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, 11);
+    assert_eq!(store.status().unwrap().schema_version, 12);
     assert_eq!(store.backfill_passage_assertions(32).unwrap(), 1);
     assert_eq!(
         store.passages("book", None).unwrap()[0].id,
@@ -2576,4 +2582,234 @@ fn populated_schema_v9_gains_current_assertions_and_embeddings() {
         claims[0].evidence[0].excerpt_quote,
         "The cerebellum controls muscle activity."
     );
+}
+
+#[test]
+fn semantic_index_resumes_batches_repairs_corruption_and_isolates_models() {
+    let dir = tempfile::tempdir().unwrap();
+    let database = dir.path().join("semantic.sqlite");
+    let mut store = Store::open(&database).unwrap();
+    let source_text = "The radial nerve travels inside the spiral groove on the posterior surface.";
+    register(&mut store, dir.path(), "source", source_text);
+    register(
+        &mut store,
+        dir.path(),
+        "cross",
+        &"The spiral groove carries the radial nerve across the posterior surface.\n\n".repeat(140),
+    );
+    for id in ["source", "cross"] {
+        finish(&mut store, id);
+    }
+    let source = store.passages("source", None).unwrap().remove(0).id;
+    let target = store.passages("cross", None).unwrap().remove(0).id;
+    let fingerprint = "1".repeat(64);
+    store
+        .select_semantic_model(&fingerprint, "MiniLM", "test", 2)
+        .unwrap();
+    let model = store.semantic_model().unwrap().unwrap();
+    assert!(store.dense_neighbors(&source, true, 5).unwrap().is_empty());
+    assert!(store
+        .grouped_passage_relations(&source, true, 5)
+        .unwrap()
+        .lexical_matches
+        .iter()
+        .any(|r| r.passage.document_id == "cross"));
+    let first = store.semantic_batch(&model, i64::MIN, 3).unwrap();
+    assert_eq!(first.len(), 3);
+    assert!(store
+        .persist_semantic_batch(&model, &first, &vec![vec![f32::NAN, 1.0]; 3])
+        .is_err());
+    assert_eq!(store.semantic_progress().unwrap().embedded_passages, 0);
+    let vectors = first.iter().map(|_| vec![0.6, 0.8]).collect::<Vec<_>>();
+    assert_eq!(
+        store
+            .persist_semantic_batch(&model, &first, &vectors)
+            .unwrap(),
+        3
+    );
+    assert_eq!(
+        store
+            .persist_semantic_batch(&model, &first, &vectors)
+            .unwrap(),
+        0
+    );
+    assert_eq!(store.semantic_progress().unwrap().embedded_passages, 3);
+    drop(store);
+
+    let mut store = Store::open(&database).unwrap();
+    let mut cursor = i64::MIN;
+    loop {
+        let batch = store.semantic_batch(&model, cursor, 7).unwrap();
+        let Some(last) = batch.last() else { break };
+        assert!(batch
+            .iter()
+            .all(|passage| !first.iter().any(|old| old.id == passage.id)));
+        cursor = last.rowid;
+        let vectors = batch.iter().map(|_| vec![0.6, 0.8]).collect::<Vec<_>>();
+        store
+            .persist_semantic_batch(&model, &batch, &vectors)
+            .unwrap();
+    }
+    let full = store.semantic_progress().unwrap();
+    assert!(full.total_passages > 64);
+    assert_eq!(full.embedded_passages, full.total_passages);
+    let ranked = store.dense_neighbors(&source, true, 5).unwrap();
+    assert_eq!(ranked.len(), 5);
+    assert!(ranked
+        .iter()
+        .all(|(p, similarity)| p.document_id == "cross" && *similarity > 0.999));
+    assert!(!store
+        .grouped_passage_relations(&source, true, 5)
+        .unwrap()
+        .similar_meaning
+        .is_empty());
+    store
+        .connection
+        .execute(
+            "UPDATE semantic_vectors SET checksum=checksum+1 WHERE passage_id=?1",
+            [&source],
+        )
+        .unwrap();
+    assert!(store.dense_neighbors(&source, true, 5).unwrap().is_empty());
+    store.repair_semantic_vectors(&model).unwrap();
+    assert_eq!(
+        store.semantic_batch(&model, i64::MIN, 5).unwrap()[0].id,
+        source
+    );
+    store
+        .connection
+        .execute("UPDATE semantic_vectors SET checksum=-1", [])
+        .unwrap();
+    store.repair_semantic_vectors(&model).unwrap();
+    assert_eq!(store.semantic_progress().unwrap().embedded_passages, 0);
+
+    store.remove_document("cross").unwrap();
+    register(
+        &mut store,
+        dir.path(),
+        "new",
+        "A new eligible passage appears here.",
+    );
+    finish(&mut store, "new");
+    assert_eq!(store.semantic_progress().unwrap().total_passages, 2);
+    assert_eq!(store.semantic_progress().unwrap().embedded_passages, 0);
+    assert!(store.set_semantic_auto_index(&fingerprint, true).unwrap());
+    let new_fingerprint = "2".repeat(64);
+    store
+        .select_semantic_model(&new_fingerprint, "MiniLM", "replacement", 2)
+        .unwrap();
+    assert_eq!(
+        store
+            .persist_semantic_batch(&model, &first, &vectors)
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        store
+            .semantic_progress()
+            .unwrap()
+            .model
+            .unwrap()
+            .fingerprint,
+        new_fingerprint
+    );
+    assert!(store.semantic_model().unwrap().unwrap().auto_index);
+    assert!(store.dense_neighbors(&target, true, 5).is_err());
+}
+
+#[test]
+fn migration_from_v11_preserves_data_and_isolates_partial_semantic_coverage() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("v11.sqlite");
+    let mut store = Store::open(&db).unwrap();
+    register(
+        &mut store,
+        dir.path(),
+        "source",
+        "The radial nerve travels in the spiral groove along the posterior humerus.",
+    );
+    register(
+        &mut store,
+        dir.path(),
+        "cross",
+        "The spiral groove of the posterior humerus carries the radial nerve cleanly.",
+    );
+    register(
+        &mut store,
+        dir.path(),
+        "legacy",
+        "Unrelated topic about renal glomerulus filtration.",
+    );
+    for id in ["source", "cross", "legacy"] {
+        finish(&mut store, id);
+    }
+    let source = store.passages("source", None).unwrap().remove(0);
+    let cross = store.passages("cross", None).unwrap().remove(0);
+    let legacy = store.passages("legacy", None).unwrap().remove(0);
+    // Simulate legacy GGUF neural vectors stored in v11 before upgrading to v12.
+    store
+        .store_passage_embedding(&source.id, "legacy-gguf", &[1.0, 0.0, 0.0], true)
+        .unwrap();
+    store
+        .store_passage_embedding(&legacy.id, "legacy-gguf", &[1.0, 0.0, 0.0], true)
+        .unwrap();
+    store
+        .connection
+        .execute_batch(
+            "DROP TRIGGER semantic_vector_text_update;
+             DROP TABLE semantic_vectors;
+             DROP TABLE semantic_model;
+             PRAGMA user_version = 11;",
+        )
+        .unwrap();
+    drop(store);
+
+    let mut store = Store::open(&db).unwrap();
+    assert_eq!(store.status().unwrap().schema_version, 12);
+    assert_eq!(store.documents().unwrap().len(), 3);
+    assert_eq!(store.embedding_stats().unwrap().neural_passages, 2);
+
+    // Selecting an ONNX model suppresses legacy GGUF neural vectors even on partial coverage.
+    let fingerprint = "a".repeat(64);
+    store
+        .select_semantic_model(&fingerprint, "MiniLM", "v1", 2)
+        .unwrap();
+    let model = store.semantic_model().unwrap().unwrap();
+    let cross_batch = vec![crate::SemanticPassage {
+        rowid: 2,
+        id: cross.id.clone(),
+        text: cross.text.clone(),
+    }];
+    assert_eq!(
+        store
+            .persist_semantic_batch(&model, &cross_batch, &[vec![0.6, 0.8]])
+            .unwrap(),
+        1
+    );
+    // Source is not embedded yet: dense_neighbors is empty, and similar_meaning uses lexical projection (not legacy GGUF).
+    assert!(store
+        .dense_neighbors(&source.id, true, 5)
+        .unwrap()
+        .is_empty());
+    let grouped = store
+        .grouped_passage_relations(&source.id, true, 5)
+        .unwrap();
+    assert!(grouped
+        .similar_meaning
+        .iter()
+        .all(|r| r.discovery_channel == "LEXICAL_PROJECTION" && r.passage.document_id != "legacy"));
+    assert!(grouped
+        .lexical_matches
+        .iter()
+        .any(|r| r.passage.document_id == "cross"));
+
+    // Updating passage text invalidates its stored semantic vector via trigger.
+    store
+        .connection
+        .execute(
+            "UPDATE passages SET text = 'Updated passage wording' WHERE id = ?1",
+            [&cross.id],
+        )
+        .unwrap();
+    assert_eq!(store.semantic_progress().unwrap().embedded_passages, 0);
 }

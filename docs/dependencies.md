@@ -13,7 +13,7 @@ Reviewed 2026-11-21. Kotlin/Android dependencies are explicitly versioned or sel
 | AndroidX Browser | 1.9.0 | Apache-2.0 | Custom Tabs for catalogue search and provider-managed downloads |
 | AndroidX Lifecycle | 2.9.4 | Apache-2.0 | ViewModel/SavedStateHandle/flows |
 | AndroidX Navigation | 2.9.4 | Apache-2.0 | Actual library/reader/knowledge/assistant/settings routes |
-| AndroidX WorkManager | 2.10.4 | Apache-2.0 | Checkpointed local ingestion scheduling |
+| AndroidX WorkManager | 2.10.4 | Apache-2.0 | Checkpointed ingestion and foreground semantic indexing |
 | Kotlin coroutines | 1.10.2 | Apache-2.0 | IO calls, cancellation and state observation |
 | JNA Android | 5.17.0 | LGPL-2.1-or-later OR Apache-2.0 | Generated UniFFI transport; Apache alternative |
 | UniFFI | 0.29.4 | MPL-2.0 | Rust/Kotlin boundary; preserve covered-file notices/source availability |
@@ -26,7 +26,11 @@ Reviewed 2026-11-21. Kotlin/Android dependencies are explicitly versioned or sel
 | pulldown-cmark | 0.13.0 | MIT | Markdown parsing |
 | unicode-normalization | 0.1.x resolved in Cargo.lock | MIT OR Apache-2.0 | Canonical concept normalization |
 | llama-cpp-2 / llama-cpp-sys-2 | 0.1.161 | MIT OR Apache-2.0 bindings; llama.cpp MIT | Real optional local GGUF CPU inference on both Android ABIs |
-| tempfile | 3.23.0 | MIT OR Apache-2.0 | Test fixtures and host tooling |
+| FastEmbed-rs | 7.8.0 | Apache-2.0 | Offline local ONNX embedding, using dynamic ORT and the pure-Rust tokenizer regex backend |
+| ort / ort-sys | 2.0.0-rc.15 | MIT OR Apache-2.0 | Dynamically load the ONNX C API 24 runtime from Rust |
+| ONNX Runtime Android | 1.24.3 | MIT and third-party notices | Native CPU embedding for arm64-v8a and x86_64. Build stages only the C runtime shared library |
+| sentence-transformers/all-MiniLM-L6-v2 | Xenova dynamic INT8 export evaluated | Apache-2.0 | User-supplied local 384-dimensional model. See bundle attribution and graph checksum in [Local inference](local-inference.md) |
+| tempfile | 3.23.0 | MIT OR Apache-2.0 | Private model import staging, test fixtures and host tooling |
 | cargo-ndk | 4.1.2 | MIT OR Apache-2.0 | Android cross-compilation |
 | ktlint plugin / ktlint | 12.1.2 / 1.5.0 | MIT | Kotlin formatting/checking |
 | JUnit | 4.13.2 | EPL-1.0 | Tests only |
@@ -42,6 +46,6 @@ MPL is file-level copyleft; preserve covered notices and corresponding source av
 
 ## Evaluated alternatives and later integrations
 
-PDFium/Readium remain candidates for richer rendering, PDF coordinates and EPUB CFIs. Tesseract or an offline Android OCR adapter needs separate native/language-data/license/memory evaluation. LiteRT-LM is a possible alternate inference backend; local embeddings/entity models and a vector index require measured Android budgets. Current retrieval uses FTS5 and observed keyphrase mentions, and graph relations retain source-backed co-occurrence rather than an inferred domain ontology.
+PDFium/Readium remain candidates for richer rendering, PDF coordinates and EPUB CFIs. Tesseract or an offline Android OCR adapter needs separate native/language-data/license/memory evaluation. Semantic queries use SQLite exact scans. The app includes FastEmbed and ONNX Runtime license texts under `assets/licenses`. The pinned Maven artifact supplies the Android native binaries. The upstream 1.24.3 distribution supplies the ONNX Runtime notices.
 
 All parser inputs are bounded by source/text/passage/archive limits and preserve extraction versions. Source data remains on the device. See the build-results report for completed compatibility checks and practical limits.

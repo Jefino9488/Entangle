@@ -8,6 +8,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import dev.entangle.app.data.CbzMangaArchive
 import dev.entangle.app.data.DocumentPreview
@@ -21,6 +22,7 @@ import dev.entangle.app.data.OpenRouterPreferences
 import dev.entangle.app.data.PdfPassageBounds
 import dev.entangle.app.data.ReadingPreferences
 import dev.entangle.app.data.ReviewRequestException
+import dev.entangle.app.data.SemanticIndexWorker
 import dev.entangle.app.data.WordDictionary
 import dev.entangle.app.data.loadDocumentPreview
 import dev.entangle.app.data.loadPdfPassageBounds
@@ -38,7 +40,6 @@ import dev.entangle.app.domain.ConnectionGroup
 import dev.entangle.app.domain.ContextualReference
 import dev.entangle.app.domain.DocumentIdentifier
 import dev.entangle.app.domain.DocumentSection
-import dev.entangle.app.domain.EmbeddingStats
 import dev.entangle.app.domain.KnowledgeConcept
 import dev.entangle.app.domain.KnowledgeRelation
 import dev.entangle.app.domain.LibraryCategory
@@ -69,6 +70,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.yield
+import uniffi.entangle_android.SemanticProgressRecord
 import uniffi.entangle_android.cancelLocalGeneration
 import java.util.UUID
 
@@ -116,8 +118,10 @@ data class AppState(
     val multiLensLoading: Boolean = false,
     val pendingReviews: List<dev.entangle.app.domain.SemanticAssertion> = emptyList(),
     val retrievalWeights: RetrievalWeights = RetrievalWeights(),
-    val embeddingStats: EmbeddingStats = EmbeddingStats(),
-    val embeddingRunning: Boolean = false,
+    val semanticProgress: SemanticProgressRecord? = null,
+    val semanticWork: WorkInfo.State? = null,
+    val semanticModelBusy: Boolean = false,
+    val semanticActionError: String? = null,
     val terminologyEntryCount: Int = 0,
     val terminologyNotice: String? = null,
     val researchTrails: List<ResearchTrail> = emptyList(),
@@ -165,6 +169,8 @@ class EntangleViewModel(
     private var activeInteractionId: String? = null
     private var bottomReaderOpenedAtMs: Long = 0L
 
+    private var semanticWorkInfos = emptyList<WorkInfo>()
+
     init {
         AppDiagnostics.init(application)
         viewModelScope.launch {
@@ -190,7 +196,6 @@ class EntangleViewModel(
                 val scopes = repository.knowledgeScopes()
                 val reviews = repository.pendingReviewAssertions()
                 val weights = repository.retrievalWeights()
-                val stats = repository.embeddingStats()
                 val termCount = repository.terminologyEntryCount()
                 val trails = repository.researchTrails()
                 val cacheBytes = repository.temporaryCacheBytes()
@@ -202,7 +207,6 @@ class EntangleViewModel(
                         knowledgeScopes = scopes,
                         pendingReviews = reviews,
                         retrievalWeights = weights,
-                        embeddingStats = stats,
                         terminologyEntryCount = termCount,
                         researchTrails = trails,
                         cacheBytes = cacheBytes,
@@ -217,6 +221,7 @@ class EntangleViewModel(
                 documents.filter { it.ingestionState in setOf("pending", "extracting", "indexing") }.forEach {
                     IngestionWorker.enqueue(application, it.id)
                 }
+                repository.scheduleSemanticIndexIfNeeded(followUp = false)
                 documents.find { it.id == savedState.get<String>("documentId") }?.let { openDocumentInternal(it, false) }
             }
             mutableState.update { it.copy(loading = false) }
@@ -247,6 +252,12 @@ class EntangleViewModel(
                 handleErrors { refreshLibrary() }
             }
         }
+        viewModelScope.launch {
+            WorkManager.getInstance(application).getWorkInfosByTagFlow(SemanticIndexWorker.TAG).collect {
+                semanticWorkInfos = it
+                handleErrors { refreshSemanticProgress() }
+            }
+        }
     }
 
     private suspend fun refreshLibrary() {
@@ -263,6 +274,7 @@ class EntangleViewModel(
                 selectedDocument = updated?.copy(pageIndex = current?.pageIndex ?: 0, scrollOffset = current?.scrollOffset ?: 0),
             )
         }
+        if (indexingChanged) refreshSemanticProgress()
         if (updated != null && (updated.indexedPassages != current?.indexedPassages || updated.ingestionState != current?.ingestionState)) {
             loadReaderData(updated.id)
         } else if (updated != null && indexingChanged) {
@@ -1447,28 +1459,43 @@ class EntangleViewModel(
         }
     }
 
-    fun indexPassagesWithGgufEmbeddings(limit: Int = 64) {
-        val model = mutableState.value.model ?: return
-        if (mutableState.value.embeddingRunning) return
-        mutableState.update { it.copy(embeddingRunning = true, error = null) }
-        viewModelScope.launch {
-            try {
-                handleErrors {
-                    repository.embedPassagesWithGguf(model.path, model.name, null, limit)
-                    val stats = repository.embeddingStats()
-                    mutableState.update { it.copy(embeddingStats = stats) }
-                }
-            } finally {
-                mutableState.update { it.copy(embeddingRunning = false) }
-            }
+    private suspend fun refreshSemanticProgress() {
+        val progress = repository.semanticProgress()
+        val name = progress.model?.let { SemanticIndexWorker.workName(it.fingerprint) }
+        val pending = semanticWorkInfos.filter { name in it.tags && !it.state.isFinished }.map { it.state }
+        val work = listOf(WorkInfo.State.RUNNING, WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED).firstOrNull { it in pending }
+        mutableState.update { state ->
+            val modelChanged = state.semanticProgress?.model?.fingerprint != progress.model?.fingerprint
+            val vectorsChanged = state.semanticProgress?.embeddedPassages != progress.embeddedPassages
+            state.copy(
+                semanticProgress = progress,
+                semanticWork = work,
+                knowledgeRevision = state.knowledgeRevision + if (modelChanged || vectorsChanged) 1 else 0,
+            )
         }
     }
 
-    fun refreshEmbeddingStats() {
+    fun importSemanticModel(uri: Uri) = semanticAction { repository.importSemanticModel(uri) }
+
+    fun removeSemanticModel() = semanticAction { repository.removeSemanticModel() }
+
+    fun startSemanticIndex() = semanticAction { repository.startSemanticIndex() }
+
+    fun pauseSemanticIndex() = semanticAction { repository.pauseSemanticIndex() }
+
+    private fun semanticAction(action: suspend () -> Unit) {
+        if (mutableState.value.semanticModelBusy) return
+        mutableState.update { it.copy(semanticModelBusy = true, semanticActionError = null) }
         viewModelScope.launch {
-            handleErrors {
-                val stats = repository.embeddingStats()
-                mutableState.update { it.copy(embeddingStats = stats) }
+            try {
+                action()
+                refreshSemanticProgress()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                mutableState.update { it.copy(semanticActionError = error.message ?: "Could not update semantic indexing") }
+            } finally {
+                mutableState.update { it.copy(semanticModelBusy = false) }
             }
         }
     }

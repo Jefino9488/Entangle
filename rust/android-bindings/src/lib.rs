@@ -1,7 +1,9 @@
 //! Stable Kotlin DTOs; core SQLite and parser internals never cross the boundary.
 mod inference;
+mod semantic;
 use entangle_core::{self as core, Store};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::path::PathBuf;
+use std::sync::{atomic::AtomicBool, Arc, Mutex, MutexGuard};
 
 uniffi::setup_scaffolding!();
 
@@ -11,6 +13,10 @@ pub enum EngineError {
     Storage { detail: String },
     #[error("{detail}")]
     Validation { detail: String },
+    #[error("{detail}")]
+    Embedding { detail: String },
+    #[error("Semantic indexing is already running")]
+    IndexBusy,
 }
 impl From<core::CoreError> for EngineError {
     fn from(error: core::CoreError) -> Self {
@@ -302,6 +308,7 @@ pub struct GroupedReferencesRecord {
     pub same_concept: Vec<ReferenceRecord>,
     pub similar_meaning: Vec<ReferenceRecord>,
     pub same_phrase: Vec<ReferenceRecord>,
+    pub lexical_matches: Vec<ReferenceRecord>,
     pub bibliographic: Vec<ReferenceRecord>,
 }
 #[derive(uniffi::Record)]
@@ -632,6 +639,7 @@ impl From<core::GroupedReferences> for GroupedReferencesRecord {
             same_concept: g.same_concept.into_iter().map(Into::into).collect(),
             similar_meaning: g.similar_meaning.into_iter().map(Into::into).collect(),
             same_phrase: g.same_phrase.into_iter().map(Into::into).collect(),
+            lexical_matches: g.lexical_matches.into_iter().map(Into::into).collect(),
             bibliographic: g.bibliographic.into_iter().map(Into::into).collect(),
         }
     }
@@ -926,6 +934,9 @@ impl From<InferredAssertionInput> for core::InferredAssertionInput {
 #[derive(uniffi::Object)]
 pub struct Engine {
     store: Mutex<Store>,
+    semantic_models: PathBuf,
+    semantic_files: Mutex<()>,
+    semantic_busy: Arc<AtomicBool>,
 }
 impl Engine {
     fn lock(&self) -> Result<MutexGuard<'_, Store>, EngineError> {
@@ -940,7 +951,10 @@ impl Engine {
     #[uniffi::constructor]
     pub fn open(database_path: String) -> Result<Arc<Self>, EngineError> {
         Ok(Arc::new(Self {
-            store: Mutex::new(Store::open(database_path)?),
+            store: Mutex::new(Store::open(&database_path)?),
+            semantic_models: PathBuf::from(&database_path).with_extension("semantic-models"),
+            semantic_files: Mutex::new(()),
+            semantic_busy: Arc::default(),
         }))
     }
     pub fn status(&self) -> Result<EngineStatus, EngineError> {
@@ -1726,38 +1740,6 @@ impl Engine {
         Ok(())
     }
 
-    pub fn embed_passages_with_gguf(
-        &self,
-        model_path: String,
-        model_id: String,
-        document_id: Option<String>,
-        limit: u32,
-    ) -> Result<u32, EngineError> {
-        let batch = {
-            self.lock()?.passages_needing_neural_embedding(
-                &model_id,
-                document_id.as_deref(),
-                limit,
-            )?
-        };
-        if batch.is_empty() {
-            return Ok(0);
-        }
-        let texts: Vec<String> = batch.iter().map(|(_, t)| t.clone()).collect();
-        let vectors = entangle_inference::embed_texts(&model_path, &texts).map_err(|e| {
-            EngineError::Storage {
-                detail: e.to_string(),
-            }
-        })?;
-        let mut store = self.lock()?;
-        let mut count = 0_u32;
-        for ((pid, _), vec) in batch.into_iter().zip(vectors) {
-            store.store_passage_embedding(&pid, &model_id, &vec, true)?;
-            count += 1;
-        }
-        Ok(count)
-    }
-
     pub fn embedding_stats(&self) -> Result<EmbeddingStatsRecord, EngineError> {
         Ok(self.lock()?.embedding_stats()?.into())
     }
@@ -1836,7 +1818,7 @@ mod tests {
         .unwrap();
 
         let engine = Engine::open(db.to_string_lossy().into_owned()).unwrap();
-        assert_eq!(engine.status().unwrap().schema_version, 11);
+        assert_eq!(engine.status().unwrap().schema_version, 12);
 
         engine
             .register_document(

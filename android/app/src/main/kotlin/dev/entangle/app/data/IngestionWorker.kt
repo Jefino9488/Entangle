@@ -8,7 +8,6 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
-import dev.entangle.app.domain.DocumentIngestionProcessor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -20,7 +19,7 @@ class IngestionWorker(
 ) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
         val id = inputData.getString(DOCUMENT_ID) ?: return Result.failure()
-        val processor: DocumentIngestionProcessor = LocalLibraryRepository(applicationContext)
+        val processor = LocalLibraryRepository(applicationContext)
         return try {
             while (true) {
                 currentCoroutineContext().ensureActive()
@@ -34,7 +33,10 @@ class IngestionWorker(
                     ),
                 )
                 when (progress.state) {
-                    "ready", "paused" -> return Result.success()
+                    "ready", "paused" -> {
+                        processor.scheduleSemanticIndexIfNeeded(followUp = true)
+                        return Result.success()
+                    }
                     "failed" -> return Result.failure(workDataOf("error" to (progress.error ?: "Document processing failed")))
                 }
                 yield()

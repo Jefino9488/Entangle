@@ -486,7 +486,7 @@ impl Store {
         sort_references(&mut same_concept);
         same_concept.truncate(cap);
 
-        // 3. Semantic similarity candidates (neural GGUF embeddings or corpus-distributional vectors)
+        // 3. Dense semantic candidates, with the existing wording-based fallback for unembedded sources
         let mut similar_meaning = Vec::new();
         for hit in semantic::semantic_similar_passages(
             &self.connection,
@@ -527,7 +527,12 @@ impl Store {
                 score: hybrid,
                 evidence: Vec::new(),
                 feedback: None,
-                discovery_channel: "SEMANTIC_SIMILARITY".into(),
+                discovery_channel: if hit.is_neural {
+                    "SEMANTIC_SIMILARITY"
+                } else {
+                    "LEXICAL_PROJECTION"
+                }
+                .into(),
                 epistemic_status: "semantic-similarity-candidate".into(),
                 conflict_kind: None,
                 modality_note: Some("Similarity candidate, not an asserted claim".into()),
@@ -553,6 +558,30 @@ impl Store {
         sort_references(&mut same_phrase);
         same_phrase.truncate(cap);
 
+        let mut lexical_matches = self
+            .bm25_neighbors(&source, other_books_only, cap)?
+            .into_iter()
+            .enumerate()
+            .map(|(rank, passage)| Reference {
+                passage,
+                concept_id: String::new(),
+                relationship_type: "LEXICAL_BM25".into(),
+                explanation: "Matched source terms in the full-text index.".into(),
+                verification_status: "observed-text-match".into(),
+                context: Vec::new(),
+                score: 1.0 / (rank as f64 + 1.0),
+                evidence: Vec::new(),
+                feedback: None,
+                discovery_channel: "LEXICAL_BM25".into(),
+                epistemic_status: "observed-lexical".into(),
+                conflict_kind: None,
+                modality_note: None,
+                score_breakdown: None,
+            })
+            .collect::<Vec<_>>();
+        self.apply_connection_feedback(&source, &mut lexical_matches)?;
+        sort_references(&mut lexical_matches);
+
         // 5. Bibliographic references
         let mut bibliographic =
             bibliography::bibliographic_connections(&self.connection, &source, other_books_only)?;
@@ -565,6 +594,7 @@ impl Store {
             &mut same_concept,
             &mut similar_meaning,
             &mut same_phrase,
+            &mut lexical_matches,
             &mut bibliographic,
         ] {
             for r in group.iter_mut() {
@@ -580,8 +610,50 @@ impl Store {
             same_concept,
             similar_meaning,
             same_phrase,
+            lexical_matches,
             bibliographic,
         })
+    }
+
+    pub fn lexical_neighbors(
+        &self,
+        passage_id: &str,
+        other_books_only: bool,
+        limit: usize,
+    ) -> Result<Vec<Passage>, CoreError> {
+        let Some(source) = crate::semantic_index::read_passage(&self.connection, passage_id)?
+        else {
+            return Err(CoreError::Validation("Unknown source passage".into()));
+        };
+        self.bm25_neighbors(&source, other_books_only, limit.clamp(1, 100))
+    }
+
+    fn bm25_neighbors(
+        &self,
+        source: &Passage,
+        other_books_only: bool,
+        limit: usize,
+    ) -> Result<Vec<Passage>, CoreError> {
+        let expression = semantic::bm25_expression(&self.connection, &source.text, 20)?;
+        if expression.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sql = format!(
+            "SELECT {PASSAGE_COLUMNS} FROM {PASSAGE_JOIN} JOIN passages_fts f ON p.rowid=f.rowid
+             WHERE passages_fts MATCH ?1 AND p.id<>?2 AND (?3 IS NULL OR d.id<>?3)
+             ORDER BY bm25(passages_fts),p.id LIMIT ?4"
+        );
+        let mut query = self.connection.prepare_cached(&sql)?;
+        let rows = query.query_map(
+            params![
+                expression,
+                source.id,
+                other_books_only.then_some(&source.document_id),
+                limit
+            ],
+            passage_row,
+        )?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     pub(crate) fn lexical_candidates(

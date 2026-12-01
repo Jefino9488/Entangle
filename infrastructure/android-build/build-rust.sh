@@ -46,3 +46,5 @@ target/debug/uniffi-bindgen generate \
 cargo ndk "${task_targets[@]}" --platform 26 \
     -o "$task_root/android/app/src/main/jniLibs" \
     build --locked --release -p entangle-android
+bash "$task_root/infrastructure/android-build/stage-onnx-runtime.sh" \
+    "$task_root/android/app/src/main/jniLibs" "${task_abis[@]}"

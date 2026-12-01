@@ -32,6 +32,7 @@ val buildRust by tasks.registering(Exec::class) {
     commandLine("bash", "infrastructure/android-build/build-rust.sh", nativeAbis.get())
     inputs.files(fileTree("../../rust") { exclude("target/**") })
     inputs.file("../../infrastructure/android-build/build-rust.sh")
+    inputs.file("../../infrastructure/android-build/stage-onnx-runtime.sh")
     inputs.property("abis", nativeAbis)
     outputs.dir("src/main/jniLibs")
     outputs.dir("src/main/kotlin/uniffi")

@@ -89,10 +89,55 @@ def compare(database, cases, vector_path):
         }))
 
 
+def summarize_retrieval(path):
+    cases = read_json_lines(path)
+    total_labels = sum(len(case["targets"]) for case in cases)
+    all_targets = {target for case in cases for target in case["targets"]}
+
+    def latency(channel):
+        cold = [c[channel]["cold_ms"] for c in cases]
+        warm = sorted(ms for c in cases for ms in c[channel]["warm_ms"])
+        return {
+            "cold_median_ms": statistics.median(cold),
+            "warm_median_ms": statistics.median(warm),
+            "warm_p95_ms": warm[math.ceil(len(warm) * .95) - 1],
+        }
+
+    report = {"queries": len(cases), "labels": total_labels, "unique_targets": len(all_targets)}
+    for channel in ("lexical", "dense", "grouped"):
+        scores = latency(channel)
+        for k in (5, 10, 20):
+            covered = set()
+            hits = 0
+            for case in cases:
+                ranked = case[channel]["ranked"]
+                retrieved = {doc for group in ranked.values() for doc in group[:k]} if channel == "grouped" else set(ranked[:k])
+                found = retrieved.intersection(case["targets"])
+                hits += len(found)
+                covered.update(found)
+            scores[f"hits@{k}"] = hits
+            scores[f"recall@{k}"] = hits / total_labels
+            scores[f"unique_targets@{k}"] = len(covered)
+            if channel != "grouped" and k != 20:
+                # The TSV has positive judgments only. Unknowns provide no precision denominator.
+                scores[f"judged@{k}"] = hits
+                scores[f"judged_precision@{k}"] = 1.0 if hits else None
+        if channel != "grouped":
+            reciprocal_ranks = [
+                next((1 / i for i, doc in enumerate(case[channel]["ranked"], 1) if doc in case["targets"]), 0)
+                for case in cases
+            ]
+            scores["mrr@20"] = statistics.mean(reciprocal_ranks)
+        report[channel] = scores
+    print(json.dumps(report, indent=2))
+
+
 parser = argparse.ArgumentParser(description=__doc__)
 subparsers = parser.add_subparsers(dest="mode", required=True)
 summary_parser = subparsers.add_parser("summarize")
 summary_parser.add_argument("runs", type=Path, nargs="+")
+retrieval_parser = subparsers.add_parser("summarize-retrieval")
+retrieval_parser.add_argument("run", type=Path)
 for mode in ("prepare", "compare"):
     subparser = subparsers.add_parser(mode)
     subparser.add_argument("database", type=Path)
@@ -102,6 +147,8 @@ for mode in ("prepare", "compare"):
 args = parser.parse_args()
 if args.mode == "summarize":
     summarize(args.runs)
+elif args.mode == "summarize-retrieval":
+    summarize_retrieval(args.run)
 elif args.mode == "prepare":
     prepare(args.database, read_json_lines(args.baseline))
 else:

@@ -119,6 +119,7 @@ enum class ConnectionGroup(
     SAME_CONCEPT("Same concept"),
     SIMILAR_MEANING("Similar meaning"),
     SAME_PHRASE("Same phrase"),
+    LEXICAL("Text matches"),
     BIBLIOGRAPHIC("References"),
 }
 
@@ -149,17 +150,19 @@ data class GroupedReferences(
     val sameConcept: List<ContextualReference> = emptyList(),
     val similarMeaning: List<ContextualReference> = emptyList(),
     val samePhrase: List<ContextualReference> = emptyList(),
+    val lexicalMatches: List<ContextualReference> = emptyList(),
     val bibliographic: List<ContextualReference> = emptyList(),
 ) {
     fun itemsForGroup(group: ConnectionGroup): List<ContextualReference> =
         when (group) {
             ConnectionGroup.ALL ->
-                (relatedRelationships + sameConcept + similarMeaning + samePhrase + bibliographic)
+                (relatedRelationships + sameConcept + similarMeaning + samePhrase + lexicalMatches + bibliographic)
                     .distinctBy { "${it.id}:${it.discoveryChannel}" }
             ConnectionGroup.RELATIONSHIPS -> relatedRelationships
             ConnectionGroup.SAME_CONCEPT -> sameConcept
             ConnectionGroup.SIMILAR_MEANING -> similarMeaning
             ConnectionGroup.SAME_PHRASE -> samePhrase
+            ConnectionGroup.LEXICAL -> lexicalMatches
             ConnectionGroup.BIBLIOGRAPHIC -> bibliographic
         }
 
@@ -170,11 +173,13 @@ data class GroupedReferences(
                     sameConcept.size +
                     similarMeaning.size +
                     samePhrase.size +
+                    lexicalMatches.size +
                     bibliographic.size
             ConnectionGroup.RELATIONSHIPS -> relatedRelationships.size
             ConnectionGroup.SAME_CONCEPT -> sameConcept.size
             ConnectionGroup.SIMILAR_MEANING -> similarMeaning.size
             ConnectionGroup.SAME_PHRASE -> samePhrase.size
+            ConnectionGroup.LEXICAL -> lexicalMatches.size
             ConnectionGroup.BIBLIOGRAPHIC -> bibliographic.size
         }
 }
@@ -257,6 +262,7 @@ data class ReferencePanelState(
                         sameConcept = mapList(g.sameConcept),
                         similarMeaning = mapList(g.similarMeaning),
                         samePhrase = mapList(g.samePhrase),
+                        lexicalMatches = mapList(g.lexicalMatches),
                         bibliographic = mapList(g.bibliographic),
                     )
                 },
@@ -396,13 +402,6 @@ data class RetrievalWeights(
     val conceptWeight: Double = 0.25,
     val relationWeight: Double = 0.30,
     val vectorWeight: Double = 0.20,
-)
-
-data class EmbeddingStats(
-    val totalPassages: Int = 0,
-    val embeddedPassages: Int = 0,
-    val neuralPassages: Int = 0,
-    val activeModelId: String? = null,
 )
 
 data class DocumentIdentifier(

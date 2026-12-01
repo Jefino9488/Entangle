@@ -1,5 +1,14 @@
 # Working MVP validation results
 
+## ONNX semantic retrieval (schema v12), 2026-12-02
+
+Schema v12 replaces the experimental one-shot GGUF embedding action with FastEmbed 7.8.0 and ONNX Runtime 1.24.3 (`libonnxruntime.so` dynamically loaded by Rust `ort` for `arm64-v8a` and `x86_64`), keeping GGUF assistant generation separate. Validation results:
+
+- **Rust workspace:** `cargo fmt --all -- --check`, `cargo clippy --locked --workspace --all-features --all-targets -- -D warnings`, and `cargo test --workspace --locked` passed (`153` passed, `0` failed, `1` ignored GGUF instruction-model test requiring `ENTANGLE_TEST_MODEL`), including real MiniLM bundle import, cancel/resume, v11 migration, partial-coverage lexical fallback, and untrusted ZIP checks.
+- **Android builds & lint:** Debug (`137,356,706` bytes, ~131.0 MiB, `zipalign -P 16 -c 4` passed) and unsigned release APKs built for both `arm64-v8a` and `x86_64` with `libonnxruntime.so` 1.24.3 and bundled FastEmbed/ONNX Runtime licenses (`assets/licenses/`). `ktlintCheck`, `lintDebug`, and `testDebugUnitTest` (`6` passed, `0` failed) all passed.
+- **API 35 x86_64 emulator:** Full instrumentation suite ran `29` tests (`25` passed, `4` skipped optional external-PDF/GGUF fixture tests, `0` failures), verifying `SemanticIndexTest` (WorkManager foreground indexing, duplicate prevention, cancel/resume, and follow-up indexing on new imports), `NativeIntegrationTest#packagedOnnxRuntimeResumesAnIsolatedLibrary`, and `SettingsSemanticUiTest`.
+- **Redmi K50i (`22041216I`, arm64-v8a):** `11` isolated non-UI native/retrieval instrumentation tests passed (`0` failures), including `NativeIntegrationTest#packagedOnnxRuntimeResumesAnIsolatedLibrary` loading the packaged arm64 ONNX runtime; Compose Activity UI tests were verified on the API 35 emulator due to HyperOS background-activity launch restrictions (`result code=102`) on the physical device. Full 67,397-passage device indexing and retrieval metrics are recorded in [Knowledge engine benchmark](knowledge-engine-benchmark.md).
+
 ## Knowledge engine, 2026-12-01
 
 Schema v11 passed 146 Rust tests, formatting and strict Clippy. The optional instruction-model generation test requires separate weights and was skipped. The on-device embedding runtime was exercised on the host with a genuine MiniLM-L6-v2 GGUF. The seven-PDF benchmark covers 67,397 indexed passages, a full populated database refresh, evidence preservation and measured retrieval and extraction quality. [Knowledge engine benchmark](knowledge-engine-benchmark.md)

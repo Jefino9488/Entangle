@@ -25,6 +25,7 @@ english-pos-tagger = "0.2.0"
 wordnet-lemmatizer = "0.1.0"
 stop-words = { version = "0.10.1", default-features = false, features = ["nltk"] }
 rust-stemmers = "1.2.0"
+crc32fast = "=1.5.5"
 im-identifiers = "0.2.0"
 biblib = { version = "0.10.0", default-features = false, features = ["bib", "ris", "pubmed", "enw", "csv", "dedupe", "serde"] }
 regex = "1"

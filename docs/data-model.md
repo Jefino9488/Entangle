@@ -1,6 +1,6 @@
 # Persistent source and knowledge data model
 
-The Rust-owned SQLite schema has transactional migrations through v11. The library starts empty.
+The Rust-owned SQLite schema has transactional migrations through v12. The library starts empty.
 
 | Entity | Persistent responsibility |
 | --- | --- |
@@ -19,7 +19,9 @@ The Rust-owned SQLite schema has transactional migrations through v11. The libra
 | ConnectionFeedback | One reversible helpful or unhelpful vote per unordered passage pair, with an update timestamp and foreign keys to both passages |
 | Annotation | Highlight/note/bookmark, original document/passage/reader page, exact quote, note, color and creation time |
 | Terminology | Imported term/code mappings and separate synonym, abbreviation, morphology and broader/narrower links |
-| PassageEmbedding | Local lexical projection or optional neural vector with its model ID and dimensions |
+| PassageEmbedding | Legacy lexical projections and experimental GGUF rows |
+| SemanticModel | Selected ONNX bundle fingerprint, model ID, model version, dimensions, embedding version, automatic indexing state and last error |
+| SemanticVector | One L2-normalized float32 vector per passage for the selected fingerprint, dimensions and embedding version, with a byte checksum |
 | BibliographicReference | Citation text, source passage when available, identifiers and resolved target document |
 | PassagesFTS | FTS5 external-content index maintained by source insert/update/delete triggers |
 
@@ -39,7 +41,9 @@ Observed concept mentions produce `SAME_CONCEPT` references to other documents. 
 
 Generated typed assertion IDs incorporate the passage, relationship, clause start, evidence span, polarity, modality and condition. Opposing claims with different conditions or certainty receive a qualification difference. Terminology joins accept exact concepts, synonyms, abbreviations and terminology mappings. Morphological and hierarchical links remain available for inspection.
 
-Default similarity starts from BM25-ranked passages across the library and compares their lexical projections with the same representation for source and candidate. Neural retrieval compares vectors from the same local model. Bibliographic title matching requires a unique normalized title. Outgoing citation cards with a document-level target open its first indexed passage and label the destination as the book start.
+The v12 migration creates new model and vector tables and retains existing passage and embedding rows. Indexing finds passages with no compatible vector and commits each batch in a single SQLite transaction. Foreign keys delete vectors when a passage or model is removed. A passage text change invalidates its vector. The writer verifies the fingerprint, dimensions, embedding version and passage text again before committing. A job audits persisted vector checksums before resuming, and dense retrieval independently checks bytes before scoring.
+
+The dense channel exactly scans eligible vectors for the selected model. It excludes the source and applies the cross-book constraint before scoring. A source without a valid vector uses the existing BM25 and lexical projection fallback. Independently ranked BM25 text matches and phrase/context matches are available throughout indexing. Bibliographic title matching requires a unique normalized title. Outgoing citation cards with a document-level target open its first indexed passage and label the destination as the book start.
 
 Different source explanations retain their own passages and assertions. Reader-saved claims use the `reader` provenance and `reader-interpreted` status. Saving requires two concepts that occur in the cited passage and a verbatim excerpt. Legacy evidence without stored quote spans displays the indexed passage text.
 

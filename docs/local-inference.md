@@ -1,4 +1,6 @@
-# Optional local GGUF inference
+# Local inference
+
+## GGUF assistant generation
 
 The Rust crate `entangle-inference` implements a real local-generation backend with `llama-cpp-2 0.1.161` and its matching `llama-cpp-sys-2`/llama.cpp source. These bindings are MIT OR Apache-2.0; the embedded llama.cpp runtime is MIT. No custom inference engine is implemented.
 
@@ -27,3 +29,45 @@ The crate includes unit checks for invalid files, GGUF version/file-size admissi
 The Qwen2.5-0.5B-Instruct Q4_K_M candidate and revision are recorded in `models/README.md`. Actual host/Android build and generation results are recorded in the project build-results document when the coordinated MVP verification completes. No synthetic model responses or model weights are shipped as application examples.
 
 On the development host, all six inference tests passed, including actual Qwen generation from a supplied source and enforcement of its `[1]` citation. That run took approximately 10.9 seconds with a measured peak resident set of 656,316 KiB (about 641 MiB). Both arm64-v8a and x86_64 `entangle-android` shared libraries, including the actual llama.cpp adapter, cross-compiled and linked successfully against Android NDK 28.2. These host numbers are not a Redmi latency or thermal benchmark; device validation is reported separately.
+
+## ONNX semantic indexing
+
+In **Settings → Terminology & Embeddings**, choose **Import ZIP** and select a local MiniLM bundle in the Android file picker. Then choose **Start indexing**. Android displays progress in Settings and in a foreground notification when notification permission is granted. **Cancel indexing** lets the current transaction finish and keeps committed vectors. **Resume indexing** starts at the remaining passages. Once enabled, semantic indexing follows new document imports. **Remove model** removes its private files and vectors. Replacing the model with a different fingerprint starts a new index. The assistant has its own GGUF model selection.
+
+Entangle uses FastEmbed 7.8.0 with its local user-defined model API, tokenizer, attention-mask mean pooling and L2 normalization. The Android build ships the native ONNX Runtime 1.24.3 library for each supported ABI. Rust loads it by SONAME through `ort`. The indexer keeps one CPU inference session per job, defaults to three intra-op threads and commits 32 passages at a time. Dynamically quantized graphs run one passage per inference call to keep the vector independent of neighboring inputs. Floating-point and statically quantized graphs run in inference batches of up to eight. The app opens assets from private storage and performs no model downloads or inference-time network access.
+
+### Build a MiniLM ZIP
+
+Manually obtain an Apache-2.0 ONNX export of `sentence-transformers/all-MiniLM-L6-v2`. For the evaluated bundle, use `onnx/model_quantized.onnx` and the four JSON files from the [Xenova model repository](https://huggingface.co/Xenova/all-MiniLM-L6-v2/tree/main). Rename the graph to `model.onnx`. The evaluated graph has SHA-256 `afdb6f1a0e45b715d0bb9b11772f032c399babd23bfc31fed1c170afc848bdb1`. Include the model's Apache-2.0 license text as `LICENSE` and credit the original model and the export in the manifest. The original model card lists training details and attribution. [Sentence Transformers model card](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2)
+
+Place all of the following files at the ZIP root.
+
+- `manifest.json`
+- `model.onnx`
+- `tokenizer.json`, `tokenizer_config.json`, `special_tokens_map.json` and `config.json`
+- `LICENSE` and any declared external weights
+
+Use the following manifest for the evaluated graph.
+
+```json
+{
+  "format_version": 1,
+  "model_id": "sentence-transformers/all-MiniLM-L6-v2",
+  "model_version": "xenova-int8-dynamic",
+  "dimensions": 384,
+  "max_sequence_length": 256,
+  "tokenizer": "bert-wordpiece",
+  "pooling": "mean",
+  "normalization": "l2",
+  "preprocessing": "trim",
+  "passage_prefix": "",
+  "quantization": "dynamic",
+  "external_weights": [],
+  "license": "Apache-2.0",
+  "attribution": "Sentence Transformers all-MiniLM-L6-v2, ONNX export by Xenova (https://huggingface.co/Xenova/all-MiniLM-L6-v2)"
+}
+```
+
+The graph must expose BERT tokenizer inputs and the `last_hidden_state` output. A floating-point export declares `none` for quantization and a statically quantized export declares `static`. Keep tokenizer and model configuration from the same export. The tested sequence length is 256, including special tokens. The format admits limits of 32–256 tokens and up to eight flat external weight filenames matching the ONNX initializer locations. Both the ZIP and its extracted payload are limited to 192 MiB. Use regular files with no directories or extra entries. Entangle validates the metadata and runs a local inference probe before selecting the package. The SHA-256 fingerprint covers the canonical manifest and contents of each declared file.
+
+The build stages the SHA-256-pinned Android native libraries from the official Microsoft Maven release. Host validation requires `ORT_DYLIB_PATH` pointing to a compatible installed ONNX Runtime library with C API 24 or newer. [Full-library benchmark](knowledge-engine-benchmark.md)

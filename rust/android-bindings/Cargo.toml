@@ -16,6 +16,7 @@ entangle-core = { path = "../entangle-core" }
 entangle-inference = { path = "../entangle-inference" }
 uniffi.workspace = true
 thiserror.workspace = true
+tempfile = "=3.23.0"
 
 [[bin]]
 name = "uniffi-bindgen"

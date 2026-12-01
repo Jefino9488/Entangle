@@ -9,6 +9,8 @@ mod models;
 mod passage_connections;
 mod relevance;
 mod semantic;
+mod semantic_index;
+pub use semantic_index::{SemanticModel, SemanticPassage, SemanticProgress};
 mod terminology;
 pub use concept_extraction::{
     domain_agnostic_stopwords, extract_keyphrases_legacy, extract_keyphrases_legacy_n,
@@ -24,7 +26,7 @@ use std::path::Path;
 use std::time::Duration;
 use thiserror::Error;
 
-const CURRENT_SCHEMA_VERSION: i32 = 11;
+const CURRENT_SCHEMA_VERSION: i32 = 12;
 const PROCESSING_VERSION: &str = "entangle-keyphrases-v4";
 const ASSERTION_INDEX_VERSION: u32 = 2;
 const ASSERTION_PROCESSING_VERSION: &str = "entangle-assertions-v2";
@@ -149,6 +151,9 @@ impl Store {
             if version < 11 {
                 tx.execute_batch(include_str!("migration_v11.sql"))?;
                 bibliography::resolve_bibliographic_links_tx(&tx)?;
+            }
+            if version < 12 {
+                tx.execute_batch(include_str!("migration_v12.sql"))?;
             }
             tx.commit()?;
         }

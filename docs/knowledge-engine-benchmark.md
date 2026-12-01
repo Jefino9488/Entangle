@@ -1,5 +1,55 @@
 # Knowledge engine benchmark
 
+## Full-library MiniLM ONNX retrieval, 2026-12-02
+
+Schema v12 used the seven-PDF library with 67,397 eligible passages. The host indexed all 67,397 using the imported Xenova dynamic INT8 MiniLM bundle, ONNX Runtime 1.24.3 and six intra-op CPU threads. Initial model loading, inference and SQLite writes took 269.7 seconds (249.9 passages/s) with a maximum RSS of 98,576 KiB (~96.3 MiB). The bundle fingerprint was `e4976e08665e0e67ca06290eaf52c90fd1be772bc7bcb18fe5bb7c305a69b38c`.
+
+For a full-corpus GGUF baseline on the same 67,397-passage copy, the legacy `llama.cpp` MiniLM-L6-v2 Q8_0 runtime took 149.3 seconds for the initial 7,168 passages (~48 passages/s, 156,316 KiB max RSS) in a single process, and finished the remaining 59,973 passages across 12 parallel workers in 689.5 seconds.
+
+| Channel | Recall@5 | Recall@10 | Recall@20 | MRR@20 | Unique cross-book targets @20 |
+| --- | --- | --- | --- | --- | --- |
+| FTS5/BM25 | 19/28 (67.9%) | 23/28 (82.1%) | 25/28 (89.3%) | 0.599 | 25/28 |
+| Legacy GGUF Q8_0 dense (host) | 16/28 (57.1%) | 22/28 (78.6%) | 27/28 (96.4%) | 0.644 | 27/28 |
+| FastEmbed ONNX exact dense (host) | 21/28 (75.0%) | 22/28 (78.6%) | 26/28 (92.9%) | 0.615 | 26/28 |
+| FastEmbed ONNX exact dense (Redmi K50i) | 21/28 (75.0%) | 22/28 (78.6%) | 26/28 (92.9%) | 0.629 | 26/28 |
+| Production groups (ONNX, union up to *k* per group) | 25/28 (89.3%) | 27/28 (96.4%) | 28/28 (100%) | — | 28/28 |
+| Production groups (GGUF, union up to *k* per group) | 26/28 (92.9%) | 28/28 (100%) | 28/28 (100%) | — | 28/28 |
+
+The 13 cross-book queries have 28 positive labels and no negative judgments. Judged-only Precision@5 and Precision@10 are 100% for BM25 (19 and 23 judged results), GGUF dense (16 and 22 judged results), and ONNX dense (21 and 22 judged results). All other returns were unjudged, so these precision figures give no estimate of actual top-*k* precision. MRR is truncated at rank 20. The combined result is a coverage union across channels with no common rank. The small, topic-selected set estimates recovery of known targets in these seven books.
+
+| Host latency | First query median | Warm median | Warm p95 |
+| --- | --- | --- | --- |
+| FTS5/BM25 | 31.1 ms | 17.4 ms | 37.1 ms |
+| Dense exact scan (ONNX) | 69.0 ms | 68.9 ms | 132.7 ms |
+| Dense exact scan (GGUF) | 67.7 ms | 66.7 ms | 84.4 ms |
+| Production groups (ONNX) | 450.7 ms | 178.9 ms | 717.9 ms |
+
+### Physical device validation (Redmi K50i, arm64-v8a)
+
+On a connected Redmi K50i (`22041216I`, 3 intra-op ONNX threads, `RAYON_NUM_THREADS=2`), a staged resume test indexed the first 1,024 passages in 7.7 seconds (132.6 passages/s), then resumed from checkpoint in a fresh process to index all remaining 66,373 passages (67,397/67,397 embedded) in 998.7 seconds (66.5 passages/s). Across 92 `/proc` samples during the sustained run, peak `VmHWM` was 160,680 KiB (~156.9 MiB), `VmRSS` remained bounded at 112,204–157,880 KiB across 5 threads, average CPU utilization was 294.5%, and battery temperature stayed between 35.2 °C and 40.8 °C. Both host and phone databases passed `PRAGMA quick_check` (`ok`), `PRAGMA foreign_key_check` (empty), and preserved v11 assertion evaluation (21 predicted, 9/22 exact hits, 42.9% precision, 40.9% recall).
+
+| Redmi K50i latency | First query median | Warm median | Warm p95 |
+| --- | --- | --- | --- |
+| FTS5/BM25 | 55.8 ms | 41.9 ms | 68.9 ms |
+| Dense exact scan (ONNX) | 243.1 ms | 238.9 ms | 243.8 ms |
+| Production groups (ONNX) | 742.4 ms | 474.3 ms | 2,623.1 ms |
+
+Exact SQLite scanning over all 67,397 passages completed in ~239 ms warm median on the Redmi K50i, so no ANN index (such as USearch) or separate vector database was needed. Minor rank-order differences between x86_64 and arm64-v8a dynamic INT8 inference account for the slight MRR@20 difference (0.615 vs 0.629) with identical Recall@5/10/20.
+
+First-query timings use a newly opened SQLite connection without evicting the OS file cache. Warm timings pool three repeats per query on that connection. Both retrieval paths use all eligible cross-book passages, with no preselected candidate pool for dense lookup. The grouped path also hydrates passage context and ranks relationship, concept, wording and citation candidates.
+
+Reproduce on a copy of the seven-PDF database. Supply the local bundle described in [Local inference](local-inference.md) and a local native runtime path.
+
+```sh
+cargo run --manifest-path rust/Cargo.toml --locked --release -p entangle-inference \
+  --example benchmark_embeddings -- onnx-index "$bench_db" "$model_zip" 6
+cargo run --manifest-path rust/Cargo.toml --locked --release -p entangle-core \
+  --example benchmark_connections -- evaluate-retrieval "$bench_db" docs/benchmarks/collected-connections.tsv > retrieval.jsonl
+python docs/benchmarks/evaluate_connections.py summarize-retrieval retrieval.jsonl
+```
+
+## Schema v11 comparison, 2026-12-01
+
 Run on 2026-12-01 with the seven PDFs in `~/Downloads/collected`. The baseline was commit `97fdf7e` (schema v10). Both builds used the production PDF importer and medical domain profile, then queried one library containing all seven books. The corpus totaled 922 MiB and 8,486 PDF pages. Both builds indexed 67,397 passages and reported 219 pages without indexable text.
 
 ## Full-library results
@@ -37,7 +87,7 @@ The host indexes occupied 1,143.0 MiB in v10 and 1,143.5 MiB in v11. Fresh index
 
 With each database warmed by one pass, two alternating runs of the 13 reader queries gave a median of 65.2 ms in v10 and 80.6 ms in v11. The corresponding 95th percentiles were 409.5 ms and 417.2 ms.
 
-## Neural embedding sample
+### Historical GGUF embedding sample
 
 All-MiniLM-L6-v2 Q8_0 ran through Entangle's local GGUF runtime. The run encoded 549 passages in 21.1 seconds on an Intel Core i7-14700HX. The exact ranking comparison uses the 548 passages with both vectors available, including the labeled queries and targets, baseline results as distractors, and regularly sampled passages from each book. All candidates in the source book are excluded.
 

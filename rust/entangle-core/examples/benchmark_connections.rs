@@ -13,7 +13,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args_os().skip(1);
     let mode = args
         .next()
-        .ok_or("expected index, refresh, evaluate, or load-embeddings")?;
+        .ok_or("expected index, refresh, evaluate, evaluate-retrieval, or load-embeddings")?;
     let database = PathBuf::from(args.next().ok_or("expected database path")?);
     let mut store = Store::open(&database)?;
     match mode.to_str() {
@@ -27,6 +27,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("evaluate") => {
             let labels = PathBuf::from(args.next().ok_or("expected labels path")?);
             evaluate(&store, &database, &labels)?;
+        }
+        Some("evaluate-retrieval") => {
+            let labels = PathBuf::from(args.next().ok_or("expected labels path")?);
+            evaluate_retrieval(&database, &labels)?;
         }
         Some("refresh") => {
             let started = Instant::now();
@@ -57,7 +61,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 store.store_passage_embedding(&id, &model, &vector, true)?;
             }
         }
-        _ => return Err("expected index, refresh, evaluate, or load-embeddings".into()),
+        _ => {
+            return Err(
+                "expected index, refresh, evaluate, evaluate-retrieval, or load-embeddings".into(),
+            )
+        }
     }
     if args.next().is_some() {
         return Err("unexpected argument".into());
@@ -181,4 +189,79 @@ fn evaluate(
         );
     }
     Ok(())
+}
+
+fn evaluate_retrieval(database: &Path, labels: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    for line in fs::read_to_string(labels)?
+        .lines()
+        .filter(|line| !line.starts_with('#') && !line.is_empty())
+    {
+        let [case, source, targets] = line
+            .split('\t')
+            .collect::<Vec<_>>()
+            .try_into()
+            .map_err(|_| "invalid label row")?;
+        let targets = targets.split(',').collect::<Vec<_>>();
+        let dense = |store: &Store| {
+            Ok(store
+                .dense_neighbors(source, true, 20)?
+                .into_iter()
+                .map(|(p, _)| p.id)
+                .collect::<Vec<_>>())
+        };
+        let lexical = |store: &Store| {
+            Ok(store
+                .lexical_neighbors(source, true, 20)?
+                .into_iter()
+                .map(|p| p.id)
+                .collect::<Vec<_>>())
+        };
+        let grouped = |store: &Store| {
+            let refs = store.grouped_passage_relations(source, true, 20)?;
+            Ok([
+                ("relationships", refs.related_relationships),
+                ("same_concept", refs.same_concept),
+                ("similar_meaning", refs.similar_meaning),
+                ("wording", refs.same_phrase),
+                ("lexical_bm25", refs.lexical_matches),
+                ("bibliographic", refs.bibliographic),
+            ]
+            .map(|(group, refs)| {
+                (
+                    group,
+                    refs.into_iter().map(|r| r.passage.id).collect::<Vec<_>>(),
+                )
+            }))
+        };
+        let (dense, dense_cold, dense_warm) = timed(database, dense)?;
+        let (lexical, lexical_cold, lexical_warm) = timed(database, lexical)?;
+        let (grouped, grouped_cold, grouped_warm) = timed(database, grouped)?;
+        println!(
+            "{}",
+            serde_json::json!({
+                "case": case, "source": source, "targets": targets,
+                "dense": {"ranked": dense, "cold_ms": dense_cold, "warm_ms": dense_warm},
+                "lexical": {"ranked": lexical, "cold_ms": lexical_cold, "warm_ms": lexical_warm},
+                "grouped": {"ranked": grouped.into_iter().collect::<std::collections::BTreeMap<_,_>>(), "cold_ms": grouped_cold, "warm_ms": grouped_warm},
+            })
+        );
+    }
+    Ok(())
+}
+
+fn timed<T>(
+    database: &Path,
+    query: impl Fn(&Store) -> Result<T, entangle_core::CoreError>,
+) -> Result<(T, f64, Vec<f64>), Box<dyn std::error::Error>> {
+    let store = Store::open(database)?;
+    let start = Instant::now();
+    let result = query(&store)?;
+    let cold_ms = start.elapsed().as_secs_f64() * 1_000.0;
+    let mut warm_ms = Vec::new();
+    for _ in 0..3 {
+        let start = Instant::now();
+        query(&store)?;
+        warm_ms.push(start.elapsed().as_secs_f64() * 1_000.0);
+    }
+    Ok((result, cold_ms, warm_ms))
 }
