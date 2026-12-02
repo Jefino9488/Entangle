@@ -148,6 +148,40 @@ fn index(store: &mut Store, corpus: &Path) -> Result<(), Box<dyn std::error::Err
     Ok(())
 }
 
+struct LabelRow<'a> {
+    domain: &'a str,
+    case: &'a str,
+    source: &'a str,
+    targets: Vec<&'a str>,
+}
+
+fn parse_label_row(line: &str) -> Result<LabelRow<'_>, Box<dyn std::error::Error>> {
+    let cols: Vec<&str> = line.split('\t').collect();
+    match cols.as_slice() {
+        [case, source, targets] => Ok(LabelRow {
+            domain: "",
+            case: case.trim(),
+            source: source.trim(),
+            targets: targets
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect(),
+        }),
+        [domain, case, source, targets] => Ok(LabelRow {
+            domain: domain.trim(),
+            case: case.trim(),
+            source: source.trim(),
+            targets: targets
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect(),
+        }),
+        _ => Err(format!("invalid label row (expected 3 or 4 TSV columns): {line}").into()),
+    }
+}
+
 fn evaluate(
     store: &Store,
     database: &Path,
@@ -167,12 +201,12 @@ fn evaluate(
         .lines()
         .filter(|line| !line.starts_with('#') && !line.is_empty())
     {
-        let [name, source, targets] = line
-            .split('\t')
-            .collect::<Vec<_>>()
-            .try_into()
-            .map_err(|_| format!("invalid label row: {line}"))?;
-        let targets: Vec<_> = targets.split(',').collect();
+        let LabelRow {
+            domain,
+            case: name,
+            source,
+            targets,
+        } = parse_label_row(line)?;
         for id in std::iter::once(source).chain(targets.iter().copied()) {
             if !exists(id)? {
                 return Err(format!("label {name} references missing passage {id}").into());
@@ -202,7 +236,7 @@ fn evaluate(
         println!(
             "{}",
             serde_json::json!({
-                "case": name, "source": source, "targets": targets, "ms": elapsed, "results": rankings,
+                "domain": domain, "case": name, "source": source, "targets": targets, "ms": elapsed, "results": rankings,
             })
         );
     }
@@ -214,12 +248,12 @@ fn evaluate_retrieval(database: &Path, labels: &Path) -> Result<(), Box<dyn std:
         .lines()
         .filter(|line| !line.starts_with('#') && !line.is_empty())
     {
-        let [case, source, targets] = line
-            .split('\t')
-            .collect::<Vec<_>>()
-            .try_into()
-            .map_err(|_| "invalid label row")?;
-        let targets = targets.split(',').collect::<Vec<_>>();
+        let LabelRow {
+            domain,
+            case,
+            source,
+            targets,
+        } = parse_label_row(line)?;
         let dense = |store: &Store| {
             Ok(store
                 .dense_neighbors(source, true, 20)?
@@ -257,7 +291,7 @@ fn evaluate_retrieval(database: &Path, labels: &Path) -> Result<(), Box<dyn std:
         println!(
             "{}",
             serde_json::json!({
-                "case": case, "source": source, "targets": targets,
+                "domain": domain, "case": case, "source": source, "targets": targets,
                 "dense": {"ranked": dense, "cold_ms": dense_cold, "warm_ms": dense_warm},
                 "lexical": {"ranked": lexical, "cold_ms": lexical_cold, "warm_ms": lexical_warm},
                 "grouped": {"ranked": grouped.into_iter().collect::<std::collections::BTreeMap<_,_>>(), "cold_ms": grouped_cold, "warm_ms": grouped_warm},
@@ -298,12 +332,12 @@ fn export_candidates(
         .lines()
         .filter(|line| !line.starts_with('#') && !line.is_empty())
     {
-        let [case, source_id, targets_raw] = line
-            .split('\t')
-            .collect::<Vec<_>>()
-            .try_into()
-            .map_err(|_| "invalid label row")?;
-        let target_ids: Vec<&str> = targets_raw.split(',').collect();
+        let LabelRow {
+            domain,
+            case,
+            source: source_id,
+            targets: target_ids,
+        } = parse_label_row(line)?;
         let (grouped, profile) =
             store.grouped_passage_relations_profiled(source_id, true, limit)?;
         let dense = store.dense_neighbors(source_id, true, limit as usize)?;
@@ -328,6 +362,7 @@ fn export_candidates(
             "similar_meaning": grouped.similar_meaning.iter().enumerate().map(|(i, r)| serialize_ref(i, r)).collect::<Vec<_>>(),
             "wording": grouped.same_phrase.iter().enumerate().map(|(i, r)| serialize_ref(i, r)).collect::<Vec<_>>(),
             "lexical_bm25": grouped.lexical_matches.iter().enumerate().map(|(i, r)| serialize_ref(i, r)).collect::<Vec<_>>(),
+            "bibliographic": grouped.bibliographic.iter().enumerate().map(|(i, r)| serialize_ref(i, r)).collect::<Vec<_>>(),
             "dense_neighbors": dense.iter().enumerate().map(|(i, (p, s))| serde_json::json!({
                 "id": p.id, "document_id": p.document_id, "document_title": p.document_title, "text": p.text,
                 "rank": i + 1, "score": s, "discovery_channel": "ONNX_DENSE", "explanation": "Dense cosine neighbor",
@@ -341,6 +376,7 @@ fn export_candidates(
         println!(
             "{}",
             serde_json::json!({
+                "domain": domain,
                 "case": case,
                 "source": {
                     "id": grouped.source_passage.id,
@@ -366,11 +402,12 @@ fn profile_grouped(
         .lines()
         .filter(|line| !line.starts_with('#') && !line.is_empty())
     {
-        let [case, source, _targets] = line
-            .split('\t')
-            .collect::<Vec<_>>()
-            .try_into()
-            .map_err(|_| "invalid label row")?;
+        let LabelRow {
+            domain,
+            case,
+            source,
+            targets: _targets,
+        } = parse_label_row(line)?;
         let store = Store::open(database)?;
         let (_, cold) = store.grouped_passage_relations_profiled(source, true, limit)?;
         let mut warm = Vec::with_capacity(3);
@@ -381,6 +418,7 @@ fn profile_grouped(
         println!(
             "{}",
             serde_json::json!({
+                "domain": domain,
                 "case": case,
                 "source": source,
                 "limit": limit,

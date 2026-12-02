@@ -1,5 +1,13 @@
 # Working MVP validation results
 
+## Human relevance annotation & benchmark v2 workflow, 2026-12-02
+
+Added the offline-first human relevance annotation and versioned qrels pipeline in `docs/benchmarks/` without modifying production retrieval algorithms in `rust/entangle-core/src/`:
+
+- **Standalone annotation UI (`docs/benchmarks/annotate.html`):** Self-contained offline HTML/CSS/JS review tool with RFC-4180 TSV import/export, side-by-side source/candidate book and passage cards, blind-review mode (`B`) hiding channel/rank/score until grades (`0`–`3`) are assigned, reveal toggle (`R`), confirmation dialogs protecting `verified-positive` and saved judgments, `localStorage` draft autosave, and keyboard-driven grading/navigation (`3`/`2`/`1`/`0`, `U`, `J`/`K`, `N`, `C`, `M`).
+- **Candidate export & evaluator checks (`benchmark_connections.rs`, `evaluate_connections.py`):** Exported all 6 production channels (adding `bibliographic`) with optional multi-domain `domain` columns, strict grade (`0`–`3`) and status validation, duplicate-pair detection, SQLite `--db` passage validation, versioned `build-qrels --version --manifest`, `precision_caveat` warnings when negative labels are absent, `judged_coverage`, `per_query`, and `per_domain` metrics while keeping v1 `collected-qrels.tsv` reproducible.
+- **Verification:** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`, and `cargo test --workspace --locked` passed (`156` passed, `0` failed, `1` ignored GGUF instruction-model test requiring `ENTANGLE_TEST_MODEL`). `python3 -m unittest discover -s docs/benchmarks` passed (`6` passed, `0` failed), exercising TSV quoting, grade `0` vs unjudged separation, SQLite `--db` validation errors, unjudged query metrics, and Node.js checks on the UI script. End-to-end validation against the local 67,397-passage seven-PDF corpus exported `701` deduplicated candidate pairs (`28` `verified-positive`, `673` `unjudged`, `0` missing/invalid DB references), cleanly parsed them with `annotate.html`, and reproduced the 28-target baseline metrics via `evaluate-qrels`. See [Benchmark v2 annotation guide](benchmarks/README.md).
+
 ## Hybrid retrieval optimization & evaluation workflow, 2026-12-02
 
 Optimized `grouped_passage_relations()` without changing schema version (`v12`), adding external vector stores, or adding a second embedding/reranker model:

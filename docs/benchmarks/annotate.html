@@ -1,0 +1,2099 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Entangle Relevance Annotation Tool (Offline)</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: light-dark(#f6f7f9, #111418);
+      --surface: light-dark(#ffffff, #191e24);
+      --surface-subtle: light-dark(#eef1f5, #212730);
+      --border: light-dark(#d4dbe4, #313a46);
+      --text: light-dark(#17202b, #ebf0f5);
+      --muted: light-dark(#526071, #9aa7b6);
+      --accent: light-dark(#155eef, #6ea8fe);
+      --accent-contrast: light-dark(#ffffff, #0a1220);
+      --accent-soft: light-dark(#e8f0fe, #1c2d48);
+      --grade-3: light-dark(#127147, #4ade80);
+      --grade-3-bg: light-dark(#e6f6ee, #132c20);
+      --grade-2: light-dark(#1b5ec9, #60a5fa);
+      --grade-2-bg: light-dark(#e8f1fd, #16263d);
+      --grade-1: light-dark(#925808, #fbbf24);
+      --grade-1-bg: light-dark(#fdf3dc, #332610);
+      --grade-0: light-dark(#b42318, #f87171);
+      --grade-0-bg: light-dark(#fdecec, #371819);
+      --warn-bg: light-dark(#fff6df, #35290d);
+      --warn-border: light-dark(#e5b84b, #9c751c);
+      --danger-bg: light-dark(#fdecec, #371819);
+      --danger-border: light-dark(#e58a84, #9f332c);
+      --radius: 10px;
+      --shadow: light-dark(0 1px 3px rgba(16, 24, 40, 0.08), 0 1px 4px rgba(0, 0, 0, 0.35));
+      --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #111418;
+        --surface: #191e24;
+        --surface-subtle: #212730;
+        --border: #313a46;
+        --text: #ebf0f5;
+        --muted: #9aa7b6;
+        --accent: #6ea8fe;
+        --accent-contrast: #0a1220;
+        --accent-soft: #1c2d48;
+      }
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      line-height: 1.5;
+    }
+
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    .app-shell {
+      max-width: 1380px;
+      margin: 0 auto;
+      padding: 16px 20px 40px;
+      display: grid;
+      gap: 14px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      padding: 14px 16px;
+    }
+
+    header.topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .title-group h1 {
+      margin: 0;
+      font-size: 1.25rem;
+      line-height: 1.25;
+    }
+
+    .subtitle {
+      margin: 3px 0 0;
+      font-size: 0.86rem;
+      color: var(--muted);
+    }
+
+    .toolbar-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    button, .file-label, select, input, textarea {
+      font: inherit;
+      color: inherit;
+    }
+
+    button, .file-label {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-block-size: 38px;
+      min-inline-size: 38px;
+      padding: 6px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      cursor: pointer;
+      font-size: 0.9rem;
+      font-weight: 500;
+      text-decoration: none;
+    }
+
+    button:hover:not(:disabled), .file-label:hover {
+      border-color: var(--accent);
+    }
+
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--accent-contrast);
+      font-weight: 600;
+    }
+
+    button.toggle-active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    button.danger-subtle {
+      color: var(--grade-0);
+    }
+
+    input[type="text"],
+    input[type="number"],
+    input[type="search"],
+    select,
+    textarea {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 10px;
+      min-block-size: 38px;
+      font-size: 0.9rem;
+    }
+
+    textarea {
+      width: 100%;
+      min-height: 66px;
+      resize: vertical;
+    }
+
+    .banner {
+      border-radius: 8px;
+      padding: 10px 14px;
+      border: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 0.9rem;
+    }
+
+    .banner.warn {
+      background: var(--warn-bg);
+      border-color: var(--warn-border);
+    }
+
+    .banner.error {
+      background: var(--danger-bg);
+      border-color: var(--danger-border);
+    }
+
+    .hidden {
+      display: none !important;
+    }
+
+    .dropzone {
+      border: 2px dashed var(--border);
+      border-radius: var(--radius);
+      padding: 28px 20px;
+      text-align: center;
+      background: var(--surface);
+      display: grid;
+      gap: 10px;
+      justify-items: center;
+    }
+
+    .dropzone.dragover {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+
+    .dropzone h2 {
+      margin: 0;
+      font-size: 1.1rem;
+    }
+
+    .dropzone p {
+      margin: 0;
+      max-width: 62ch;
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+
+    .stats-bar {
+      display: grid;
+      gap: 10px;
+    }
+
+    .stats-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .pills {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      font-size: 0.82rem;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .pill.mono {
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+    }
+
+    .pill.g3 { background: var(--grade-3-bg); color: var(--grade-3); border-color: transparent; }
+    .pill.g2 { background: var(--grade-2-bg); color: var(--grade-2); border-color: transparent; }
+    .pill.g1 { background: var(--grade-1-bg); color: var(--grade-1); border-color: transparent; }
+    .pill.g0 { background: var(--grade-0-bg); color: var(--grade-0); border-color: transparent; }
+
+    progress#progressBar {
+      width: 100%;
+      height: 10px;
+      accent-color: var(--accent);
+    }
+
+    search.filters-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 10px;
+      align-items: end;
+    }
+
+    .field {
+      display: grid;
+      gap: 4px;
+    }
+
+    .field label {
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+
+    .nav-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .nav-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .jump-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.88rem;
+      color: var(--muted);
+    }
+
+    .jump-wrap input {
+      width: 74px;
+      text-align: center;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .pair-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .pair-header h2 {
+      margin: 0;
+      font-size: 1.05rem;
+    }
+
+    .passages-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+    }
+
+    @media (max-width: 900px) {
+      .passages-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .passage-card {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--bg);
+      padding: 12px 14px;
+      display: grid;
+      gap: 10px;
+      align-content: start;
+    }
+
+    .passage-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 6px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 8px;
+    }
+
+    .passage-role {
+      font-size: 0.78rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+    }
+
+    .passage-book {
+      margin: 2px 0 0;
+      font-size: 0.96rem;
+      font-weight: 600;
+    }
+
+    .passage-text {
+      margin: 0;
+      font-size: 0.98rem;
+      line-height: 1.65;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      max-height: 360px;
+      overflow-y: auto;
+    }
+
+    .retrieval-meta {
+      margin-top: 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface-subtle);
+      padding: 12px 14px;
+      display: grid;
+      gap: 10px;
+    }
+
+    .retrieval-meta-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .retrieval-meta h3 {
+      margin: 0;
+      font-size: 0.92rem;
+    }
+
+    table.channel-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.85rem;
+    }
+
+    table.channel-table th,
+    table.channel-table td {
+      text-align: left;
+      padding: 6px 8px;
+      border-bottom: 1px solid var(--border);
+      font-variant-numeric: tabular-nums;
+    }
+
+    table.channel-table th {
+      color: var(--muted);
+      font-weight: 600;
+      font-size: 0.78rem;
+      text-transform: uppercase;
+    }
+
+    .grading-section {
+      display: grid;
+      gap: 12px;
+    }
+
+    .grading-section h2 {
+      margin: 0;
+      font-size: 1.02rem;
+    }
+
+    .grade-buttons {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 8px;
+    }
+
+    button.grade-btn {
+      display: grid;
+      justify-items: start;
+      text-align: left;
+      padding: 10px 12px;
+      min-block-size: 64px;
+      gap: 3px;
+      background: var(--bg);
+    }
+
+    button.grade-btn .grade-title {
+      font-weight: 700;
+      font-size: 0.95rem;
+    }
+
+    button.grade-btn .grade-desc {
+      font-weight: 400;
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+
+    button.grade-btn[data-grade="3"].selected {
+      background: var(--grade-3-bg);
+      border-color: var(--grade-3);
+      color: var(--grade-3);
+    }
+
+    button.grade-btn[data-grade="2"].selected {
+      background: var(--grade-2-bg);
+      border-color: var(--grade-2);
+      color: var(--grade-2);
+    }
+
+    button.grade-btn[data-grade="1"].selected {
+      background: var(--grade-1-bg);
+      border-color: var(--grade-1);
+      color: var(--grade-1);
+    }
+
+    button.grade-btn[data-grade="0"].selected {
+      background: var(--grade-0-bg);
+      border-color: var(--grade-0);
+      color: var(--grade-0);
+    }
+
+    .annotation-fields {
+      display: grid;
+      grid-template-columns: minmax(220px, 320px) minmax(0, 1fr);
+      gap: 12px;
+      align-items: start;
+    }
+
+    @media (max-width: 780px) {
+      .annotation-fields {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .grading-footer {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .checkbox-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.88rem;
+      cursor: pointer;
+    }
+
+    dialog {
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--surface);
+      color: var(--text);
+      max-width: min(560px, 92vw);
+      padding: 18px 20px;
+      box-shadow: var(--shadow);
+      overscroll-behavior: contain;
+    }
+
+    dialog::backdrop {
+      background: rgba(0, 0, 0, 0.52);
+      overscroll-behavior: contain;
+    }
+
+    dialog h2 {
+      margin: 0 0 8px;
+      font-size: 1.1rem;
+    }
+
+    dialog p {
+      margin: 0 0 12px;
+      font-size: 0.92rem;
+    }
+
+    .dialog-actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 8px;
+      margin-top: 14px;
+    }
+
+    .shortcut-list {
+      display: grid;
+      gap: 6px;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      font-size: 0.9rem;
+    }
+
+    .shortcut-list li {
+      display: flex;
+      justify-content: space-between;
+      gap: 16px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 5px;
+    }
+
+    kbd {
+      font-family: var(--font-mono);
+      font-size: 0.82rem;
+      padding: 2px 6px;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      background: var(--surface-subtle);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="card topbar">
+      <div class="title-group">
+        <h1>Entangle Relevance Annotation Tool</h1>
+        <p class="subtitle">Offline human relevance grading (0–3) for cross-book retrieval review TSVs. Everything stays local in your browser.</p>
+      </div>
+      <div class="toolbar-actions">
+        <label class="file-label" for="tsvFileInput">Load Review TSV</label>
+        <input id="tsvFileInput" class="sr-only" type="file" accept=".tsv,.txt,text/tab-separated-values">
+        <button id="blindModeBtn" type="button" aria-pressed="true" class="toggle-active">Blind Review: ON (B)</button>
+        <button id="shortcutsBtn" type="button">Shortcuts (?)</button>
+        <button id="exportBtn" type="button" class="primary" disabled>Export Review TSV</button>
+      </div>
+    </header>
+
+    <div id="errorBanner" class="banner error hidden" role="alert">
+      <span id="errorText"></span>
+      <button id="dismissErrorBtn" type="button">Dismiss</button>
+    </div>
+
+    <div id="draftBanner" class="banner warn hidden" role="status">
+      <span id="draftText">A locally saved annotation draft was found for this TSV.</span>
+      <div class="toolbar-actions">
+        <button id="restoreDraftBtn" type="button" class="primary">Restore Draft</button>
+        <button id="discardDraftBtn" type="button">Discard Draft</button>
+      </div>
+    </div>
+
+    <section id="emptyState" class="dropzone" aria-labelledby="dropHeading">
+      <h2 id="dropHeading">Open a local <code>candidates-review.tsv</code> file</h2>
+      <p>
+        Drop a generated or partially completed review TSV here, or click <strong>Load Review TSV</strong> above.
+        Supports both 17-column v2 and 14-column v1 review headers. No passage text leaves your machine.
+      </p>
+      <label class="file-label primary" for="tsvFileInput">Choose Local TSV File</label>
+    </section>
+
+    <main id="workspace" class="hidden" aria-live="off">
+      <section class="card stats-bar" aria-label="Annotation progress">
+        <div class="stats-row">
+          <div class="pills">
+            <span id="fileNamePill" class="pill mono"></span>
+            <span id="totalPill" class="pill">0 total</span>
+            <span id="reviewedPill" class="pill">0 reviewed</span>
+            <span id="unjudgedPill" class="pill">0 unjudged</span>
+            <span id="verifiedPill" class="pill">0 verified positive</span>
+            <span id="dirtyPill" class="pill hidden">Unsaved edits</span>
+          </div>
+          <div class="pills">
+            <span id="g3Pill" class="pill g3">G3: 0</span>
+            <span id="g2Pill" class="pill g2">G2: 0</span>
+            <span id="g1Pill" class="pill g1">G1: 0</span>
+            <span id="g0Pill" class="pill g0">G0: 0</span>
+          </div>
+        </div>
+        <progress id="progressBar" max="100" value="0" aria-label="Reviewed pairs progress"></progress>
+      </section>
+
+      <section class="card" aria-labelledby="filtersHeading">
+        <h2 id="filtersHeading" class="sr-only">Filter candidate pairs</h2>
+        <search class="filters-grid" aria-label="Filter candidate pairs">
+          <div id="domainFilterField" class="field">
+            <label for="domainFilter">Domain</label>
+            <select id="domainFilter">
+              <option value="ALL">All domains</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="topicFilter">Query / Topic</label>
+            <select id="topicFilter">
+              <option value="ALL">All topics</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="statusFilter">Annotation Status</label>
+            <select id="statusFilter">
+              <option value="ALL">All statuses</option>
+              <option value="unjudged">Unjudged only</option>
+              <option value="reviewed">Reviewed (judged + verified)</option>
+              <option value="judged">Human judged</option>
+              <option value="verified-positive">Verified positive</option>
+              <option value="grade:3">Grade 3 (Strong)</option>
+              <option value="grade:2">Grade 2 (Moderate)</option>
+              <option value="grade:1">Grade 1 (Weak)</option>
+              <option value="grade:0">Grade 0 (Not relevant)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="channelFilter">Discovery Channel</label>
+            <select id="channelFilter" disabled>
+              <option value="ALL">Hidden in blind mode</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="searchFilter">Search Text / ID / Book</label>
+            <input id="searchFilter" type="search" placeholder="Search passage, ID, book...">
+          </div>
+        </search>
+      </section>
+
+      <nav class="card nav-bar" aria-label="Candidate navigation">
+        <div class="nav-controls">
+          <button id="prevBtn" type="button">Previous (K)</button>
+          <button id="nextBtn" type="button">Next (J)</button>
+          <button id="nextUnjudgedBtn" type="button">Next Unjudged (N)</button>
+        </div>
+        <div class="nav-controls">
+          <span id="filterCountLabel" class="pill">0 matching</span>
+          <label class="jump-wrap" for="jumpInput">
+            Item
+            <input id="jumpInput" type="number" min="1" value="1">
+            <span id="jumpTotalLabel">of 0</span>
+          </label>
+        </div>
+      </nav>
+
+      <article id="pairCard" class="card" aria-labelledby="pairTopicHeading">
+        <div class="pair-header">
+          <div>
+            <h2 id="pairTopicHeading">Topic</h2>
+          </div>
+          <div class="pills">
+            <span id="pairDomainPill" class="pill hidden"></span>
+            <span id="pairStatusPill" class="pill">Unjudged</span>
+            <span id="pairRowPill" class="pill mono"></span>
+          </div>
+        </div>
+
+        <div class="passages-grid">
+          <section class="passage-card" aria-label="Source passage">
+            <div class="passage-meta">
+              <div>
+                <div class="passage-role">Source Passage</div>
+                <p id="sourceBook" class="passage-book"></p>
+              </div>
+              <span id="sourceId" class="pill mono"></span>
+            </div>
+            <p id="sourceText" class="passage-text"></p>
+          </section>
+
+          <section class="passage-card" aria-label="Candidate passage">
+            <div class="passage-meta">
+              <div>
+                <div class="passage-role">Candidate Passage</div>
+                <p id="candidateBook" class="passage-book"></p>
+              </div>
+              <span id="candidateId" class="pill mono"></span>
+            </div>
+            <p id="candidateText" class="passage-text"></p>
+          </section>
+        </div>
+
+        <section class="retrieval-meta" aria-labelledby="retrievalMetaHeading">
+          <div class="retrieval-meta-header">
+            <h3 id="retrievalMetaHeading">Retrieval Discovery Metadata</h3>
+            <div class="toolbar-actions">
+              <label class="checkbox-label" for="autoRevealToggle">
+                <input id="autoRevealToggle" type="checkbox">
+                Auto-reveal after grading
+              </label>
+              <button id="revealMetaBtn" type="button">Reveal Channel &amp; Score (R)</button>
+            </div>
+          </div>
+          <p id="blindPlaceholder" class="subtitle"></p>
+          <div id="revealedMetaContent" class="hidden">
+            <div class="pills" style="margin-bottom: 8px;">
+              <span id="primaryChannelPill" class="pill mono"></span>
+              <span id="rankScorePill" class="pill mono"></span>
+            </div>
+            <div id="allChannelsPills" class="pills" style="margin-bottom: 8px;"></div>
+            <table class="channel-table">
+              <thead>
+                <tr>
+                  <th scope="col">Channel</th>
+                  <th scope="col">Best Rank</th>
+                  <th scope="col">Best Score</th>
+                </tr>
+              </thead>
+              <tbody id="channelTableBody"></tbody>
+            </table>
+          </div>
+        </section>
+      </article>
+
+      <section class="card grading-section" aria-labelledby="gradingHeading">
+        <h2 id="gradingHeading">Human Relevance Grade</h2>
+        <div class="grade-buttons" role="group" aria-labelledby="gradingHeading">
+          <button type="button" class="grade-btn" data-grade="3" aria-pressed="false">
+            <span class="grade-title">[3] Strongly Relevant</span>
+            <span class="grade-desc">Directly &amp; strongly relevant; useful cross-book connection</span>
+          </button>
+          <button type="button" class="grade-btn" data-grade="2" aria-pressed="false">
+            <span class="grade-title">[2] Moderately Relevant</span>
+            <span class="grade-desc">Meaningfully related; useful supporting context</span>
+          </button>
+          <button type="button" class="grade-btn" data-grade="1" aria-pressed="false">
+            <span class="grade-title">[1] Weak Overlap</span>
+            <span class="grade-desc">Weak topical overlap or marginal relevance</span>
+          </button>
+          <button type="button" class="grade-btn" data-grade="0" aria-pressed="false">
+            <span class="grade-title">[0] Not Relevant</span>
+            <span class="grade-desc">Not relevant; false-positive retrieval</span>
+          </button>
+        </div>
+
+        <div class="annotation-fields">
+          <div class="field">
+            <label for="relationshipInput">Relationship Classification (optional)</label>
+            <input id="relationshipInput" type="text" list="relationshipPresets" placeholder="e.g. complementary_explanation">
+            <datalist id="relationshipPresets">
+              <option value="complementary_explanation"></option>
+              <option value="mechanism_and_context"></option>
+              <option value="shared_concept"></option>
+              <option value="clinical_or_practical_correlation"></option>
+              <option value="contrast_or_exception"></option>
+              <option value="terminology_definition"></option>
+              <option value="bibliographic_reference"></option>
+              <option value="topical_overlap"></option>
+              <option value="false_positive"></option>
+            </datalist>
+          </div>
+          <div class="field">
+            <label for="noteInput">Annotation Note (optional)</label>
+            <textarea id="noteInput" placeholder="Short rationale, ambiguity note, or cross-book explanation..."></textarea>
+          </div>
+        </div>
+
+        <div class="grading-footer">
+          <div class="toolbar-actions">
+            <button id="clearGradeBtn" type="button" class="danger-subtle">Clear / Leave Unjudged (U)</button>
+            <label class="checkbox-label" for="autoAdvanceToggle">
+              <input id="autoAdvanceToggle" type="checkbox">
+              Auto-advance after grading
+            </label>
+          </div>
+          <label class="checkbox-label" for="confirmOverwriteToggle">
+            <input id="confirmOverwriteToggle" type="checkbox" checked>
+            Confirm before modifying verified or saved annotations
+          </label>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="confirmDialog" aria-labelledby="confirmTitle">
+    <h2 id="confirmTitle">Confirm Annotation Change</h2>
+    <p id="confirmMessage"></p>
+    <form method="dialog">
+      <div class="dialog-actions">
+        <button value="cancel" type="submit">Keep Existing</button>
+        <button value="confirm" type="submit" class="primary">Apply Change</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="shortcutsDialog" aria-labelledby="shortcutsTitle">
+    <h2 id="shortcutsTitle">Keyboard Shortcuts</h2>
+    <ul class="shortcut-list">
+      <li><span>Assign Grade 3 (Strongly relevant)</span><kbd>3</kbd></li>
+      <li><span>Assign Grade 2 (Moderately relevant)</span><kbd>2</kbd></li>
+      <li><span>Assign Grade 1 (Weak overlap)</span><kbd>1</kbd></li>
+      <li><span>Assign Grade 0 (Not relevant)</span><kbd>0</kbd></li>
+      <li><span>Clear grade (leave unjudged)</span><kbd>U</kbd></li>
+      <li><span>Next / Previous candidate</span><span><kbd>J</kbd> / <kbd>K</kbd> or arrows</span></li>
+      <li><span>Jump to next unjudged candidate</span><kbd>N</kbd></li>
+      <li><span>Toggle blind-review mode</span><kbd>B</kbd></li>
+      <li><span>Reveal or hide metadata (after grading)</span><kbd>R</kbd></li>
+      <li><span>Focus relationship classification</span><kbd>C</kbd></li>
+      <li><span>Focus annotation note</span><kbd>M</kbd></li>
+    </ul>
+    <form method="dialog">
+      <div class="dialog-actions">
+        <button value="close" type="submit" class="primary">Close</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script>
+    (function () {
+      "use strict";
+
+      const VALID_GRADES = new Set(["", "0", "1", "2", "3"]);
+      const VALID_STATUSES = new Set(["unjudged", "judged", "verified-positive"]);
+      const REQUIRED_COLUMNS = [
+        "topic",
+        "source_passage_id",
+        "candidate_passage_id",
+        "human_relevance_grade",
+        "annotation_status",
+      ];
+      const V2_COLUMNS = [
+        "domain",
+        "topic",
+        "source_passage_id",
+        "source_text",
+        "candidate_passage_id",
+        "candidate_text",
+        "source_book",
+        "candidate_book",
+        "candidate_discovery_channel",
+        "all_channels",
+        "channel_details",
+        "original_rank",
+        "original_score",
+        "human_relevance_grade",
+        "relationship_classification",
+        "annotation_note",
+        "annotation_status",
+      ];
+
+      function parseTsvMatrix(text) {
+        const rows = [];
+        let row = [];
+        let field = "";
+        let inQuotes = false;
+        let i = 0;
+
+        while (i < text.length) {
+          const ch = text[i];
+          if (inQuotes) {
+            if (ch === '"') {
+              if (text[i + 1] === '"') {
+                field += '"';
+                i += 2;
+                continue;
+              }
+              inQuotes = false;
+              i += 1;
+              continue;
+            }
+            field += ch;
+            i += 1;
+            continue;
+          }
+
+          if (ch === '"' && field.length === 0) {
+            inQuotes = true;
+            i += 1;
+            continue;
+          }
+          if (ch === "\t") {
+            row.push(field);
+            field = "";
+            i += 1;
+            continue;
+          }
+          if (ch === "\r" && text[i + 1] === "\n") {
+            row.push(field);
+            rows.push(row);
+            row = [];
+            field = "";
+            i += 2;
+            continue;
+          }
+          if (ch === "\n" || ch === "\r") {
+            row.push(field);
+            rows.push(row);
+            row = [];
+            field = "";
+            i += 1;
+            continue;
+          }
+          field += ch;
+          i += 1;
+        }
+
+        if (inQuotes) {
+          throw new Error("Malformed TSV: unterminated quoted field.");
+        }
+        if (field.length > 0 || row.length > 0) {
+          row.push(field);
+          rows.push(row);
+        }
+        return rows.filter((cells, idx) => idx === 0 || !(cells.length === 1 && cells[0] === ""));
+      }
+
+      function escapeTsvCell(value) {
+        const str = value == null ? "" : String(value);
+        if (
+          str.includes("\t") ||
+          str.includes("\n") ||
+          str.includes("\r") ||
+          str.includes('"')
+        ) {
+          return '"' + str.replaceAll('"', '""') + '"';
+        }
+        return str;
+      }
+
+      function serializeReviewTsv(headers, rows) {
+        const out = [headers.map(escapeTsvCell).join("\t")];
+        for (const row of rows) {
+          out.push(headers.map((col) => escapeTsvCell(row[col] ?? "")).join("\t"));
+        }
+        return out.join("\n") + "\n";
+      }
+
+      function parseReviewTsv(text) {
+        const cleaned = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+        const matrix = parseTsvMatrix(cleaned);
+        if (matrix.length === 0) {
+          throw new Error("TSV file is empty.");
+        }
+        const headers = matrix[0];
+        if (headers.some((h) => h === "")) {
+          throw new Error("Malformed TSV header: empty column name.");
+        }
+        const uniqueHeaders = new Set(headers);
+        if (uniqueHeaders.size !== headers.length) {
+          throw new Error("Malformed TSV header: duplicate column names.");
+        }
+        const missing = REQUIRED_COLUMNS.filter((col) => !uniqueHeaders.has(col));
+        if (missing.length > 0) {
+          throw new Error("Missing required TSV columns: " + missing.join(", "));
+        }
+
+        const seenPairs = new Set();
+        const rows = [];
+        for (let r = 1; r < matrix.length; r += 1) {
+          const cells = matrix[r];
+          if (cells.length !== headers.length) {
+            throw new Error(
+              "Row " +
+                (r + 1) +
+                " has " +
+                cells.length +
+                " columns, expected " +
+                headers.length +
+                "."
+            );
+          }
+          const obj = {};
+          for (let c = 0; c < headers.length; c += 1) {
+            obj[headers[c]] = cells[c];
+          }
+          const grade = (obj.human_relevance_grade ?? "").trim();
+          const status = (obj.annotation_status ?? "").trim();
+          if (!VALID_GRADES.has(grade)) {
+            throw new Error(
+              "Invalid relevance grade '" + grade + "' at row " + (r + 1) + " (expected 0, 1, 2, 3, or blank)."
+            );
+          }
+          if (!VALID_STATUSES.has(status)) {
+            throw new Error(
+              "Invalid annotation_status '" + status + "' at row " + (r + 1) + "."
+            );
+          }
+          if (status === "unjudged" && grade !== "") {
+            throw new Error("Row " + (r + 1) + " has status 'unjudged' but grade '" + grade + "'.");
+          }
+          if (status !== "unjudged" && grade === "") {
+            throw new Error("Row " + (r + 1) + " has status '" + status + "' with blank grade.");
+          }
+          const pairKey = obj.source_passage_id + "\0" + obj.candidate_passage_id;
+          if (seenPairs.has(pairKey)) {
+            throw new Error(
+              "Duplicate candidate pair (" +
+                obj.source_passage_id +
+                ", " +
+                obj.candidate_passage_id +
+                ") at row " +
+                (r + 1) +
+                "."
+            );
+          }
+          seenPairs.add(pairKey);
+          obj.human_relevance_grade = grade;
+          obj.annotation_status = status;
+          obj.domain = obj.domain ?? "";
+          obj.relationship_classification = obj.relationship_classification ?? "";
+          obj.annotation_note = obj.annotation_note ?? "";
+          obj._initialStatus = status;
+          obj._initialGrade = grade;
+          rows.push(obj);
+        }
+
+        const outHeaders = headers.slice();
+        for (const col of ["relationship_classification", "annotation_note"]) {
+          if (!outHeaders.includes(col)) {
+            outHeaders.splice(Math.max(outHeaders.length - 1, 0), 0, col);
+          }
+        }
+        return { headers: outHeaders, rows };
+      }
+
+      function parseChannelDetails(row) {
+        if (row.channel_details) {
+          try {
+            const parsed = JSON.parse(row.channel_details);
+            if (Array.isArray(parsed) && parsed.length > 0) {
+              return parsed.slice().sort((a, b) => {
+                const ra = a && a.rank != null ? Number(a.rank) : 999999;
+                const rb = b && b.rank != null ? Number(b.rank) : 999999;
+                if (ra !== rb) return ra - rb;
+                const sa = a && a.score != null ? Number(a.score) : -Infinity;
+                const sb = b && b.score != null ? Number(b.score) : -Infinity;
+                return sb - sa;
+              });
+            }
+          } catch (_err) {
+            // Fall through to single-channel fallback below.
+          }
+        }
+        if (row.candidate_discovery_channel || row.original_rank || row.original_score) {
+          return [
+            {
+              channel: row.candidate_discovery_channel || "unknown",
+              rank: row.original_rank ? Number(row.original_rank) : null,
+              score: row.original_score ? Number(row.original_score) : null,
+            },
+          ];
+        }
+        return [];
+      }
+
+      function normalizeChannelToken(token) {
+        const cleaned = String(token || "").trim();
+        if (!cleaned) return "";
+        const withoutRank = cleaned.replace(/@\d+$/, "");
+        const colonIdx = withoutRank.indexOf(":");
+        const name = colonIdx >= 0 ? withoutRank.slice(colonIdx + 1) : withoutRank;
+        return name.trim().toUpperCase();
+      }
+
+      function extractChannelNames(row) {
+        const seen = new Set();
+        const result = [];
+        const add = (label) => {
+          const norm = String(label || "").trim().toUpperCase();
+          if (norm && !seen.has(norm)) {
+            seen.add(norm);
+            result.push(norm);
+          }
+        };
+        if (row.candidate_discovery_channel) {
+          add(row.candidate_discovery_channel);
+        }
+        for (const detail of parseChannelDetails(row)) {
+          if (detail && detail.channel) {
+            add(detail.channel);
+          }
+        }
+        for (const part of String(row.all_channels || "").split(/[;|]/)) {
+          const norm = normalizeChannelToken(part);
+          if (norm) add(norm);
+        }
+        return result;
+      }
+
+      function buildPairId(row) {
+        return row.source_passage_id + "::" + row.candidate_passage_id;
+      }
+
+      function shouldProtectExistingAnnotation(row, nextGrade, nextStatus) {
+        const currentGrade = row.human_relevance_grade ?? "";
+        const currentStatus = row.annotation_status ?? "unjudged";
+        if (currentStatus === "verified-positive" && (nextGrade !== currentGrade || nextStatus !== "verified-positive")) {
+          return {
+            reason: "verified-positive",
+            message:
+              "This candidate pair is a baseline verified-positive target (Grade 3). " +
+              (nextGrade === ""
+                ? "Clearing it removes its verified-positive status."
+                : "Changing its grade from 3 to " + nextGrade + " replaces its verified-positive status with human-judged."),
+          };
+        }
+        if (
+          currentStatus === "judged" &&
+          currentGrade !== "" &&
+          (nextGrade === "" || (row._initialStatus === "judged" && nextGrade !== currentGrade))
+        ) {
+          return {
+            reason: "saved-judgment",
+            message:
+              nextGrade === ""
+                ? "Clear existing Grade " + currentGrade + " annotation and return this pair to Unjudged?"
+                : "Overwrite previously saved Grade " + currentGrade + " with Grade " + nextGrade + "?",
+          };
+        }
+        return null;
+      }
+
+      function applyGradeMutation(row, nextGrade) {
+        const normalized = nextGrade == null ? "" : String(nextGrade).trim();
+        if (!VALID_GRADES.has(normalized)) {
+          throw new Error("Invalid grade: " + normalized);
+        }
+        if (normalized === "") {
+          row.human_relevance_grade = "";
+          row.annotation_status = "unjudged";
+          return row;
+        }
+        row.human_relevance_grade = normalized;
+        if (row._initialStatus === "verified-positive" && normalized === "3") {
+          row.annotation_status = "verified-positive";
+        } else {
+          row.annotation_status = "judged";
+        }
+        return row;
+      }
+
+      function computeProgressStats(rows) {
+        const counts = {
+          total: rows.length,
+          reviewed: 0,
+          unjudged: 0,
+          judged: 0,
+          verifiedPositive: 0,
+          grades: { "3": 0, "2": 0, "1": 0, "0": 0 },
+        };
+        for (const row of rows) {
+          if (row.annotation_status === "unjudged") {
+            counts.unjudged += 1;
+            continue;
+          }
+          counts.reviewed += 1;
+          if (row.annotation_status === "verified-positive") {
+            counts.verifiedPositive += 1;
+          } else {
+            counts.judged += 1;
+          }
+          if (row.human_relevance_grade in counts.grades) {
+            counts.grades[row.human_relevance_grade] += 1;
+          }
+        }
+        return counts;
+      }
+
+      function getMetadataVisibility(row, blindMode, revealedPairIds) {
+        const hasGrade = (row.human_relevance_grade ?? "") !== "";
+        const pairId = buildPairId(row);
+        if (!blindMode) {
+          return {
+            visible: true,
+            canReveal: true,
+            lockedReason: "",
+          };
+        }
+        if (!hasGrade) {
+          return {
+            visible: false,
+            canReveal: false,
+            lockedReason: "Blind-review mode is ON. Assign a relevance grade (0–3) before revealing discovery channel, rank, or score.",
+          };
+        }
+        const revealed = Boolean(revealedPairIds && revealedPairIds.has(pairId));
+        return {
+          visible: revealed,
+          canReveal: true,
+          lockedReason: revealed
+            ? ""
+            : "Grade assigned (" + row.human_relevance_grade + "). Click 'Reveal Channel & Score (R)' to inspect discovery metadata.",
+        };
+      }
+
+      function matchesFilters(row, filters, blindMode) {
+        if (filters.domain && filters.domain !== "ALL" && (row.domain || "") !== filters.domain) {
+          return false;
+        }
+        if (filters.topic && filters.topic !== "ALL" && row.topic !== filters.topic) {
+          return false;
+        }
+        const sf = filters.status || "ALL";
+        if (sf === "unjudged" && row.annotation_status !== "unjudged") return false;
+        if (sf === "reviewed" && row.annotation_status === "unjudged") return false;
+        if (sf === "judged" && row.annotation_status !== "judged") return false;
+        if (sf === "verified-positive" && row.annotation_status !== "verified-positive") return false;
+        if (sf.startsWith("grade:")) {
+          const target = sf.slice(6);
+          if (row.human_relevance_grade !== target) return false;
+        }
+        if (!blindMode && filters.channel && filters.channel !== "ALL") {
+          const channels = extractChannelNames(row);
+          if (!channels.includes(filters.channel.toUpperCase())) return false;
+        }
+        if (filters.query && filters.query.trim() !== "") {
+          const q = filters.query.trim().toLowerCase();
+          const haystack = [
+            row.domain,
+            row.topic,
+            row.source_passage_id,
+            row.candidate_passage_id,
+            row.source_book,
+            row.candidate_book,
+            row.source_text,
+            row.candidate_text,
+            row.relationship_classification,
+            row.annotation_note,
+          ]
+            .join("\n")
+            .toLowerCase();
+          if (!haystack.includes(q)) return false;
+        }
+        return true;
+      }
+
+      function buildDatasetSignature(fileName, rows) {
+        const first = rows[0] ? buildPairId(rows[0]) : "";
+        const last = rows[rows.length - 1] ? buildPairId(rows[rows.length - 1]) : "";
+        return "entangle_review_v2:" + fileName + ":" + rows.length + ":" + first + ":" + last;
+      }
+
+      const api = {
+        V2_COLUMNS,
+        parseTsvMatrix,
+        escapeTsvCell,
+        serializeReviewTsv,
+        parseReviewTsv,
+        parseChannelDetails,
+        extractChannelNames,
+        buildPairId,
+        shouldProtectExistingAnnotation,
+        applyGradeMutation,
+        computeProgressStats,
+        getMetadataVisibility,
+        matchesFilters,
+        buildDatasetSignature,
+      };
+
+      if (typeof module !== "undefined" && module.exports) {
+        module.exports = api;
+      }
+      if (typeof window !== "undefined") {
+        window.EntangleAnnotator = api;
+      }
+
+      if (typeof document === "undefined") {
+        return;
+      }
+
+      const state = {
+        fileName: "candidates-review.tsv",
+        headers: [],
+        rows: [],
+        filteredIndices: [],
+        cursor: 0,
+        blindMode: true,
+        autoReveal: false,
+        autoAdvance: false,
+        confirmOverwrite: true,
+        revealedPairIds: new Set(),
+        dirty: false,
+        pendingDraft: null,
+        draftKey: "",
+      };
+
+      const el = {
+        tsvFileInput: document.getElementById("tsvFileInput"),
+        emptyState: document.getElementById("emptyState"),
+        workspace: document.getElementById("workspace"),
+        errorBanner: document.getElementById("errorBanner"),
+        errorText: document.getElementById("errorText"),
+        dismissErrorBtn: document.getElementById("dismissErrorBtn"),
+        draftBanner: document.getElementById("draftBanner"),
+        draftText: document.getElementById("draftText"),
+        restoreDraftBtn: document.getElementById("restoreDraftBtn"),
+        discardDraftBtn: document.getElementById("discardDraftBtn"),
+        blindModeBtn: document.getElementById("blindModeBtn"),
+        shortcutsBtn: document.getElementById("shortcutsBtn"),
+        exportBtn: document.getElementById("exportBtn"),
+        fileNamePill: document.getElementById("fileNamePill"),
+        totalPill: document.getElementById("totalPill"),
+        reviewedPill: document.getElementById("reviewedPill"),
+        unjudgedPill: document.getElementById("unjudgedPill"),
+        verifiedPill: document.getElementById("verifiedPill"),
+        dirtyPill: document.getElementById("dirtyPill"),
+        g3Pill: document.getElementById("g3Pill"),
+        g2Pill: document.getElementById("g2Pill"),
+        g1Pill: document.getElementById("g1Pill"),
+        g0Pill: document.getElementById("g0Pill"),
+        progressBar: document.getElementById("progressBar"),
+        domainFilterField: document.getElementById("domainFilterField"),
+        domainFilter: document.getElementById("domainFilter"),
+        topicFilter: document.getElementById("topicFilter"),
+        statusFilter: document.getElementById("statusFilter"),
+        channelFilter: document.getElementById("channelFilter"),
+        searchFilter: document.getElementById("searchFilter"),
+        prevBtn: document.getElementById("prevBtn"),
+        nextBtn: document.getElementById("nextBtn"),
+        nextUnjudgedBtn: document.getElementById("nextUnjudgedBtn"),
+        filterCountLabel: document.getElementById("filterCountLabel"),
+        jumpInput: document.getElementById("jumpInput"),
+        jumpTotalLabel: document.getElementById("jumpTotalLabel"),
+        pairCard: document.getElementById("pairCard"),
+        pairTopicHeading: document.getElementById("pairTopicHeading"),
+        pairDomainPill: document.getElementById("pairDomainPill"),
+        pairStatusPill: document.getElementById("pairStatusPill"),
+        pairRowPill: document.getElementById("pairRowPill"),
+        sourceBook: document.getElementById("sourceBook"),
+        sourceId: document.getElementById("sourceId"),
+        sourceText: document.getElementById("sourceText"),
+        candidateBook: document.getElementById("candidateBook"),
+        candidateId: document.getElementById("candidateId"),
+        candidateText: document.getElementById("candidateText"),
+        autoRevealToggle: document.getElementById("autoRevealToggle"),
+        revealMetaBtn: document.getElementById("revealMetaBtn"),
+        blindPlaceholder: document.getElementById("blindPlaceholder"),
+        revealedMetaContent: document.getElementById("revealedMetaContent"),
+        primaryChannelPill: document.getElementById("primaryChannelPill"),
+        rankScorePill: document.getElementById("rankScorePill"),
+        allChannelsPills: document.getElementById("allChannelsPills"),
+        channelTableBody: document.getElementById("channelTableBody"),
+        gradeButtons: Array.from(document.querySelectorAll("button.grade-btn")),
+        relationshipInput: document.getElementById("relationshipInput"),
+        noteInput: document.getElementById("noteInput"),
+        clearGradeBtn: document.getElementById("clearGradeBtn"),
+        autoAdvanceToggle: document.getElementById("autoAdvanceToggle"),
+        confirmOverwriteToggle: document.getElementById("confirmOverwriteToggle"),
+        confirmDialog: document.getElementById("confirmDialog"),
+        confirmMessage: document.getElementById("confirmMessage"),
+        shortcutsDialog: document.getElementById("shortcutsDialog"),
+      };
+
+      function showError(message) {
+        el.errorText.textContent = message;
+        el.errorBanner.classList.remove("hidden");
+      }
+
+      function clearError() {
+        el.errorText.textContent = "";
+        el.errorBanner.classList.add("hidden");
+      }
+
+      function saveDraftToStorage() {
+        if (!state.draftKey || state.rows.length === 0) return;
+        try {
+          const entries = {};
+          for (const row of state.rows) {
+            if (
+              row.human_relevance_grade !== row._initialGrade ||
+              row.annotation_status !== row._initialStatus ||
+              row.relationship_classification !== "" ||
+              row.annotation_note !== ""
+            ) {
+              entries[buildPairId(row)] = {
+                grade: row.human_relevance_grade,
+                status: row.annotation_status,
+                classification: row.relationship_classification,
+                note: row.annotation_note,
+              };
+            }
+          }
+          window.localStorage.setItem(
+            state.draftKey,
+            JSON.stringify({ savedAt: new Date().toISOString(), entries })
+          );
+        } catch (_err) {
+          // Ignore storage quota or private browsing limitations cleanly.
+        }
+      }
+
+      function populateFilterOptions() {
+        const domains = Array.from(new Set(state.rows.map((r) => r.domain).filter(Boolean))).sort();
+        const topics = Array.from(new Set(state.rows.map((r) => r.topic).filter(Boolean))).sort();
+        const channels = Array.from(
+          new Set(state.rows.flatMap((r) => extractChannelNames(r)))
+        ).sort();
+
+        el.domainFilter.replaceChildren(new Option("All domains", "ALL"));
+        for (const d of domains) {
+          el.domainFilter.appendChild(new Option(d, d));
+        }
+        el.domainFilterField.classList.toggle("hidden", domains.length === 0);
+
+        el.topicFilter.replaceChildren(new Option("All topics (" + topics.length + ")", "ALL"));
+        for (const t of topics) {
+          el.topicFilter.appendChild(new Option(t, t));
+        }
+
+        updateChannelFilterOptions(channels);
+      }
+
+      function updateChannelFilterOptions(cachedChannels) {
+        const channels =
+          cachedChannels ||
+          Array.from(
+            new Set(state.rows.flatMap((r) => extractChannelNames(r)))
+          ).sort();
+
+        if (state.blindMode) {
+          el.channelFilter.replaceChildren(new Option("Disabled in blind mode", "ALL"));
+          el.channelFilter.value = "ALL";
+          el.channelFilter.disabled = true;
+        } else {
+          el.channelFilter.replaceChildren(new Option("All channels", "ALL"));
+          for (const ch of channels) {
+            el.channelFilter.appendChild(new Option(ch, ch));
+          }
+          el.channelFilter.disabled = false;
+        }
+      }
+
+      function currentFilters() {
+        return {
+          domain: el.domainFilter.value,
+          topic: el.topicFilter.value,
+          status: el.statusFilter.value,
+          channel: el.channelFilter.value,
+          query: el.searchFilter.value,
+        };
+      }
+
+      function recomputeFilter(preserveRowIndex) {
+        const prevRowIdx =
+          typeof preserveRowIndex === "number"
+            ? preserveRowIndex
+            : state.filteredIndices[state.cursor];
+        const filters = currentFilters();
+        state.filteredIndices = [];
+        for (let i = 0; i < state.rows.length; i += 1) {
+          if (matchesFilters(state.rows[i], filters, state.blindMode)) {
+            state.filteredIndices.push(i);
+          }
+        }
+        if (state.filteredIndices.length === 0) {
+          state.cursor = 0;
+        } else {
+          const foundPos = state.filteredIndices.indexOf(prevRowIdx);
+          if (foundPos >= 0) {
+            state.cursor = foundPos;
+          } else if (state.cursor >= state.filteredIndices.length) {
+            state.cursor = state.filteredIndices.length - 1;
+          }
+        }
+        render();
+      }
+
+      function renderStats() {
+        const stats = computeProgressStats(state.rows);
+        el.fileNamePill.textContent = state.fileName;
+        el.totalPill.textContent = stats.total + " total";
+        el.reviewedPill.textContent = stats.reviewed + " reviewed";
+        el.unjudgedPill.textContent = stats.unjudged + " unjudged";
+        el.verifiedPill.textContent = stats.verifiedPositive + " verified positive";
+        el.g3Pill.textContent = "G3: " + stats.grades["3"];
+        el.g2Pill.textContent = "G2: " + stats.grades["2"];
+        el.g1Pill.textContent = "G1: " + stats.grades["1"];
+        el.g0Pill.textContent = "G0: " + stats.grades["0"];
+        el.progressBar.max = Math.max(stats.total, 1);
+        el.progressBar.value = stats.reviewed;
+        el.dirtyPill.classList.toggle("hidden", !state.dirty);
+        el.exportBtn.disabled = state.rows.length === 0;
+      }
+
+      function renderMetadata(row) {
+        const vis = getMetadataVisibility(row, state.blindMode, state.revealedPairIds);
+        el.revealMetaBtn.classList.toggle("hidden", !state.blindMode);
+        el.revealMetaBtn.disabled = !vis.canReveal;
+        el.revealMetaBtn.textContent = vis.visible
+          ? "Hide Channel & Score (R)"
+          : "Reveal Channel & Score (R)";
+
+        if (!vis.visible) {
+          el.blindPlaceholder.textContent = vis.lockedReason;
+          el.blindPlaceholder.classList.remove("hidden");
+          el.revealedMetaContent.classList.add("hidden");
+          return;
+        }
+
+        el.blindPlaceholder.classList.add("hidden");
+        el.revealedMetaContent.classList.remove("hidden");
+        el.primaryChannelPill.textContent =
+          "Primary channel: " + (row.candidate_discovery_channel || "unknown");
+        el.rankScorePill.textContent =
+          "Original rank: " +
+          (row.original_rank || "-") +
+          " · Score: " +
+          (row.original_score || "-");
+
+        const channels = extractChannelNames(row);
+        el.allChannelsPills.replaceChildren();
+        for (const ch of channels) {
+          const pill = document.createElement("span");
+          pill.className = "pill mono";
+          pill.textContent = ch;
+          el.allChannelsPills.appendChild(pill);
+        }
+
+        const details = parseChannelDetails(row);
+        el.channelTableBody.replaceChildren();
+        if (details.length === 0) {
+          const tr = document.createElement("tr");
+          const td = document.createElement("td");
+          td.colSpan = 3;
+          td.textContent = "No discovery channel metrics recorded.";
+          tr.appendChild(td);
+          el.channelTableBody.appendChild(tr);
+        } else {
+          for (const item of details) {
+            const tr = document.createElement("tr");
+            const tdCh = document.createElement("td");
+            tdCh.textContent = item.channel ?? "-";
+            const tdRank = document.createElement("td");
+            tdRank.textContent = item.rank != null ? String(item.rank) : "-";
+            const tdScore = document.createElement("td");
+            tdScore.textContent =
+              typeof item.score === "number" ? item.score.toFixed(6) : item.score ?? "-";
+            tr.append(tdCh, tdRank, tdScore);
+            el.channelTableBody.appendChild(tr);
+          }
+        }
+      }
+
+      function render() {
+        const hasData = state.rows.length > 0;
+        el.emptyState.classList.toggle("hidden", hasData);
+        el.workspace.classList.toggle("hidden", !hasData);
+        if (!hasData) {
+          renderStats();
+          return;
+        }
+
+        renderStats();
+        el.blindModeBtn.textContent = "Blind Review: " + (state.blindMode ? "ON" : "OFF") + " (B)";
+        el.blindModeBtn.setAttribute("aria-pressed", String(state.blindMode));
+        el.blindModeBtn.classList.toggle("toggle-active", state.blindMode);
+
+        const matchCount = state.filteredIndices.length;
+        el.filterCountLabel.textContent = matchCount + " matching";
+        el.jumpTotalLabel.textContent = "of " + matchCount;
+        el.jumpInput.max = Math.max(matchCount, 1);
+
+        if (matchCount === 0) {
+          el.pairTopicHeading.textContent = "No candidate pairs match the current filter";
+          el.pairDomainPill.classList.add("hidden");
+          el.pairStatusPill.textContent = "No match";
+          el.pairStatusPill.className = "pill";
+          el.pairRowPill.textContent = "";
+          el.sourceBook.textContent = "";
+          el.sourceId.textContent = "";
+          el.sourceText.textContent = "";
+          el.candidateBook.textContent = "";
+          el.candidateId.textContent = "";
+          el.candidateText.textContent = "";
+          el.blindPlaceholder.textContent = "Adjust filters above to inspect candidate pairs.";
+          el.blindPlaceholder.classList.remove("hidden");
+          el.revealedMetaContent.classList.add("hidden");
+          el.prevBtn.disabled = true;
+          el.nextBtn.disabled = true;
+          el.jumpInput.value = "0";
+          for (const btn of el.gradeButtons) {
+            btn.disabled = true;
+            btn.classList.remove("selected");
+            btn.setAttribute("aria-pressed", "false");
+          }
+          el.clearGradeBtn.disabled = true;
+          el.relationshipInput.value = "";
+          el.noteInput.value = "";
+          el.relationshipInput.disabled = true;
+          el.noteInput.disabled = true;
+          return;
+        }
+
+        const rowIndex = state.filteredIndices[state.cursor];
+        const row = state.rows[rowIndex];
+        el.jumpInput.value = String(state.cursor + 1);
+        el.prevBtn.disabled = state.cursor <= 0;
+        el.nextBtn.disabled = state.cursor >= matchCount - 1;
+
+        el.pairTopicHeading.textContent = row.topic || "(untitled topic)";
+        if (row.domain) {
+          el.pairDomainPill.textContent = "Domain: " + row.domain;
+          el.pairDomainPill.classList.remove("hidden");
+        } else {
+          el.pairDomainPill.classList.add("hidden");
+        }
+
+        el.pairRowPill.textContent = "Row " + (rowIndex + 1) + " / " + state.rows.length;
+        if (row.annotation_status === "verified-positive") {
+          el.pairStatusPill.textContent = "Verified Positive (Grade 3)";
+          el.pairStatusPill.className = "pill g3";
+        } else if (row.annotation_status === "judged") {
+          el.pairStatusPill.textContent = "Judged (Grade " + row.human_relevance_grade + ")";
+          el.pairStatusPill.className = "pill g" + row.human_relevance_grade;
+        } else {
+          el.pairStatusPill.textContent = "Unjudged";
+          el.pairStatusPill.className = "pill";
+        }
+
+        el.sourceBook.textContent = row.source_book || "(unknown book)";
+        el.sourceId.textContent = row.source_passage_id;
+        el.sourceText.textContent = row.source_text || "";
+
+        el.candidateBook.textContent = row.candidate_book || "(unknown book)";
+        el.candidateId.textContent = row.candidate_passage_id;
+        el.candidateText.textContent = row.candidate_text || "";
+
+        renderMetadata(row);
+
+        for (const btn of el.gradeButtons) {
+          btn.disabled = false;
+          const isSelected = btn.dataset.grade === row.human_relevance_grade;
+          btn.classList.toggle("selected", isSelected);
+          btn.setAttribute("aria-pressed", String(isSelected));
+        }
+        el.clearGradeBtn.disabled = row.annotation_status === "unjudged";
+        el.relationshipInput.disabled = false;
+        el.noteInput.disabled = false;
+        el.relationshipInput.value = row.relationship_classification || "";
+        el.noteInput.value = row.annotation_note || "";
+      }
+
+      function askConfirmation(message) {
+        return new Promise((resolve) => {
+          el.confirmMessage.textContent = message;
+          el.confirmDialog.returnValue = "";
+          const onClose = () => {
+            el.confirmDialog.removeEventListener("close", onClose);
+            const accepted = el.confirmDialog.returnValue === "confirm";
+            el.confirmDialog.returnValue = "";
+            resolve(accepted);
+          };
+          el.confirmDialog.addEventListener("close", onClose);
+          el.confirmDialog.showModal();
+        });
+      }
+
+      function currentRow() {
+        if (state.filteredIndices.length === 0) return null;
+        return state.rows[state.filteredIndices[state.cursor]] || null;
+      }
+
+      async function setGradeOnCurrent(nextGrade) {
+        const rowIndex = state.filteredIndices[state.cursor];
+        if (rowIndex === undefined) return;
+        const row = state.rows[rowIndex];
+        const normalized = nextGrade == null ? "" : String(nextGrade).trim();
+        const nextStatus =
+          normalized === ""
+            ? "unjudged"
+            : row._initialStatus === "verified-positive" && normalized === "3"
+              ? "verified-positive"
+              : "judged";
+
+        if (state.confirmOverwrite) {
+          const guard = shouldProtectExistingAnnotation(row, normalized, nextStatus);
+          if (guard) {
+            const confirmed = await askConfirmation(guard.message);
+            if (!confirmed) {
+              return;
+            }
+          }
+        }
+
+        applyGradeMutation(row, normalized);
+        state.dirty = true;
+
+        const pairId = buildPairId(row);
+        if (normalized === "") {
+          state.revealedPairIds.delete(pairId);
+        } else if (state.autoReveal) {
+          state.revealedPairIds.add(pairId);
+        }
+
+        saveDraftToStorage();
+        recomputeFilter(rowIndex);
+
+        if (normalized !== "" && state.autoAdvance) {
+          jumpToNextUnjudged(false);
+        }
+      }
+
+      function jumpToNextUnjudged(fallbackWrap) {
+        const total = state.filteredIndices.length;
+        if (total === 0) return;
+        for (let offset = 1; offset < total; offset += 1) {
+          const candidateCursor = (state.cursor + offset) % total;
+          const row = state.rows[state.filteredIndices[candidateCursor]];
+          if (row.annotation_status === "unjudged") {
+            state.cursor = candidateCursor;
+            render();
+            return;
+          }
+        }
+        if (fallbackWrap !== false && state.cursor < total - 1) {
+          state.cursor += 1;
+          render();
+        }
+      }
+
+      function loadParsedDataset(fileName, parsed) {
+        clearError();
+        state.fileName = fileName;
+        state.headers = parsed.headers;
+        state.rows = parsed.rows;
+        state.cursor = 0;
+        state.revealedPairIds = new Set();
+        state.dirty = false;
+        state.draftKey = buildDatasetSignature(fileName, parsed.rows);
+        state.pendingDraft = null;
+
+        try {
+          const savedRaw = window.localStorage.getItem(state.draftKey);
+          if (savedRaw) {
+            const saved = JSON.parse(savedRaw);
+            if (saved && saved.entries && Object.keys(saved.entries).length > 0) {
+              state.pendingDraft = saved;
+              el.draftText.textContent =
+                "Found local draft from " +
+                (saved.savedAt || "earlier session") +
+                " (" +
+                Object.keys(saved.entries).length +
+                " updated pairs).";
+              el.draftBanner.classList.remove("hidden");
+            } else {
+              el.draftBanner.classList.add("hidden");
+            }
+          } else {
+            el.draftBanner.classList.add("hidden");
+          }
+        } catch (_err) {
+          el.draftBanner.classList.add("hidden");
+        }
+
+        populateFilterOptions();
+        recomputeFilter();
+      }
+
+      function handleFileObject(file) {
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          try {
+            const parsed = parseReviewTsv(String(reader.result || ""));
+            loadParsedDataset(file.name, parsed);
+          } catch (err) {
+            showError(err && err.message ? err.message : String(err));
+          }
+        };
+        reader.onerror = () => showError("Could not read file: " + file.name);
+        reader.readAsText(file, "utf-8");
+      }
+
+      el.tsvFileInput.addEventListener("change", (event) => {
+        const file = event.target.files && event.target.files[0];
+        handleFileObject(file);
+      });
+
+      el.emptyState.addEventListener("dragover", (event) => {
+        event.preventDefault();
+        el.emptyState.classList.add("dragover");
+      });
+
+      el.emptyState.addEventListener("dragleave", () => {
+        el.emptyState.classList.remove("dragover");
+      });
+
+      el.emptyState.addEventListener("drop", (event) => {
+        event.preventDefault();
+        el.emptyState.classList.remove("dragover");
+        const file = event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0];
+        handleFileObject(file);
+      });
+
+      el.dismissErrorBtn.addEventListener("click", clearError);
+
+      el.restoreDraftBtn.addEventListener("click", () => {
+        if (!state.pendingDraft || !state.pendingDraft.entries) return;
+        const entries = state.pendingDraft.entries;
+        for (const row of state.rows) {
+          const hit = entries[buildPairId(row)];
+          if (!hit) continue;
+          if (VALID_GRADES.has(hit.grade ?? "")) {
+            row.human_relevance_grade = hit.grade ?? "";
+          }
+          if (VALID_STATUSES.has(hit.status ?? "")) {
+            row.annotation_status = hit.status;
+          }
+          if (typeof hit.classification === "string") {
+            row.relationship_classification = hit.classification;
+          }
+          if (typeof hit.note === "string") {
+            row.annotation_note = hit.note;
+          }
+        }
+        state.dirty = true;
+        state.pendingDraft = null;
+        el.draftBanner.classList.add("hidden");
+        recomputeFilter();
+      });
+
+      el.discardDraftBtn.addEventListener("click", () => {
+        try {
+          if (state.draftKey) {
+            window.localStorage.removeItem(state.draftKey);
+          }
+        } catch (_err) {}
+        state.pendingDraft = null;
+        el.draftBanner.classList.add("hidden");
+      });
+
+      el.blindModeBtn.addEventListener("click", () => {
+        state.blindMode = !state.blindMode;
+        updateChannelFilterOptions();
+        recomputeFilter();
+      });
+
+      el.autoRevealToggle.addEventListener("change", () => {
+        state.autoReveal = el.autoRevealToggle.checked;
+      });
+
+      el.autoAdvanceToggle.addEventListener("change", () => {
+        state.autoAdvance = el.autoAdvanceToggle.checked;
+      });
+
+      el.confirmOverwriteToggle.addEventListener("change", () => {
+        state.confirmOverwrite = el.confirmOverwriteToggle.checked;
+      });
+
+      el.revealMetaBtn.addEventListener("click", () => {
+        const row = currentRow();
+        if (!row || (row.human_relevance_grade ?? "") === "") return;
+        const pairId = buildPairId(row);
+        if (state.revealedPairIds.has(pairId)) {
+          state.revealedPairIds.delete(pairId);
+        } else {
+          state.revealedPairIds.add(pairId);
+        }
+        renderMetadata(row);
+      });
+
+      for (const btn of el.gradeButtons) {
+        btn.addEventListener("click", () => {
+          setGradeOnCurrent(btn.dataset.grade || "");
+        });
+      }
+
+      el.clearGradeBtn.addEventListener("click", () => {
+        setGradeOnCurrent("");
+      });
+
+      el.relationshipInput.addEventListener("input", () => {
+        const row = currentRow();
+        if (!row) return;
+        row.relationship_classification = el.relationshipInput.value;
+        state.dirty = true;
+        renderStats();
+        saveDraftToStorage();
+      });
+
+      el.noteInput.addEventListener("input", () => {
+        const row = currentRow();
+        if (!row) return;
+        row.annotation_note = el.noteInput.value;
+        state.dirty = true;
+        renderStats();
+        saveDraftToStorage();
+      });
+
+      for (const filterControl of [
+        el.domainFilter,
+        el.topicFilter,
+        el.statusFilter,
+        el.channelFilter,
+      ]) {
+        filterControl.addEventListener("change", () => recomputeFilter());
+      }
+
+      el.searchFilter.addEventListener("input", () => recomputeFilter());
+
+      el.prevBtn.addEventListener("click", () => {
+        if (state.cursor > 0) {
+          state.cursor -= 1;
+          render();
+        }
+      });
+
+      el.nextBtn.addEventListener("click", () => {
+        if (state.cursor < state.filteredIndices.length - 1) {
+          state.cursor += 1;
+          render();
+        }
+      });
+
+      el.nextUnjudgedBtn.addEventListener("click", () => {
+        jumpToNextUnjudged(true);
+      });
+
+      el.jumpInput.addEventListener("change", () => {
+        const idx = Number(el.jumpInput.value) - 1;
+        if (Number.isInteger(idx) && idx >= 0 && idx < state.filteredIndices.length) {
+          state.cursor = idx;
+        }
+        render();
+      });
+
+      el.shortcutsBtn.addEventListener("click", () => {
+        el.shortcutsDialog.showModal();
+      });
+
+      el.shortcutsDialog.addEventListener("close", () => {
+        el.shortcutsDialog.returnValue = "";
+      });
+
+      el.exportBtn.addEventListener("click", () => {
+        if (state.rows.length === 0) return;
+        try {
+          const tsvText = serializeReviewTsv(state.headers, state.rows);
+          const blob = new Blob([tsvText], { type: "text/tab-separated-values;charset=utf-8" });
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement("a");
+          const baseName = state.fileName.replace(/\.tsv$/i, "");
+          link.href = url;
+          link.download = baseName.endsWith("-reviewed")
+            ? baseName + ".tsv"
+            : baseName + "-reviewed.tsv";
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+          URL.revokeObjectURL(url);
+          state.dirty = false;
+          renderStats();
+        } catch (err) {
+          showError(err && err.message ? err.message : String(err));
+        }
+      });
+
+      document.addEventListener("keydown", (event) => {
+        if (event.ctrlKey || event.metaKey || event.altKey) return;
+        if (el.confirmDialog.open || el.shortcutsDialog.open) return;
+
+        const target = event.target;
+        const tag = target && target.tagName ? target.tagName.toLowerCase() : "";
+        if (tag === "input" || tag === "textarea" || tag === "select") {
+          return;
+        }
+
+        if (event.key === "?") {
+          event.preventDefault();
+          el.shortcutsDialog.showModal();
+          return;
+        }
+
+        if (state.rows.length === 0) return;
+
+        if (event.key === "3" || event.key === "2" || event.key === "1" || event.key === "0") {
+          event.preventDefault();
+          setGradeOnCurrent(event.key);
+        } else if (event.key === "u" || event.key === "U") {
+          event.preventDefault();
+          setGradeOnCurrent("");
+        } else if (event.key === "j" || event.key === "J" || event.key === "ArrowRight") {
+          event.preventDefault();
+          if (state.cursor < state.filteredIndices.length - 1) {
+            state.cursor += 1;
+            render();
+          }
+        } else if (event.key === "k" || event.key === "K" || event.key === "ArrowLeft") {
+          event.preventDefault();
+          if (state.cursor > 0) {
+            state.cursor -= 1;
+            render();
+          }
+        } else if (event.key === "n" || event.key === "N") {
+          event.preventDefault();
+          jumpToNextUnjudged(true);
+        } else if (event.key === "b" || event.key === "B") {
+          event.preventDefault();
+          el.blindModeBtn.click();
+        } else if (event.key === "r" || event.key === "R") {
+          event.preventDefault();
+          el.revealMetaBtn.click();
+        } else if (event.key === "c" || event.key === "C") {
+          event.preventDefault();
+          el.relationshipInput.focus();
+        } else if (event.key === "m" || event.key === "M") {
+          event.preventDefault();
+          el.noteInput.focus();
+        }
+      });
+
+      window.addEventListener("beforeunload", (event) => {
+        if (state.dirty) {
+          event.preventDefault();
+          event.returnValue = "";
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

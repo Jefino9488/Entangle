@@ -1,5 +1,13 @@
 # Knowledge engine benchmark
 
+## Human relevance annotation & qrels v2 workflow
+
+To measure judged precision alongside recall without treating unjudged candidates as grade `0`, Entangle provides an offline-first human relevance annotation pipeline in [benchmarks/README.md](benchmarks/README.md):
+
+- **Candidate export (6 production channels + standalone dense/lexical):** `benchmark_connections export-candidates` extracts deduplicated `(source_passage_id, candidate_passage_id)` pairs retaining `all_channels`, per-channel best rank/score (`channel_details`), and verified baseline targets while keeping passage excerpts local outside Git.
+- **Standalone offline review UI:** [annotate.html](benchmarks/annotate.html) loads `candidates-review.tsv` completely offline with side-by-side book/passage cards, blind-review mode (`B`) hiding channel/rank/score until grading (`0–3`), reveal toggle (`R`), confirmation guards for `verified-positive` or saved judgments, local draft autosave, and RFC-4180 TSV export.
+- **Versioned qrels & validation:** `evaluate_connections.py build-qrels` writes versioned qrels (e.g., `collected-qrels-v2.tsv`) with strict grade/status validation, duplicate detection, SQLite `--db` passage checks, explicit `label_breakdown` provenance, `precision_caveat` warnings when zero negative labels exist, `judged_coverage`, `per_query`, and optional multi-domain `per_domain` rollups while keeping the v1 [collected-qrels.tsv](benchmarks/collected-qrels.tsv) baseline reproducible.
+
 ## Optimized hybrid grouped retrieval (schema v12), 2026-12-02
 
 After shipping FastEmbed ONNX dense retrieval, stage-level instrumentation on the full 67,397-passage seven-PDF corpus (`library.sqlite`, MiniLM INT8 fingerprint `e4976e08665e0e67ca06290eaf52c90fd1be772bc7bcb18fe5bb7c305a69b38c`) identified the exact latency and ranking bottlenecks in `grouped_passage_relations()` (all uncached via `grouped_passage_relations_uncached()`):

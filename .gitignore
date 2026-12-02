@@ -16,6 +16,9 @@
 *.onnx
 __pycache__/
 *.pyc
+candidates-review*.tsv
+*-reviewed.tsv
+docs/benchmarks/candidates*.jsonl
 
 # Keystore secrets — never commit
 *.jks
