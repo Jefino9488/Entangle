@@ -81,7 +81,7 @@ impl Store {
             ],
         )?;
         tx.commit()?;
-        self.relation_cache.borrow_mut().1.clear();
+        self.invalidate_caches();
         Ok(previous
             .map(|(old, _)| old)
             .filter(|old| old != fingerprint))
@@ -96,7 +96,7 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?;
-        self.relation_cache.borrow_mut().1.clear();
+        self.invalidate_caches();
         Ok(previous)
     }
 
@@ -191,7 +191,7 @@ impl Store {
                 }
             }
             tx.commit()?;
-            self.relation_cache.borrow_mut().1.clear();
+            self.invalidate_caches();
             if corrupt.len() < 128 {
                 return Ok(());
             }
@@ -275,7 +275,7 @@ impl Store {
         }
         tx.commit()?;
         if written != 0 {
-            self.relation_cache.borrow_mut().1.clear();
+            self.invalidate_caches();
         }
         Ok(written)
     }
@@ -312,6 +312,50 @@ fn valid_blob(blob: &[u8], checksum: u32, dimensions: u32) -> bool {
     blob.len() == dimensions as usize * 4 && crc32fast::hash(blob) == checksum
 }
 
+#[inline]
+fn dot_f32_le(source: &[f32], blob: &[u8]) -> f32 {
+    let mut s0 = 0.0_f32;
+    let mut s1 = 0.0_f32;
+    let mut s2 = 0.0_f32;
+    let mut s3 = 0.0_f32;
+    let mut src_chunks = source.chunks_exact(4);
+    let mut blob_chunks = blob.chunks_exact(16);
+    for (sc, bc) in src_chunks.by_ref().zip(blob_chunks.by_ref()) {
+        let b0 = f32::from_le_bytes([bc[0], bc[1], bc[2], bc[3]]);
+        let b1 = f32::from_le_bytes([bc[4], bc[5], bc[6], bc[7]]);
+        let b2 = f32::from_le_bytes([bc[8], bc[9], bc[10], bc[11]]);
+        let b3 = f32::from_le_bytes([bc[12], bc[13], bc[14], bc[15]]);
+        s0 += sc[0] * b0;
+        s1 += sc[1] * b1;
+        s2 += sc[2] * b2;
+        s3 += sc[3] * b3;
+    }
+    let mut sum = (s0 + s1) + (s2 + s3);
+    for (&x, y) in src_chunks
+        .remainder()
+        .iter()
+        .zip(blob_chunks.remainder().chunks_exact(4))
+    {
+        sum += x * f32::from_le_bytes([y[0], y[1], y[2], y[3]]);
+    }
+    sum
+}
+
+fn is_other_document(
+    conn: &Connection,
+    passage_id: &str,
+    excluded_doc: &str,
+) -> Result<bool, CoreError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT EXISTS(
+            SELECT 1 FROM passages p
+            JOIN document_editions e ON e.id=p.edition_id
+            WHERE p.id=?1 AND e.document_id<>?2
+        )",
+    )?;
+    Ok(stmt.query_row(params![passage_id, excluded_doc], |r| r.get(0))?)
+}
+
 /// Some(empty) means that the selected model has a source vector but no eligible hit.
 pub(crate) fn dense_hits(
     conn: &Connection,
@@ -343,20 +387,15 @@ pub(crate) fn dense_hits(
         return Ok(None);
     }
 
+    // Scan semantic_vectors sequentially without joining passages/editions on every row.
+    // Only candidates that pass threshold and enter the running top-K trigger CRC and document checks.
     let mut stmt = conn.prepare_cached(
         "SELECT v.passage_id,v.vector_blob,v.checksum FROM semantic_vectors v
-         JOIN passages p ON p.id=v.passage_id JOIN document_editions e ON e.id=p.edition_id
-         WHERE v.fingerprint=?1 AND v.dimensions=?2 AND v.embedding_version=?3 AND v.passage_id<>?4
-           AND (?5 IS NULL OR e.document_id<>?5)",
+         WHERE v.fingerprint=?1 AND v.dimensions=?2 AND v.embedding_version=?3",
     )?;
     let excluded = other_books_only.then_some(source.document_id.as_str());
-    let mut rows = stmt.query(params![
-        fingerprint,
-        dimensions,
-        EMBEDDING_VERSION,
-        source.id,
-        excluded
-    ])?;
+    let expected_bytes = dimensions as usize * 4;
+    let mut rows = stmt.query(params![fingerprint, dimensions, EMBEDDING_VERSION])?;
     let mut top = Vec::<(String, f64, f64)>::with_capacity(limit + 1);
     while let Some(row) = rows.next()? {
         let Some((blob, checksum)) = row
@@ -367,15 +406,11 @@ pub(crate) fn dense_hits(
         else {
             continue;
         };
-        if !valid_blob(blob, checksum, dimensions) {
+        if blob.len() != expected_bytes {
             continue;
         }
-        // Both vectors are L2-normalized at write time. The checksum protects their bytes.
-        let dot: f32 = source_vector
-            .iter()
-            .zip(blob.chunks_exact(4))
-            .map(|(x, y)| x * f32::from_le_bytes([y[0], y[1], y[2], y[3]]))
-            .sum();
+        // Both vectors are L2-normalized at write time. Checksum is verified before admission into top-K.
+        let dot = dot_f32_le(&source_vector, blob);
         if !dot.is_finite() || dot < threshold {
             continue;
         }
@@ -383,11 +418,22 @@ pub(crate) fn dense_hits(
         if top.len() == limit && top.last().is_some_and(|last| score < last.2) {
             continue;
         }
+        if !valid_blob(blob, checksum, dimensions) {
+            continue;
+        }
         let id: String = row.get(0)?;
+        if id == source.id {
+            continue;
+        }
         let index = top.partition_point(|(other, _, previous)| {
             *previous > score || (*previous == score && *other < id)
         });
         if index < limit {
+            if let Some(excluded_doc) = excluded {
+                if !is_other_document(conn, &id, excluded_doc)? {
+                    continue;
+                }
+            }
             top.insert(index, (id, score, score));
             top.truncate(limit);
         }

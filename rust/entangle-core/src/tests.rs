@@ -2813,3 +2813,560 @@ fn migration_from_v11_preserves_data_and_isolates_partial_semantic_coverage() {
         .unwrap();
     assert_eq!(store.semantic_progress().unwrap().embedded_passages, 0);
 }
+
+type PassageSnapshotRow<'a> = (
+    &'a str,
+    &'a str,
+    &'a str,
+    &'a str,
+    Option<&'a str>,
+    Option<u32>,
+    u32,
+    &'a str,
+    Option<u32>,
+    Option<u32>,
+    &'a str,
+    &'a str,
+);
+
+fn unit_vec(values: [f32; 3]) -> Vec<f32> {
+    let mut vec = values.to_vec();
+    semantic::l2_normalize(&mut vec);
+    vec
+}
+
+fn passage_snapshot(passages: &[Passage]) -> Vec<PassageSnapshotRow<'_>> {
+    passages
+        .iter()
+        .map(|p| {
+            (
+                p.id.as_str(),
+                p.document_id.as_str(),
+                p.document_title.as_str(),
+                p.edition_id.as_str(),
+                p.section.as_deref(),
+                p.page_number,
+                p.ordinal,
+                p.text.as_str(),
+                p.start_offset,
+                p.end_offset,
+                p.extraction_method.as_str(),
+                p.processing_version.as_str(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn batch_context_hydration_matches_single_queries_across_batches_and_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(":memory:").unwrap();
+
+    // Create 45 passages across two books (>32 chunk boundary for bounded batching).
+    let book_a_text = (0..25)
+        .map(|i| {
+            format!("Alpha section {i} describes autonomic innervation of visceral organs cleanly.")
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let book_b_text = (0..20)
+        .map(|i| {
+            format!("Beta section {i} covers sympathetic chain ganglia and rami communicantes.")
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    register(&mut store, dir.path(), "book_a", &book_a_text);
+    register(&mut store, dir.path(), "book_b", &book_b_text);
+    finish(&mut store, "book_a");
+    finish(&mut store, "book_b");
+
+    let pa = store.passages("book_a", None).unwrap();
+    let pb = store.passages("book_b", None).unwrap();
+    assert_eq!(pa.len(), 25);
+    assert_eq!(pb.len(), 20);
+
+    // Assign explicit PDF page numbers on the first four passages of book_a to verify page isolation.
+    store
+        .connection
+        .execute_batch(&format!(
+            "UPDATE passages SET page_number = 10 WHERE id IN ('{}', '{}');
+             UPDATE passages SET page_number = 11 WHERE id IN ('{}', '{}');",
+            pa[0].id, pa[1].id, pa[2].id, pa[3].id
+        ))
+        .unwrap();
+
+    // Pass all 45 IDs with intentional duplicates plus one non-existent ID.
+    let mut req_ids: Vec<&str> = pa.iter().chain(pb.iter()).map(|p| p.id.as_str()).collect();
+    req_ids.push(pa[0].id.as_str());
+    req_ids.push(pb[5].id.as_str());
+    req_ids.push("missing:p:999");
+
+    let (batch_map, unique_count, query_count) = store.passage_contexts_batch(req_ids).unwrap();
+    assert_eq!(unique_count, 46); // 45 real passages + 1 missing ID
+    assert_eq!(query_count, 2); // ceil(46 / 32)
+    assert!(!batch_map.contains_key("missing:p:999"));
+
+    for p in pa.iter().chain(pb.iter()) {
+        let single = store.passage_context(&p.id).unwrap();
+        let batched = batch_map.get(&p.id).expect("missing batched context");
+        assert_eq!(passage_snapshot(&single), passage_snapshot(batched));
+    }
+
+    // Passage ordinal 1 (page 10) must include ordinal 0 (page 10) and must NOT include ordinal 2 (page 11).
+    let ctx_p1 = &batch_map[&pa[1].id];
+    assert_eq!(
+        ctx_p1.iter().map(|p| p.ordinal).collect::<Vec<_>>(),
+        vec![0, 1]
+    );
+    assert!(ctx_p1.iter().all(|p| p.page_number == Some(10)));
+}
+
+#[test]
+fn grouped_retrieval_hydrates_cross_group_duplicates_once_and_preserves_scope_order_and_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("grouped_invariants.sqlite");
+    let mut store = Store::open(&db).unwrap();
+
+    register(
+        &mut store,
+        dir.path(),
+        "book_src",
+        "Introductory framing on brachial plexus roots.\n\nThe median nerve passes through the carpal tunnel beneath the flexor retinaculum, and compression causes sensory loss.\n\nThe median nerve passes through the carpal tunnel with identical flexor retinaculum compression symptoms in late disease.",
+    );
+    register(
+        &mut store,
+        dir.path(),
+        "book_other",
+        "Preceding context paragraph on forearm flexors.\n\nThe median nerve travels inside the carpal tunnel deep to the flexor retinaculum where compression produces numbness.\n\nFollow-up paragraph on thenar muscle testing.",
+    );
+    finish(&mut store, "book_src");
+    finish(&mut store, "book_other");
+
+    // Assign explicit edition page numbers to verify location fields are preserved everywhere.
+    let src_passages = store.passages("book_src", None).unwrap();
+    let other_passages = store.passages("book_other", None).unwrap();
+    let src = &src_passages[1];
+    let other_target = &other_passages[1];
+    store
+        .connection
+        .execute(
+            "UPDATE passages SET page_number = 42 WHERE id IN (?1, ?2, ?3)",
+            params![
+                other_passages[0].id,
+                other_passages[1].id,
+                other_passages[2].id
+            ],
+        )
+        .unwrap();
+
+    // Add dense neural vectors so the exact same cross-book target qualifies in same_concept,
+    // similar_meaning, same_phrase/wording, and lexical_matches simultaneously.
+    store
+        .select_semantic_model(&"d".repeat(64), "minilm", "v1", 3)
+        .unwrap();
+    let model = store.semantic_model().unwrap().unwrap();
+    let batch = vec![
+        crate::SemanticPassage {
+            rowid: 1,
+            id: src.id.clone(),
+            text: src.text.clone(),
+        },
+        crate::SemanticPassage {
+            rowid: 2,
+            id: src_passages[2].id.clone(),
+            text: src_passages[2].text.clone(),
+        },
+        crate::SemanticPassage {
+            rowid: 3,
+            id: other_target.id.clone(),
+            text: other_target.text.clone(),
+        },
+    ];
+    store
+        .persist_semantic_batch(
+            &model,
+            &batch,
+            &[
+                unit_vec([0.9, 0.4, 0.1]),
+                unit_vec([0.89, 0.41, 0.1]),
+                unit_vec([0.91, 0.39, 0.1]),
+            ],
+        )
+        .unwrap();
+
+    // Also store a grounded typed claim with explicit quote offsets linking src and other_target.
+    store
+        .save_inferred_assertion(&InferredAssertionInput {
+            source_concept_name: "carpal tunnel".into(),
+            target_concept_name: "median nerve".into(),
+            relationship_type: "SUPPORTS".into(),
+            passage_id: src.id.clone(),
+            excerpt_quote: "The median nerve passes through the carpal tunnel".into(),
+            claim_summary: "Carpal tunnel encloses the median nerve.".into(),
+            provenance: "reader".into(),
+            verification_status: "user-confirmed".into(),
+            confidence: 0.95,
+        })
+        .unwrap();
+    store
+        .save_inferred_assertion(&InferredAssertionInput {
+            source_concept_name: "carpal tunnel".into(),
+            target_concept_name: "median nerve".into(),
+            relationship_type: "SUPPORTS".into(),
+            passage_id: other_target.id.clone(),
+            excerpt_quote: "The median nerve travels inside the carpal tunnel".into(),
+            claim_summary: "Carpal tunnel contains the median nerve.".into(),
+            provenance: "reader".into(),
+            verification_status: "user-confirmed".into(),
+            confidence: 0.92,
+        })
+        .unwrap();
+
+    let (grouped, profile) = store
+        .grouped_passage_relations_profiled(&src.id, true, 10)
+        .unwrap();
+
+    // Must hydrate unique passages only once across overlapping groups.
+    assert!(profile.total_references > profile.unique_context_passages);
+    assert!(profile.context_queries <= profile.unique_context_passages.div_ceil(32));
+
+    let expected_ctx = store.passage_context(&other_target.id).unwrap();
+    assert_eq!(expected_ctx.len(), 3);
+
+    // Every group copy of `other_target` must preserve its distinct epistemic role, location, and context.
+    let rel_copy = grouped
+        .related_relationships
+        .iter()
+        .find(|r| r.passage.id == other_target.id)
+        .expect("expected target in relationships");
+    assert_eq!(rel_copy.discovery_channel, "TYPED_ASSERTION");
+    assert_eq!(rel_copy.evidence.len(), 2);
+    for ev in &rel_copy.evidence {
+        assert_eq!(
+            &ev.passage.text[ev.start_offset as usize..ev.end_offset as usize],
+            ev.quote
+        );
+    }
+    assert_eq!(
+        passage_snapshot(&rel_copy.context),
+        passage_snapshot(&expected_ctx)
+    );
+    assert_eq!(rel_copy.passage.page_number, Some(42));
+    assert_eq!(rel_copy.passage.edition_id, other_target.edition_id);
+
+    let sc_copy = grouped
+        .same_concept
+        .iter()
+        .find(|r| r.passage.id == other_target.id)
+        .expect("expected target in same_concept");
+    assert_eq!(sc_copy.epistemic_status, "observed-concept-mention");
+    assert_eq!(
+        passage_snapshot(&sc_copy.context),
+        passage_snapshot(&expected_ctx)
+    );
+
+    let bm25_copy = grouped
+        .lexical_matches
+        .iter()
+        .find(|r| r.passage.id == other_target.id)
+        .expect("expected target in lexical_matches");
+    assert_eq!(bm25_copy.discovery_channel, "LEXICAL_BM25");
+    assert_eq!(
+        passage_snapshot(&bm25_copy.context),
+        passage_snapshot(&expected_ctx)
+    );
+
+    // `other_books_only = true` excludes same-book sibling everywhere; `other_books_only = false` includes it.
+    let all_other_books = grouped
+        .related_relationships
+        .iter()
+        .chain(grouped.same_concept.iter())
+        .chain(grouped.similar_meaning.iter())
+        .chain(grouped.same_phrase.iter())
+        .chain(grouped.lexical_matches.iter())
+        .chain(grouped.bibliographic.iter())
+        .all(|r| r.passage.document_id != "book_src");
+    assert!(all_other_books);
+
+    let with_same_book = store
+        .grouped_passage_relations_uncached(&src.id, false, 10)
+        .unwrap();
+    let has_same_book = with_same_book
+        .same_concept
+        .iter()
+        .chain(with_same_book.similar_meaning.iter())
+        .chain(with_same_book.lexical_matches.iter())
+        .any(|r| r.passage.document_id == "book_src");
+    assert!(has_same_book);
+
+    // Result ordering stays deterministic across repeated calls and reopened stores.
+    let cached = store.grouped_passage_relations(&src.id, true, 10).unwrap();
+    let cached_again = store.grouped_passage_relations(&src.id, true, 10).unwrap();
+    drop(store);
+    let reopened = Store::open(&db).unwrap();
+    let fresh = reopened
+        .grouped_passage_relations(&src.id, true, 10)
+        .unwrap();
+    for (name, a, b, c) in [
+        (
+            "rel",
+            &cached.related_relationships,
+            &cached_again.related_relationships,
+            &fresh.related_relationships,
+        ),
+        (
+            "sc",
+            &cached.same_concept,
+            &cached_again.same_concept,
+            &fresh.same_concept,
+        ),
+        (
+            "sm",
+            &cached.similar_meaning,
+            &cached_again.similar_meaning,
+            &fresh.similar_meaning,
+        ),
+        (
+            "wp",
+            &cached.same_phrase,
+            &cached_again.same_phrase,
+            &fresh.same_phrase,
+        ),
+        (
+            "bm",
+            &cached.lexical_matches,
+            &cached_again.lexical_matches,
+            &fresh.lexical_matches,
+        ),
+    ] {
+        let ids_a: Vec<_> = a
+            .iter()
+            .map(|r| (&r.passage.id, r.score.to_bits()))
+            .collect();
+        let ids_b: Vec<_> = b
+            .iter()
+            .map(|r| (&r.passage.id, r.score.to_bits()))
+            .collect();
+        let ids_c: Vec<_> = c
+            .iter()
+            .map(|r| (&r.passage.id, r.score.to_bits()))
+            .collect();
+        assert_eq!(ids_a, ids_b, "determinism mismatch (cached) in {name}");
+        assert_eq!(ids_a, ids_c, "determinism mismatch (reopened) in {name}");
+    }
+}
+
+#[test]
+fn feedback_respects_strong_evidence_and_all_write_paths_invalidate_caches() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("invalidation_and_feedback.sqlite");
+    let mut store = Store::open(&db).unwrap();
+
+    register(
+        &mut store,
+        dir.path(),
+        "source_doc",
+        "Beta adrenergic blockade reduces heart rate and myocardial oxygen consumption cleanly.",
+    );
+    register(
+        &mut store,
+        dir.path(),
+        "strong_doc",
+        "Beta adrenergic antagonists lower myocardial oxygen demand and cardiac workload directly.",
+    );
+    register(
+        &mut store,
+        dir.path(),
+        "weak_doc",
+        "Dietary sodium intake alters plasma volume without changing sinoatrial pacemaker slope.",
+    );
+    register(
+        &mut store,
+        dir.path(),
+        "extra_doc",
+        "Vagal efferents slow sinoatrial depolarization during restful bradycardia.",
+    );
+    for id in ["source_doc", "strong_doc", "weak_doc", "extra_doc"] {
+        finish(&mut store, id);
+    }
+
+    let src = store.passages("source_doc", None).unwrap().remove(0);
+    let strong = store.passages("strong_doc", None).unwrap().remove(0);
+    let weak = store.passages("weak_doc", None).unwrap().remove(0);
+    let extra = store.passages("extra_doc", None).unwrap().remove(0);
+
+    // Empty semantic index: grouped retrieval falls back cleanly to lexical projection without failing.
+    let empty_sem = store.grouped_passage_relations(&src.id, true, 10).unwrap();
+    assert!(empty_sem
+        .similar_meaning
+        .iter()
+        .all(|r| r.discovery_channel == "LEXICAL_PROJECTION"));
+
+    // Model v1 partial coverage: strong (`cos ~ 0.99`) vs borderline weak (`cos ~ 0.45`).
+    store
+        .select_semantic_model(&"1".repeat(64), "model-v1", "1", 3)
+        .unwrap();
+    let m1 = store.semantic_model().unwrap().unwrap();
+    store
+        .persist_semantic_batch(
+            &m1,
+            &[
+                crate::SemanticPassage {
+                    rowid: 1,
+                    id: src.id.clone(),
+                    text: src.text.clone(),
+                },
+                crate::SemanticPassage {
+                    rowid: 2,
+                    id: strong.id.clone(),
+                    text: strong.text.clone(),
+                },
+                crate::SemanticPassage {
+                    rowid: 3,
+                    id: weak.id.clone(),
+                    text: weak.text.clone(),
+                },
+            ],
+            &[
+                unit_vec([1.0, 0.0, 0.0]),
+                unit_vec([0.99, 0.14, 0.0]),
+                unit_vec([0.45, 0.89, 0.0]),
+            ],
+        )
+        .unwrap();
+
+    // Populate grouped cache, then vote `weak` Helpful:
+    // 1) Cache must invalidate immediately (weak's feedback & boosted score appear),
+    // 2) Strong relevance margin (`0.99` vs `0.45`) MUST NOT be overridden by the Helpful vote!
+    let before = store.grouped_passage_relations(&src.id, true, 10).unwrap();
+    assert_eq!(before.similar_meaning[0].passage.id, strong.id);
+    assert_eq!(before.similar_meaning[1].passage.id, weak.id);
+
+    store
+        .set_connection_feedback(&src.id, &weak.id, Some(ConnectionFeedback::Helpful))
+        .unwrap();
+    let after_fb = store.grouped_passage_relations(&src.id, true, 10).unwrap();
+    let strong_score = after_fb
+        .similar_meaning
+        .iter()
+        .find(|r| r.passage.id == strong.id)
+        .unwrap()
+        .score;
+    let weak_ref = after_fb
+        .similar_meaning
+        .iter()
+        .find(|r| r.passage.id == weak.id)
+        .unwrap();
+    assert_eq!(weak_ref.feedback, Some(ConnectionFeedback::Helpful));
+    assert!(weak_ref.score > before.similar_meaning[1].score);
+    assert_eq!(after_fb.similar_meaning[0].passage.id, strong.id);
+    assert!(strong_score > weak_ref.score);
+
+    // Semantic vector write (adding `extra_doc`) must invalidate grouped cache.
+    store
+        .persist_semantic_batch(
+            &m1,
+            &[crate::SemanticPassage {
+                rowid: 4,
+                id: extra.id.clone(),
+                text: extra.text.clone(),
+            }],
+            &[vec![0.80, 0.60, 0.0]],
+        )
+        .unwrap();
+    let after_vec_write = store.grouped_passage_relations(&src.id, true, 10).unwrap();
+    assert!(after_vec_write
+        .similar_meaning
+        .iter()
+        .any(|r| r.passage.id == extra.id));
+
+    // Semantic vector removal must invalidate grouped cache.
+    store
+        .connection
+        .execute(
+            "DELETE FROM semantic_vectors WHERE passage_id = ?1",
+            [&extra.id],
+        )
+        .unwrap();
+    let after_vec_delete = store.grouped_passage_relations(&src.id, true, 10).unwrap();
+    assert!(after_vec_delete
+        .similar_meaning
+        .iter()
+        .all(|r| r.passage.id != extra.id));
+
+    // Model replacement must invalidate grouped cache cleanly (`similar_meaning` drops neural hits).
+    store
+        .select_semantic_model(&"2".repeat(64), "model-v2", "2", 3)
+        .unwrap();
+    let after_model_swap = store.grouped_passage_relations(&src.id, true, 10).unwrap();
+    assert!(after_model_swap
+        .similar_meaning
+        .iter()
+        .all(|r| r.discovery_channel != "SEMANTIC_SIMILARITY"));
+
+    // Concept / assertion changes must invalidate grouped cache (both local write & external review).
+    store
+        .save_inferred_assertion(&InferredAssertionInput {
+            source_concept_name: "beta adrenergic".into(),
+            target_concept_name: "heart rate".into(),
+            relationship_type: "CAUSES".into(),
+            passage_id: src.id.clone(),
+            excerpt_quote: "Beta adrenergic blockade reduces heart rate".into(),
+            claim_summary: "Beta blockade lowers heart rate.".into(),
+            provenance: "reader".into(),
+            verification_status: "user-confirmed".into(),
+            confidence: 0.9,
+        })
+        .unwrap();
+    let mut external = Store::open(&db).unwrap();
+    let strong_assertion = external
+        .save_inferred_assertion(&InferredAssertionInput {
+            source_concept_name: "beta adrenergic".into(),
+            target_concept_name: "myocardial oxygen".into(),
+            relationship_type: "CAUSES".into(),
+            passage_id: strong.id.clone(),
+            excerpt_quote: "Beta adrenergic antagonists lower myocardial oxygen".into(),
+            claim_summary: "Beta antagonists lower myocardial oxygen demand.".into(),
+            provenance: "local-test".into(),
+            verification_status: "inferred".into(),
+            confidence: 0.9,
+        })
+        .unwrap();
+    external
+        .review_assertion(&strong_assertion.id, "confirmed", "")
+        .unwrap();
+    let after_assertion = store.grouped_passage_relations(&src.id, true, 10).unwrap();
+    assert!(after_assertion
+        .related_relationships
+        .iter()
+        .any(|r| r.passage.id == strong.id));
+
+    // Passage update & deletion must invalidate caches and purge deleted target results.
+    store
+        .connection
+        .execute(
+            "UPDATE passages SET text = 'Completely unrelated geology topic about granite basalt.' WHERE id = ?1",
+            [&weak.id],
+        )
+        .unwrap();
+    let after_passage_update = store.grouped_passage_relations(&src.id, true, 10).unwrap();
+    let weak_after_edit = after_passage_update
+        .similar_meaning
+        .iter()
+        .chain(after_passage_update.lexical_matches.iter())
+        .find(|r| r.passage.id == weak.id);
+    if let Some(item) = weak_after_edit {
+        assert!(item.passage.text.contains("granite basalt"));
+    }
+
+    store.remove_document("strong_doc").unwrap();
+    let after_remove = store.grouped_passage_relations(&src.id, true, 10).unwrap();
+    assert!(after_remove
+        .related_relationships
+        .iter()
+        .chain(after_remove.same_concept.iter())
+        .chain(after_remove.similar_meaning.iter())
+        .chain(after_remove.same_phrase.iter())
+        .chain(after_remove.lexical_matches.iter())
+        .all(|r| r.passage.document_id != "strong_doc" && r.passage.id != strong.id));
+}

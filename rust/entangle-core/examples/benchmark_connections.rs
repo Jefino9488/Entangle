@@ -13,7 +13,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args_os().skip(1);
     let mode = args
         .next()
-        .ok_or("expected index, refresh, evaluate, evaluate-retrieval, or load-embeddings")?;
+        .ok_or("expected index, refresh, evaluate, evaluate-retrieval, profile-grouped, export-candidates, or load-embeddings")?;
     let database = PathBuf::from(args.next().ok_or("expected database path")?);
     let mut store = Store::open(&database)?;
     match mode.to_str() {
@@ -31,6 +31,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("evaluate-retrieval") => {
             let labels = PathBuf::from(args.next().ok_or("expected labels path")?);
             evaluate_retrieval(&database, &labels)?;
+        }
+        Some("profile-grouped") => {
+            let labels = PathBuf::from(args.next().ok_or("expected labels path")?);
+            let limit: u32 = args
+                .next()
+                .map(|s| s.to_string_lossy().parse())
+                .transpose()?
+                .unwrap_or(20);
+            profile_grouped(&database, &labels, limit)?;
+        }
+        Some("export-candidates") => {
+            let labels = PathBuf::from(args.next().ok_or("expected labels path")?);
+            let limit: u32 = args
+                .next()
+                .map(|s| s.to_string_lossy().parse())
+                .transpose()?
+                .unwrap_or(20);
+            export_candidates(&store, &database, &labels, limit)?;
         }
         Some("refresh") => {
             let started = Instant::now();
@@ -63,7 +81,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         _ => {
             return Err(
-                "expected index, refresh, evaluate, evaluate-retrieval, or load-embeddings".into(),
+                "expected index, refresh, evaluate, evaluate-retrieval, profile-grouped, export-candidates, or load-embeddings".into(),
             )
         }
     }
@@ -217,7 +235,7 @@ fn evaluate_retrieval(database: &Path, labels: &Path) -> Result<(), Box<dyn std:
                 .collect::<Vec<_>>())
         };
         let grouped = |store: &Store| {
-            let refs = store.grouped_passage_relations(source, true, 20)?;
+            let refs = store.grouped_passage_relations_uncached(source, true, 20)?;
             Ok([
                 ("relationships", refs.related_relationships),
                 ("same_concept", refs.same_concept),
@@ -243,6 +261,131 @@ fn evaluate_retrieval(database: &Path, labels: &Path) -> Result<(), Box<dyn std:
                 "dense": {"ranked": dense, "cold_ms": dense_cold, "warm_ms": dense_warm},
                 "lexical": {"ranked": lexical, "cold_ms": lexical_cold, "warm_ms": lexical_warm},
                 "grouped": {"ranked": grouped.into_iter().collect::<std::collections::BTreeMap<_,_>>(), "cold_ms": grouped_cold, "warm_ms": grouped_warm},
+            })
+        );
+    }
+    Ok(())
+}
+
+fn export_candidates(
+    store: &Store,
+    database: &Path,
+    labels: &Path,
+    limit: u32,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let conn = Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut passage_stmt = conn.prepare(
+        "SELECT p.id, d.id, d.title, p.text
+         FROM passages p
+         JOIN document_editions e ON e.id = p.edition_id
+         JOIN documents d ON d.id = e.document_id
+         WHERE p.id = ?1",
+    )?;
+    let serialize_ref = |rank: usize, r: &entangle_core::Reference| {
+        serde_json::json!({
+            "id": r.passage.id,
+            "document_id": r.passage.document_id,
+            "document_title": r.passage.document_title,
+            "text": r.passage.text,
+            "rank": rank + 1,
+            "score": r.score,
+            "discovery_channel": r.discovery_channel,
+            "explanation": r.explanation,
+        })
+    };
+
+    for line in fs::read_to_string(labels)?
+        .lines()
+        .filter(|line| !line.starts_with('#') && !line.is_empty())
+    {
+        let [case, source_id, targets_raw] = line
+            .split('\t')
+            .collect::<Vec<_>>()
+            .try_into()
+            .map_err(|_| "invalid label row")?;
+        let target_ids: Vec<&str> = targets_raw.split(',').collect();
+        let (grouped, profile) =
+            store.grouped_passage_relations_profiled(source_id, true, limit)?;
+        let dense = store.dense_neighbors(source_id, true, limit as usize)?;
+        let bm25 = store.lexical_neighbors(source_id, true, limit as usize)?;
+
+        let mut target_rows = Vec::with_capacity(target_ids.len());
+        for tid in &target_ids {
+            let row = passage_stmt.query_row([tid], |r| {
+                Ok(serde_json::json!({
+                    "id": r.get::<_, String>(0)?,
+                    "document_id": r.get::<_, String>(1)?,
+                    "document_title": r.get::<_, String>(2)?,
+                    "text": r.get::<_, String>(3)?,
+                }))
+            })?;
+            target_rows.push(row);
+        }
+
+        let channels = serde_json::json!({
+            "relationships": grouped.related_relationships.iter().enumerate().map(|(i, r)| serialize_ref(i, r)).collect::<Vec<_>>(),
+            "same_concept": grouped.same_concept.iter().enumerate().map(|(i, r)| serialize_ref(i, r)).collect::<Vec<_>>(),
+            "similar_meaning": grouped.similar_meaning.iter().enumerate().map(|(i, r)| serialize_ref(i, r)).collect::<Vec<_>>(),
+            "wording": grouped.same_phrase.iter().enumerate().map(|(i, r)| serialize_ref(i, r)).collect::<Vec<_>>(),
+            "lexical_bm25": grouped.lexical_matches.iter().enumerate().map(|(i, r)| serialize_ref(i, r)).collect::<Vec<_>>(),
+            "dense_neighbors": dense.iter().enumerate().map(|(i, (p, s))| serde_json::json!({
+                "id": p.id, "document_id": p.document_id, "document_title": p.document_title, "text": p.text,
+                "rank": i + 1, "score": s, "discovery_channel": "ONNX_DENSE", "explanation": "Dense cosine neighbor",
+            })).collect::<Vec<_>>(),
+            "lexical_neighbors": bm25.iter().enumerate().map(|(i, p)| serde_json::json!({
+                "id": p.id, "document_id": p.document_id, "document_title": p.document_title, "text": p.text,
+                "rank": i + 1, "score": 1.0 / (i as f64 + 1.0), "discovery_channel": "LEXICAL_BM25", "explanation": "BM25 neighbor",
+            })).collect::<Vec<_>>(),
+        });
+
+        println!(
+            "{}",
+            serde_json::json!({
+                "case": case,
+                "source": {
+                    "id": grouped.source_passage.id,
+                    "document_id": grouped.source_passage.document_id,
+                    "document_title": grouped.source_passage.document_title,
+                    "text": grouped.source_passage.text,
+                },
+                "targets": target_rows,
+                "profile": profile,
+                "channels": channels,
+            })
+        );
+    }
+    Ok(())
+}
+
+fn profile_grouped(
+    database: &Path,
+    labels: &Path,
+    limit: u32,
+) -> Result<(), Box<dyn std::error::Error>> {
+    for line in fs::read_to_string(labels)?
+        .lines()
+        .filter(|line| !line.starts_with('#') && !line.is_empty())
+    {
+        let [case, source, _targets] = line
+            .split('\t')
+            .collect::<Vec<_>>()
+            .try_into()
+            .map_err(|_| "invalid label row")?;
+        let store = Store::open(database)?;
+        let (_, cold) = store.grouped_passage_relations_profiled(source, true, limit)?;
+        let mut warm = Vec::with_capacity(3);
+        for _ in 0..3 {
+            let (_, w) = store.grouped_passage_relations_profiled(source, true, limit)?;
+            warm.push(w);
+        }
+        println!(
+            "{}",
+            serde_json::json!({
+                "case": case,
+                "source": source,
+                "limit": limit,
+                "cold": cold,
+                "warm": warm,
             })
         );
     }

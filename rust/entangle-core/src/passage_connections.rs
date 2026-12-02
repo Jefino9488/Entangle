@@ -1,11 +1,23 @@
 use crate::{
     bibliography, clause_extraction, concept_extraction, index_typed_assertions_cached,
     passage_row, relevance, semantic, terminology, Concept, ConnectionFeedback, CoreError,
-    GroupedReferences, Passage, Reference, ReferenceEvidence, RelationshipType, ScoreBreakdown,
-    Store, ASSERTION_INDEX_VERSION, PASSAGE_COLUMNS, PASSAGE_JOIN,
+    GroupedReferences, GroupedRetrievalProfile, Passage, Reference, ReferenceEvidence,
+    RelationshipType, ScoreBreakdown, Store, ASSERTION_INDEX_VERSION, PASSAGE_COLUMNS,
+    PASSAGE_JOIN,
 };
 use rusqlite::{params, OptionalExtension, Row, TransactionBehavior};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::time::Instant;
+
+#[inline]
+fn profile_start(enabled: bool) -> Option<Instant> {
+    enabled.then(Instant::now)
+}
+
+#[inline]
+fn elapsed_ms(started: Option<Instant>) -> f64 {
+    started.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1_000.0)
+}
 
 struct PassageAssertion {
     passage: Passage,
@@ -194,26 +206,22 @@ impl Store {
         source: &Passage,
         other_books_only: bool,
     ) -> Result<BTreeMap<String, Reference>, CoreError> {
-        let rules = terminology::load_predicate_rules(&self.connection)?;
-        let mut inverses: HashMap<String, String> = HashMap::new();
-        let mut opposites: HashMap<String, BTreeSet<String>> = HashMap::new();
-        for rule in &rules {
-            let canon = rule.canonical_predicate.to_uppercase();
-            if let Some(inv) = &rule.inverse_predicate {
-                let inv_u = inv.to_uppercase();
-                inverses.insert(canon.clone(), inv_u.clone());
-                inverses.insert(inv_u, canon.clone());
-            }
-            if let Some(opp) = &rule.opposite_predicate {
-                let opp_u = opp.to_uppercase();
-                opposites
-                    .entry(canon.clone())
-                    .or_default()
-                    .insert(opp_u.clone());
-                opposites.entry(opp_u).or_default().insert(canon);
-            }
-        }
+        let meta = self.retrieval_metadata()?;
+        self.assertion_connections_with_rules(
+            source,
+            other_books_only,
+            &meta.predicate_inverses,
+            &meta.predicate_opposites,
+        )
+    }
 
+    pub(crate) fn assertion_connections_with_rules(
+        &self,
+        source: &Passage,
+        other_books_only: bool,
+        inverses: &HashMap<String, String>,
+        opposites: &HashMap<String, BTreeSet<String>>,
+    ) -> Result<BTreeMap<String, Reference>, CoreError> {
         let fields = format!("SELECT {PASSAGE_COLUMNS}, {ASSERTION_COLUMNS}");
         let mut focus = self.connection.prepare_cached(&format!(
             "{fields} FROM {PASSAGE_JOIN}
@@ -428,7 +436,71 @@ impl Store {
         other_books_only: bool,
         limit_per_group: u32,
     ) -> Result<GroupedReferences, CoreError> {
+        let cap = limit_per_group.clamp(1, 20);
+        let cache_key = (passage_id.to_owned(), other_books_only, cap);
+        let epoch = self.cache_epoch()?;
+        {
+            let mut cache = self.grouped_cache.borrow_mut();
+            if cache.0 != epoch {
+                cache.0 = epoch;
+                cache.1.clear();
+            }
+            if let Some(cached) = cache.1.get(&cache_key) {
+                return Ok(cached.clone());
+            }
+        }
+        let result = self.grouped_passage_relations_inner(
+            passage_id,
+            other_books_only,
+            limit_per_group,
+            None,
+        )?;
+        let mut cache = self.grouped_cache.borrow_mut();
+        if cache.1.len() >= 24 {
+            cache.1.clear();
+        }
+        cache.1.insert(cache_key, result.clone());
+        Ok(result)
+    }
+
+    /// Execute grouped retrieval directly against SQLite without consulting the result cache.
+    pub fn grouped_passage_relations_uncached(
+        &self,
+        passage_id: &str,
+        other_books_only: bool,
+        limit_per_group: u32,
+    ) -> Result<GroupedReferences, CoreError> {
+        self.grouped_passage_relations_inner(passage_id, other_books_only, limit_per_group, None)
+    }
+
+    /// Profiled variant of [`Store::grouped_passage_relations_uncached`] capturing per-stage timings
+    /// without imposing instrumentation overhead on normal production queries.
+    pub fn grouped_passage_relations_profiled(
+        &self,
+        passage_id: &str,
+        other_books_only: bool,
+        limit_per_group: u32,
+    ) -> Result<(GroupedReferences, GroupedRetrievalProfile), CoreError> {
+        let mut profile = GroupedRetrievalProfile::default();
+        let refs = self.grouped_passage_relations_inner(
+            passage_id,
+            other_books_only,
+            limit_per_group,
+            Some(&mut profile),
+        )?;
+        Ok((refs, profile))
+    }
+
+    fn grouped_passage_relations_inner(
+        &self,
+        passage_id: &str,
+        other_books_only: bool,
+        limit_per_group: u32,
+        mut profile: Option<&mut GroupedRetrievalProfile>,
+    ) -> Result<GroupedReferences, CoreError> {
+        let total_t = profile_start(profile.is_some());
         let cap = limit_per_group.clamp(1, 20) as usize;
+        let stage_t = profile_start(profile.is_some());
         let sql = format!("SELECT {PASSAGE_COLUMNS} FROM {PASSAGE_JOIN} WHERE p.id=?1");
         let source = self
             .connection
@@ -437,127 +509,299 @@ impl Store {
             .ok_or_else(|| {
                 CoreError::Validation(format!("passage '{passage_id}' does not exist"))
             })?;
+        if let Some(p) = profile.as_deref_mut() {
+            p.source_load_ms = elapsed_ms(stage_t);
+        }
 
+        let stage_t = profile_start(profile.is_some());
         let source_concepts: Vec<Concept> = self.concepts_for_passage(passage_id)?;
-        let weights = semantic::load_retrieval_weights(&self.connection, "default");
+        let metadata = self.retrieval_metadata()?;
+        let weights = &metadata.default_weights;
+        let feedback_ctx = if metadata.has_feedback {
+            Some(FeedbackAdjustments::load(&self.connection, &source)?)
+        } else {
+            None
+        };
+        if let Some(p) = profile.as_deref_mut() {
+            p.concept_lookup_ms = elapsed_ms(stage_t);
+        }
+
+        // Lazy query-local overlap and vector contexts eliminate repeated SQL round trips
+        // and duplicate `equivalent_concepts` / source-vector work across stages.
+        let mut overlap_ctx: Option<semantic::SourceOverlapContext> = None;
+        let mut vector_ctx: Option<semantic::SourceVectorContext> = None;
 
         // 1. Typed relationships & contradictions
-        let assertion_map = self.assertion_connections(&source, other_books_only)?;
+        let stage_t = profile_start(profile.is_some());
+        let assertion_map = self.assertion_connections_with_rules(
+            &source,
+            other_books_only,
+            &metadata.predicate_inverses,
+            &metadata.predicate_opposites,
+        )?;
         let mut related_relationships: Vec<Reference> = assertion_map.into_values().collect();
-        self.apply_connection_feedback(&source, &mut related_relationships)?;
-        for r in &mut related_relationships {
-            self.enrich_hybrid_breakdown(&source, r, &weights)?;
+        let fb_t = profile_start(profile.is_some());
+        if let Some(fb) = &feedback_ctx {
+            fb.apply(&mut related_relationships);
+        }
+        let fb_ms = elapsed_ms(fb_t);
+        if !related_relationships.is_empty() {
+            let overlap = match overlap_ctx.as_mut() {
+                Some(ctx) => ctx,
+                None => overlap_ctx.insert(semantic::SourceOverlapContext::load_with_total(
+                    &self.connection,
+                    &source.id,
+                    metadata.total_passages,
+                )?),
+            };
+            let rel_ids: Vec<&str> = related_relationships
+                .iter()
+                .map(|r| r.passage.id.as_str())
+                .collect();
+            overlap.preload(&self.connection, &rel_ids)?;
+            let vectors = match vector_ctx.as_mut() {
+                Some(ctx) => ctx,
+                None => vector_ctx.insert(semantic::SourceVectorContext::load(
+                    &self.connection,
+                    &source,
+                )?),
+            };
+            let rel_passages: Vec<&Passage> =
+                related_relationships.iter().map(|r| &r.passage).collect();
+            vectors.preload(&self.connection, &rel_passages)?;
+            for r in &mut related_relationships {
+                self.enrich_hybrid_breakdown_with_ctx(
+                    &source,
+                    r,
+                    weights,
+                    Some((overlap, vectors)),
+                )?;
+            }
         }
         sort_references(&mut related_relationships);
         related_relationships.truncate(cap);
+        if let Some(p) = profile.as_deref_mut() {
+            p.feedback_ms += fb_ms;
+            p.typed_relationships_ms = (elapsed_ms(stage_t) - fb_ms).max(0.0);
+        }
 
-        let mut seen_rel_ids: BTreeSet<String> = related_relationships
+        let seen_rel_ids: BTreeSet<String> = related_relationships
             .iter()
             .map(|r| r.passage.id.clone())
             .collect();
 
         // 2. Ranked Same-concept mentions across passage's concepts
-        let mut same_concept_map: BTreeMap<String, Reference> = BTreeMap::new();
-        for concept in source_concepts.iter().take(6) {
+        let stage_t = profile_start(profile.is_some());
+        struct ConceptCandidate {
+            reference: Reference,
+            best_single_score: f64,
+            bonus_score: f64,
+        }
+        let mut prioritized_concepts: Vec<(&Concept, u32, f64)> =
+            Vec::with_capacity(source_concepts.len());
+        for concept in &source_concepts {
+            let (df_capped, specificity) = semantic::concept_specificity(
+                &self.connection,
+                &concept.id,
+                metadata.total_passages,
+            )?;
+            prioritized_concepts.push((concept, df_capped, specificity));
+        }
+        // Prefer concepts that actually link to at least one passage (`df >= 2`) and are
+        // domain-specific (lower DF) rather than truncating purely by string length.
+        prioritized_concepts.sort_by(|a, b| {
+            (a.1 <= 1)
+                .cmp(&(b.1 <= 1))
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| b.0.label.len().cmp(&a.0.label.len()))
+                .then_with(|| a.0.id.cmp(&b.0.id))
+        });
+
+        let mut same_concept_map: BTreeMap<String, ConceptCandidate> = BTreeMap::new();
+        for (concept, _, specificity) in prioritized_concepts.into_iter().take(8) {
             let excl_doc = other_books_only.then_some(source.document_id.as_str());
             for mut r in self.references_for(&concept.id, excl_doc, cap as u32)? {
                 if r.passage.id == source.id {
                     continue;
                 }
-                let entry = same_concept_map
-                    .entry(r.passage.id.clone())
-                    .or_insert_with(|| {
+                let weighted = r.score * (0.35 + 0.65 * specificity);
+                match same_concept_map.entry(r.passage.id.clone()) {
+                    std::collections::btree_map::Entry::Vacant(slot) => {
+                        r.score = weighted;
                         r.score_breakdown = Some(ScoreBreakdown {
                             lexical: 0.0,
-                            concept: r.score,
+                            concept: weighted,
                             relation: 0.0,
                             vector: 0.0,
                             bibliographic: 0.0,
                         });
-                        r
-                    });
-                if entry.concept_id != concept.id && entry.score < 1.5 {
-                    entry.score += 0.25;
+                        slot.insert(ConceptCandidate {
+                            reference: r,
+                            best_single_score: weighted,
+                            bonus_score: 0.0,
+                        });
+                    }
+                    std::collections::btree_map::Entry::Occupied(mut slot) => {
+                        let entry = slot.get_mut();
+                        if entry.reference.concept_id != concept.id {
+                            if weighted > entry.best_single_score {
+                                let prev = entry.best_single_score;
+                                entry.bonus_score = (entry.bonus_score + 0.35 * prev).min(1.25);
+                                entry.best_single_score = weighted;
+                                entry.reference.concept_id = r.concept_id;
+                                entry.reference.relationship_type = r.relationship_type;
+                                entry.reference.explanation = r.explanation;
+                                entry.reference.verification_status = r.verification_status;
+                                entry.reference.epistemic_status = r.epistemic_status;
+                            } else {
+                                entry.bonus_score = (entry.bonus_score + 0.35 * weighted).min(1.25);
+                            }
+                            let combined = entry.best_single_score + entry.bonus_score;
+                            entry.reference.score = combined;
+                            if let Some(sb) = &mut entry.reference.score_breakdown {
+                                sb.concept = combined;
+                            }
+                        }
+                    }
                 }
             }
         }
-        let mut same_concept: Vec<Reference> = same_concept_map.into_values().collect();
-        self.apply_connection_feedback(&source, &mut same_concept)?;
+        let mut same_concept: Vec<Reference> = same_concept_map
+            .into_values()
+            .map(|c| c.reference)
+            .collect();
+        let fb_t = profile_start(profile.is_some());
+        if let Some(fb) = &feedback_ctx {
+            fb.apply(&mut same_concept);
+        }
+        let fb_ms = elapsed_ms(fb_t);
         sort_references(&mut same_concept);
         same_concept.truncate(cap);
+        if let Some(p) = profile.as_deref_mut() {
+            p.feedback_ms += fb_ms;
+            p.same_concept_ms = (elapsed_ms(stage_t) - fb_ms).max(0.0);
+        }
 
         // 3. Dense semantic candidates, with the existing wording-based fallback for unembedded sources
-        let mut similar_meaning = Vec::new();
-        for hit in semantic::semantic_similar_passages(
+        let stage_t = profile_start(profile.is_some());
+        let scan_t = profile_start(profile.is_some());
+        let semantic_fetch = cap + seen_rel_ids.len();
+        let semantic_hits = semantic::semantic_similar_passages(
             &self.connection,
             &source,
             other_books_only,
-            cap * 2,
-        )? {
-            if seen_rel_ids.contains(&hit.passage.id) {
-                continue;
-            }
-            let explanation = if hit.is_neural {
-                format!(
-                    "Similar meaning detected ({}, cosine {:.2}) — not a verified relationship.",
-                    hit.model_id, hit.similarity
-                )
-            } else {
-                format!(
-                    "Similar context detected ({}, cosine {:.2}) — not a verified relationship.",
-                    hit.model_id, hit.similarity
-                )
+            semantic_fetch,
+        )?;
+        let scan_ms = elapsed_ms(scan_t);
+        let mut similar_meaning = Vec::new();
+        let ov_t = profile_start(profile.is_some());
+        let filtered_hits: Vec<_> = semantic_hits
+            .into_iter()
+            .filter(|hit| !seen_rel_ids.contains(&hit.passage.id))
+            .take(cap)
+            .collect();
+        if !filtered_hits.is_empty() {
+            let overlap = match overlap_ctx.as_mut() {
+                Some(ctx) => ctx,
+                None => overlap_ctx.insert(semantic::SourceOverlapContext::load_with_total(
+                    &self.connection,
+                    &source.id,
+                    metadata.total_passages,
+                )?),
             };
-            let verification_status = if hit.is_neural {
-                "semantic-embedding-candidate"
-            } else {
-                "semantic-distributional-candidate"
-            };
-            let concept_score =
-                semantic::concept_overlap_score(&self.connection, &source.id, &hit.passage.id)?;
-            let hybrid =
-                weights.vector_weight * hit.similarity + weights.concept_weight * concept_score;
-            similar_meaning.push(Reference {
-                passage: hit.passage,
-                concept_id: String::new(),
-                relationship_type: "SEMANTIC_SIMILARITY".into(),
-                explanation,
-                verification_status: verification_status.into(),
-                context: Vec::new(),
-                score: hybrid,
-                evidence: Vec::new(),
-                feedback: None,
-                discovery_channel: if hit.is_neural {
-                    "SEMANTIC_SIMILARITY"
+            let hit_ids: Vec<&str> = filtered_hits
+                .iter()
+                .map(|h| h.passage.id.as_str())
+                .collect();
+            overlap.preload(&self.connection, &hit_ids)?;
+            for hit in filtered_hits {
+                let explanation = if hit.is_neural {
+                    format!(
+                        "Similar meaning detected ({}, cosine {:.2}) — not a verified relationship.",
+                        hit.model_id, hit.similarity
+                    )
                 } else {
-                    "LEXICAL_PROJECTION"
-                }
-                .into(),
-                epistemic_status: "semantic-similarity-candidate".into(),
-                conflict_kind: None,
-                modality_note: Some("Similarity candidate, not an asserted claim".into()),
-                score_breakdown: Some(ScoreBreakdown {
-                    lexical: 0.0,
-                    concept: concept_score,
-                    relation: 0.0,
-                    vector: hit.similarity,
-                    bibliographic: 0.0,
-                }),
-            });
-            if similar_meaning.len() >= cap {
-                break;
+                    format!(
+                        "Similar context detected ({}, cosine {:.2}) — not a verified relationship.",
+                        hit.model_id, hit.similarity
+                    )
+                };
+                let verification_status = if hit.is_neural {
+                    "semantic-embedding-candidate"
+                } else {
+                    "semantic-distributional-candidate"
+                };
+                let concept_score = overlap.score(&self.connection, &hit.passage.id)?;
+                let hybrid =
+                    weights.vector_weight * hit.similarity + weights.concept_weight * concept_score;
+                similar_meaning.push(Reference {
+                    passage: hit.passage,
+                    concept_id: String::new(),
+                    relationship_type: "SEMANTIC_SIMILARITY".into(),
+                    explanation,
+                    verification_status: verification_status.into(),
+                    context: Vec::new(),
+                    score: hybrid,
+                    evidence: Vec::new(),
+                    feedback: None,
+                    discovery_channel: if hit.is_neural {
+                        "SEMANTIC_SIMILARITY"
+                    } else {
+                        "LEXICAL_PROJECTION"
+                    }
+                    .into(),
+                    epistemic_status: "semantic-similarity-candidate".into(),
+                    conflict_kind: None,
+                    modality_note: Some("Similarity candidate, not an asserted claim".into()),
+                    score_breakdown: Some(ScoreBreakdown {
+                        lexical: 0.0,
+                        concept: concept_score,
+                        relation: 0.0,
+                        vector: hit.similarity,
+                        bibliographic: 0.0,
+                    }),
+                });
             }
         }
-        self.apply_connection_feedback(&source, &mut similar_meaning)?;
+        let dense_overlap_ms = elapsed_ms(ov_t);
+        let fb_t = profile_start(profile.is_some());
+        if let Some(fb) = &feedback_ctx {
+            fb.apply(&mut similar_meaning);
+        }
+        let fb_ms = elapsed_ms(fb_t);
         sort_references(&mut similar_meaning);
+        if let Some(p) = profile.as_deref_mut() {
+            p.feedback_ms += fb_ms;
+            p.dense_scan_ms = scan_ms;
+            p.dense_overlap_ms = dense_overlap_ms;
+            p.dense_semantic_ms = (elapsed_ms(stage_t) - fb_ms).max(0.0);
+        }
 
         // 4. Lexical wording & shared phrase matches
-        let mut same_phrase =
-            self.lexical_candidates(&source, other_books_only, &seen_rel_ids, &weights)?;
-        self.apply_connection_feedback(&source, &mut same_phrase)?;
+        let stage_t = profile_start(profile.is_some());
+        let mut same_phrase = self.lexical_candidates_with_ctx(
+            &source,
+            other_books_only,
+            &seen_rel_ids,
+            weights,
+            metadata.total_passages as f64,
+            &mut overlap_ctx,
+            &mut vector_ctx,
+            profile.as_deref_mut(),
+        )?;
+        let fb_t = profile_start(profile.is_some());
+        if let Some(fb) = &feedback_ctx {
+            fb.apply(&mut same_phrase);
+        }
+        let fb_ms = elapsed_ms(fb_t);
         sort_references(&mut same_phrase);
         same_phrase.truncate(cap);
+        if let Some(p) = profile.as_deref_mut() {
+            p.feedback_ms += fb_ms;
+            p.wording_phrase_ms = (elapsed_ms(stage_t) - fb_ms).max(0.0);
+        }
 
+        let stage_t = profile_start(profile.is_some());
         let mut lexical_matches = self
             .bm25_neighbors(&source, other_books_only, cap)?
             .into_iter()
@@ -579,16 +823,51 @@ impl Store {
                 score_breakdown: None,
             })
             .collect::<Vec<_>>();
-        self.apply_connection_feedback(&source, &mut lexical_matches)?;
+        let fb_t = profile_start(profile.is_some());
+        if let Some(fb) = &feedback_ctx {
+            fb.apply(&mut lexical_matches);
+        }
+        let fb_ms = elapsed_ms(fb_t);
         sort_references(&mut lexical_matches);
+        if let Some(p) = profile.as_deref_mut() {
+            p.feedback_ms += fb_ms;
+            p.bm25_ms = (elapsed_ms(stage_t) - fb_ms).max(0.0);
+        }
 
         // 5. Bibliographic references
+        let stage_t = profile_start(profile.is_some());
         let mut bibliographic =
             bibliography::bibliographic_connections(&self.connection, &source, other_books_only)?;
-        self.apply_connection_feedback(&source, &mut bibliographic)?;
+        let fb_t = profile_start(profile.is_some());
+        if let Some(fb) = &feedback_ctx {
+            fb.apply(&mut bibliographic);
+        }
+        let fb_ms = elapsed_ms(fb_t);
         sort_references(&mut bibliographic);
         bibliographic.truncate(cap);
+        if let Some(p) = profile.as_deref_mut() {
+            p.feedback_ms += fb_ms;
+            p.bibliographic_ms = (elapsed_ms(stage_t) - fb_ms).max(0.0);
+        }
 
+        let stage_t = profile_start(profile.is_some());
+        let total_references = related_relationships.len()
+            + same_concept.len()
+            + similar_meaning.len()
+            + same_phrase.len()
+            + lexical_matches.len()
+            + bibliographic.len();
+        let (contexts, unique_context_passages, context_queries) = {
+            let ids = related_relationships
+                .iter()
+                .chain(same_concept.iter())
+                .chain(similar_meaning.iter())
+                .chain(same_phrase.iter())
+                .chain(lexical_matches.iter())
+                .chain(bibliographic.iter())
+                .map(|r| r.passage.id.as_str());
+            self.passage_contexts_batch(ids)?
+        };
         for group in [
             &mut related_relationships,
             &mut same_concept,
@@ -598,9 +877,15 @@ impl Store {
             &mut bibliographic,
         ] {
             for r in group.iter_mut() {
-                seen_rel_ids.insert(r.passage.id.clone());
-                r.context = self.passage_context(&r.passage.id)?;
+                r.context = contexts.get(&r.passage.id).cloned().unwrap_or_default();
             }
+        }
+        if let Some(p) = profile {
+            p.context_hydration_ms = elapsed_ms(stage_t);
+            p.total_references = total_references;
+            p.unique_context_passages = unique_context_passages;
+            p.context_queries = context_queries;
+            p.total_ms = elapsed_ms(total_t);
         }
 
         Ok(GroupedReferences {
@@ -638,6 +923,44 @@ impl Store {
         if expression.is_empty() {
             return Ok(Vec::new());
         }
+        let excluded_document = other_books_only.then_some(&source.document_id);
+        let fts_cap = if other_books_only {
+            limit.saturating_mul(12).max(192)
+        } else {
+            limit.saturating_add(16)
+        };
+        let bounded_sql = format!(
+            "WITH top_fts AS MATERIALIZED (
+                 SELECT rowid, bm25(passages_fts) AS bscore
+                 FROM passages_fts WHERE passages_fts MATCH ?1
+                 ORDER BY rank LIMIT ?2
+             )
+             SELECT {PASSAGE_COLUMNS}
+             FROM top_fts f
+             JOIN {PASSAGE_JOIN}
+             WHERE p.rowid=f.rowid
+             ORDER BY f.bscore, p.id"
+        );
+        let mut bounded = self.connection.prepare_cached(&bounded_sql)?;
+        let mut fetched = 0usize;
+        let mut out = Vec::with_capacity(limit);
+        for row in bounded.query_map(params![expression, fts_cap], passage_row)? {
+            fetched += 1;
+            let passage = row?;
+            if passage.id == source.id {
+                continue;
+            }
+            if excluded_document.is_some_and(|doc| passage.document_id == *doc) {
+                continue;
+            }
+            out.push(passage);
+            if out.len() >= limit {
+                return Ok(out);
+            }
+        }
+        if fetched < fts_cap {
+            return Ok(out);
+        }
         let sql = format!(
             "SELECT {PASSAGE_COLUMNS} FROM {PASSAGE_JOIN} JOIN passages_fts f ON p.rowid=f.rowid
              WHERE passages_fts MATCH ?1 AND p.id<>?2 AND (?3 IS NULL OR d.id<>?3)
@@ -645,12 +968,7 @@ impl Store {
         );
         let mut query = self.connection.prepare_cached(&sql)?;
         let rows = query.query_map(
-            params![
-                expression,
-                source.id,
-                other_books_only.then_some(&source.document_id),
-                limit
-            ],
+            params![expression, source.id, excluded_document, limit],
             passage_row,
         )?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -663,35 +981,81 @@ impl Store {
         already_ranked: &BTreeSet<String>,
         weights: &crate::RetrievalWeights,
     ) -> Result<Vec<Reference>, CoreError> {
+        let total = self.retrieval_metadata()?.total_passages as f64;
+        let mut overlap_ctx = None;
+        let mut vector_ctx = None;
+        self.lexical_candidates_with_ctx(
+            source,
+            other_books_only,
+            already_ranked,
+            weights,
+            total,
+            &mut overlap_ctx,
+            &mut vector_ctx,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lexical_candidates_with_ctx(
+        &self,
+        source: &Passage,
+        other_books_only: bool,
+        already_ranked: &BTreeSet<String>,
+        weights: &crate::RetrievalWeights,
+        total: f64,
+        overlap_ctx: &mut Option<semantic::SourceOverlapContext>,
+        vector_ctx: &mut Option<semantic::SourceVectorContext>,
+        mut profile: Option<&mut GroupedRetrievalProfile>,
+    ) -> Result<Vec<Reference>, CoreError> {
+        let idf_t = profile_start(profile.is_some());
         let source_wording = relevance::surface_terms(&source.text);
-        let focus_terms: BTreeSet<String> = source_wording.keys().cloned().collect();
-        if focus_terms.len() < 2 {
+        if source_wording.len() < 2 {
             return Ok(Vec::new());
         }
-        let total: f64 = self
-            .connection
-            .query_row("SELECT count(*) FROM passages", [], |r| r.get::<_, u32>(0))?
-            as f64;
+        let focus_terms: BTreeSet<String> = source_wording.keys().cloned().collect();
+        let mut lookup_terms: Vec<&str> = Vec::with_capacity(source_wording.len() * 2);
+        for (stem, word) in &source_wording {
+            lookup_terms.push(stem.as_str());
+            if stem != word {
+                lookup_terms.push(word.as_str());
+            }
+        }
+        let df_map = semantic::batch_passage_terms_df(&self.connection, &lookup_terms)?;
         let mut idf_weights = BTreeMap::new();
-        let mut vocabulary = self
-            .connection
-            .prepare("SELECT doc FROM passage_terms WHERE term=?1")?;
-        for term in &focus_terms {
-            let frequency = vocabulary
-                .query_row([term], |r| r.get::<_, u32>(0))
-                .optional()?
-                .unwrap_or(0) as f64;
+        for (stem, word) in &source_wording {
+            // `passage_terms` indexes observed surface tokens rather than stems, so check both
+            // forms and take the observed document frequency instead of letting inflected words
+            // default to 0 DF and dominate top FTS terms.
+            let stem_df = df_map.get(stem.as_str()).copied().unwrap_or(0);
+            let word_df = df_map.get(word.as_str()).copied().unwrap_or(0);
+            let frequency = stem_df.max(word_df) as f64;
             idf_weights.insert(
-                term.clone(),
+                stem.clone(),
                 (1.0 + (total - frequency + 0.5) / (frequency + 0.5)).ln(),
             );
         }
+        if let Some(p) = profile.as_deref_mut() {
+            p.wording_idf_ms = elapsed_ms(idf_t);
+        }
+        let fts_t = profile_start(profile.is_some());
         let mut ranked_terms: Vec<_> = idf_weights.iter().collect();
         ranked_terms.sort_by(|a, b| b.1.total_cmp(a.1).then_with(|| a.0.cmp(b.0)));
         let word_expression = ranked_terms
             .into_iter()
             .take(18)
-            .map(|(term, _)| format!("\"{}\"*", term.replace('"', "")))
+            .map(|(stem, _)| {
+                let stem_clean = stem.replace('"', "");
+                let word_clean = source_wording
+                    .get(stem)
+                    .map(|w| w.replace('"', ""))
+                    .unwrap_or_else(|| stem_clean.clone());
+                if stem_clean == word_clean {
+                    format!("\"{word_clean}\"*")
+                } else {
+                    format!("(\"{word_clean}\" OR \"{stem_clean}\"*)")
+                }
+            })
             .collect::<Vec<_>>()
             .join(" OR ");
         let mut phrases: Vec<_> = relevance::phrases(&source.text)
@@ -715,34 +1079,73 @@ impl Store {
             .map(|(phrase, _)| relevance::phrase_search(phrase))
             .collect::<Vec<_>>()
             .join(" OR ");
-        let sql = format!(
+        let bounded_sql = format!(
+            "WITH top_fts AS MATERIALIZED (
+                 SELECT rowid, bm25(passages_fts) AS bscore
+                 FROM passages_fts WHERE passages_fts MATCH ?1
+                 ORDER BY rank LIMIT ?2
+             )
+             SELECT {PASSAGE_COLUMNS}
+             FROM top_fts f
+             JOIN {PASSAGE_JOIN}
+             WHERE p.rowid=f.rowid
+             ORDER BY f.bscore, d.title, p.ordinal"
+        );
+        let full_sql = format!(
             "SELECT {PASSAGE_COLUMNS} FROM {PASSAGE_JOIN} JOIN passages_fts f ON p.rowid=f.rowid
             WHERE passages_fts MATCH ?1 AND p.id<>?2 AND (?3 IS NULL OR d.id<>?3)
             ORDER BY bm25(passages_fts),d.title,p.ordinal LIMIT ?4"
         );
-        let mut query = self.connection.prepare(&sql)?;
+        let mut bounded_query = self.connection.prepare_cached(&bounded_sql)?;
+        let mut full_query = self.connection.prepare_cached(&full_sql)?;
         let excluded_document = other_books_only.then_some(&source.document_id);
         let mut candidates = BTreeMap::new();
-        for (expression, limit) in [
+        for (expression, limit, fts_cap) in [
             (
                 word_expression.as_str(),
                 if focus_terms.len() >= 4 { 64 } else { 0 },
+                384usize,
             ),
-            (phrase_expression.as_str(), 36),
+            (phrase_expression.as_str(), 36, 192usize),
         ] {
             if expression.is_empty() || limit == 0 {
                 continue;
             }
-            for row in query.query_map(
-                params![expression, source.id, excluded_document, limit],
-                passage_row,
-            )? {
+            let mut fetched = 0usize;
+            let mut kept = Vec::with_capacity(limit);
+            for row in bounded_query.query_map(params![expression, fts_cap], passage_row)? {
+                fetched += 1;
                 let passage = row?;
+                if passage.id == source.id {
+                    continue;
+                }
+                if excluded_document.is_some_and(|doc| passage.document_id == *doc) {
+                    continue;
+                }
+                kept.push(passage);
+                if kept.len() >= limit {
+                    break;
+                }
+            }
+            if kept.len() < limit && fetched >= fts_cap {
+                kept.clear();
+                for row in full_query.query_map(
+                    params![expression, source.id, excluded_document, limit],
+                    passage_row,
+                )? {
+                    kept.push(row?);
+                }
+            }
+            for passage in kept {
                 candidates.entry(passage.id.clone()).or_insert(passage);
             }
         }
+        if let Some(p) = profile.as_deref_mut() {
+            p.wording_fts_ms = elapsed_ms(fts_t);
+        }
+        let scoring_t = profile_start(profile.is_some());
 
-        let mut out = Vec::new();
+        let mut matched_candidates = Vec::new();
         for candidate in candidates.into_values() {
             if already_ranked.contains(&candidate.id) {
                 continue;
@@ -791,10 +1194,40 @@ impl Store {
             };
 
             if let Some((lex_score, explanation, rel_type, channel)) = matched {
-                let c_score =
-                    semantic::concept_overlap_score(&self.connection, &source.id, &candidate.id)?;
-                let v_score =
-                    semantic::pairwise_vector_similarity(&self.connection, source, &candidate);
+                matched_candidates.push((candidate, lex_score, explanation, rel_type, channel));
+            }
+        }
+
+        let mut out = Vec::with_capacity(matched_candidates.len());
+        if !matched_candidates.is_empty() {
+            let overlap = match overlap_ctx.as_mut() {
+                Some(ctx) => ctx,
+                None => overlap_ctx.insert(semantic::SourceOverlapContext::load_with_total(
+                    &self.connection,
+                    &source.id,
+                    total.max(0.0).round() as u64,
+                )?),
+            };
+            let cand_ids: Vec<&str> = matched_candidates
+                .iter()
+                .map(|(c, _, _, _, _)| c.id.as_str())
+                .collect();
+            overlap.preload(&self.connection, &cand_ids)?;
+
+            let vectors = match vector_ctx.as_mut() {
+                Some(ctx) => ctx,
+                None => vector_ctx.insert(semantic::SourceVectorContext::load(
+                    &self.connection,
+                    source,
+                )?),
+            };
+            let cand_refs: Vec<&Passage> =
+                matched_candidates.iter().map(|(c, _, _, _, _)| c).collect();
+            vectors.preload(&self.connection, &cand_refs)?;
+
+            for (candidate, lex_score, explanation, rel_type, channel) in matched_candidates {
+                let c_score = overlap.score(&self.connection, &candidate.id)?;
+                let v_score = vectors.similarity(&self.connection, &candidate)?;
                 let combined = (lex_score * (0.6 + weights.lexical_weight)
                     + weights.concept_weight * c_score * 0.35
                     + weights.vector_weight * v_score * 0.25)
@@ -823,6 +1256,9 @@ impl Store {
                 });
             }
         }
+        if let Some(p) = profile {
+            p.wording_scoring_ms = elapsed_ms(scoring_t);
+        }
         Ok(out)
     }
 
@@ -832,6 +1268,19 @@ impl Store {
         reference: &mut Reference,
         weights: &crate::RetrievalWeights,
     ) -> Result<(), CoreError> {
+        self.enrich_hybrid_breakdown_with_ctx(source, reference, weights, None)
+    }
+
+    fn enrich_hybrid_breakdown_with_ctx(
+        &self,
+        source: &Passage,
+        reference: &mut Reference,
+        weights: &crate::RetrievalWeights,
+        ctx: Option<(
+            &mut semantic::SourceOverlapContext,
+            &mut semantic::SourceVectorContext,
+        )>,
+    ) -> Result<(), CoreError> {
         let s_terms = relevance::terms(&source.text);
         let c_terms = relevance::terms(&reference.passage.text);
         let overlap = if s_terms.is_empty() || c_terms.is_empty() {
@@ -840,10 +1289,21 @@ impl Store {
             s_terms.intersection(&c_terms).count() as f64
                 / ((s_terms.len() * c_terms.len()) as f64).sqrt()
         };
-        let c_score =
-            semantic::concept_overlap_score(&self.connection, &source.id, &reference.passage.id)?;
-        let v_score =
-            semantic::pairwise_vector_similarity(&self.connection, source, &reference.passage);
+        let (c_score, v_score) = if let Some((overlap_ctx, vector_ctx)) = ctx {
+            (
+                overlap_ctx.score(&self.connection, &reference.passage.id)?,
+                vector_ctx.similarity(&self.connection, &reference.passage)?,
+            )
+        } else {
+            (
+                semantic::concept_overlap_score(
+                    &self.connection,
+                    &source.id,
+                    &reference.passage.id,
+                )?,
+                semantic::pairwise_vector_similarity(&self.connection, source, &reference.passage),
+            )
+        };
         let r_score = reference
             .score_breakdown
             .as_ref()
@@ -897,7 +1357,7 @@ impl Store {
                 params![first, second],
             )?;
         }
-        self.relation_cache.borrow_mut().1.clear();
+        self.invalidate_caches();
         Ok(())
     }
 
@@ -906,16 +1366,22 @@ impl Store {
         source: &Passage,
         ranked: &mut [Reference],
     ) -> Result<(), CoreError> {
-        if ranked.is_empty()
-            || !self.connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM connection_feedback)",
-                [],
-                |row| row.get::<_, bool>(0),
-            )?
-        {
+        if ranked.is_empty() || !self.retrieval_metadata()?.has_feedback {
             return Ok(());
         }
-        let mut query = self.connection.prepare_cached(
+        FeedbackAdjustments::load(&self.connection, source)?.apply(ranked);
+        Ok(())
+    }
+}
+
+struct FeedbackAdjustments {
+    votes: BTreeMap<String, i32>,
+    book_adjustments: BTreeMap<String, f64>,
+}
+
+impl FeedbackAdjustments {
+    fn load(conn: &rusqlite::Connection, source: &Passage) -> Result<Self, CoreError> {
+        let mut query = conn.prepare_cached(
             "SELECT second_passage_id, vote FROM connection_feedback WHERE first_passage_id=?1
              UNION ALL
              SELECT first_passage_id, vote FROM connection_feedback WHERE second_passage_id=?1",
@@ -925,7 +1391,7 @@ impl Store {
                 Ok((row.get::<_, String>(0)?, row.get::<_, i32>(1)?))
             })?
             .collect::<Result<BTreeMap<_, _>, _>>()?;
-        let mut by_book = self.connection.prepare_cached(
+        let mut by_book = conn.prepare_cached(
             "WITH rated AS (
                  SELECT f.second_passage_id AS other, f.vote FROM connection_feedback f
                  JOIN passages p ON p.id=f.first_passage_id JOIN document_editions e ON e.id=p.edition_id
@@ -944,24 +1410,35 @@ impl Store {
                 Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?))
             })?
             .collect::<Result<BTreeMap<_, _>, _>>()?;
+        Ok(Self {
+            votes,
+            book_adjustments,
+        })
+    }
+
+    fn apply(&self, ranked: &mut [Reference]) {
         for reference in ranked {
-            match votes.get(&reference.passage.id) {
+            let base = reference.score.abs();
+            match self.votes.get(&reference.passage.id) {
                 Some(1) => {
                     reference.feedback = Some(ConnectionFeedback::Helpful);
-                    reference.score += 2.0;
+                    // Scale boost by the candidate's own evidence so feedback acts as a strong
+                    // tie-breaker within a channel without letting weak matches leapfrog strong ones.
+                    reference.score += (base * 0.25).clamp(0.02, 0.35);
                 }
                 Some(-1) => {
                     reference.feedback = Some(ConnectionFeedback::Unhelpful);
-                    reference.score -= 2.0;
+                    reference.score -= (base * 0.35).clamp(0.03, 0.45);
                 }
                 _ => {
-                    if let Some(adjustment) = book_adjustments.get(&reference.passage.document_id) {
-                        reference.score += adjustment;
+                    if let Some(adjustment) =
+                        self.book_adjustments.get(&reference.passage.document_id)
+                    {
+                        reference.score += adjustment * base.clamp(0.20, 1.0);
                     }
                 }
             }
         }
-        Ok(())
     }
 }
 

@@ -60,11 +60,30 @@ pub enum CoreError {
 
 pub struct Store {
     connection: Connection,
-    relation_cache: RefCell<(i64, RelationCache)>,
-    graph_cache: RefCell<Option<(i64, graph::GraphProjection)>>,
+    relation_cache: RefCell<(CacheEpoch, RelationCache)>,
+    grouped_cache: RefCell<(CacheEpoch, GroupedCache)>,
+    metadata_cache: RefCell<Option<(CacheEpoch, RetrievalMetadata)>>,
+    graph_cache: RefCell<Option<(CacheEpoch, graph::GraphProjection)>>,
 }
 
+type CacheEpoch = (i64, u64);
 type RelationCache = BTreeMap<(String, bool), Vec<Reference>>;
+type GroupedCache = BTreeMap<(String, bool, u32), GroupedReferences>;
+
+#[derive(Clone)]
+pub(crate) struct RetrievalMetadata {
+    pub total_passages: u64,
+    pub has_feedback: bool,
+    pub default_weights: RetrievalWeights,
+    pub predicate_inverses: std::collections::HashMap<String, String>,
+    pub predicate_opposites: std::collections::HashMap<String, BTreeSet<String>>,
+}
+
+type BatchPassageContexts = (
+    std::collections::HashMap<String, Vec<Passage>>,
+    usize,
+    usize,
+);
 
 impl Store {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, CoreError> {
@@ -160,17 +179,82 @@ impl Store {
         connection.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_concepts_canonical_name ON concepts(canonical_name);
              CREATE INDEX IF NOT EXISTS idx_concept_aliases_lower_alias ON concept_aliases(lower(alias));
-             CREATE INDEX IF NOT EXISTS idx_bib_refs_unresolved ON bibliographic_references(id) WHERE target_document_id IS NULL;",
+             CREATE INDEX IF NOT EXISTS idx_bib_refs_unresolved ON bibliographic_references(id) WHERE target_document_id IS NULL;
+             CREATE INDEX IF NOT EXISTS idx_relationships_same_as_source ON relationships(source_concept_id) WHERE relationship_type='SAME_AS';
+             CREATE INDEX IF NOT EXISTS idx_relationships_same_as_target ON relationships(target_concept_id) WHERE relationship_type='SAME_AS';
+             CREATE INDEX IF NOT EXISTS idx_relationships_typed_source ON relationships(source_concept_id) WHERE relationship_type<>'CO_OCCURS_WITH';
+             CREATE INDEX IF NOT EXISTS idx_relationships_typed_target ON relationships(target_concept_id) WHERE relationship_type<>'CO_OCCURS_WITH';",
         )?;
         Ok(Self {
             connection,
-            relation_cache: RefCell::new((-1, BTreeMap::new())),
+            relation_cache: RefCell::new(((-1, 0), BTreeMap::new())),
+            grouped_cache: RefCell::new(((-1, 0), BTreeMap::new())),
+            metadata_cache: RefCell::new(None),
             graph_cache: RefCell::new(None),
         })
     }
 
+    pub(crate) fn cache_epoch(&self) -> Result<CacheEpoch, CoreError> {
+        let version: i64 = self
+            .connection
+            .query_row("PRAGMA data_version", [], |r| r.get(0))?;
+        Ok((version, self.connection.total_changes()))
+    }
+
+    pub(crate) fn retrieval_metadata(&self) -> Result<RetrievalMetadata, CoreError> {
+        let epoch = self.cache_epoch()?;
+        {
+            let cache = self.metadata_cache.borrow();
+            if let Some((cached_epoch, meta)) = cache.as_ref() {
+                if *cached_epoch == epoch {
+                    return Ok(meta.clone());
+                }
+            }
+        }
+        let total_passages: u64 =
+            self.connection
+                .query_row("SELECT count(*) FROM passages", [], |r| r.get(0))?;
+        let has_feedback: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM connection_feedback)",
+            [],
+            |r| r.get(0),
+        )?;
+        let default_weights = semantic::load_retrieval_weights(&self.connection, "default");
+        let rules = terminology::load_predicate_rules(&self.connection)?;
+        let mut predicate_inverses = std::collections::HashMap::new();
+        let mut predicate_opposites: std::collections::HashMap<String, BTreeSet<String>> =
+            std::collections::HashMap::new();
+        for rule in &rules {
+            let canon = rule.canonical_predicate.to_uppercase();
+            if let Some(inv) = &rule.inverse_predicate {
+                let inv_u = inv.to_uppercase();
+                predicate_inverses.insert(canon.clone(), inv_u.clone());
+                predicate_inverses.insert(inv_u, canon.clone());
+            }
+            if let Some(opp) = &rule.opposite_predicate {
+                let opp_u = opp.to_uppercase();
+                predicate_opposites
+                    .entry(canon.clone())
+                    .or_default()
+                    .insert(opp_u.clone());
+                predicate_opposites.entry(opp_u).or_default().insert(canon);
+            }
+        }
+        let meta = RetrievalMetadata {
+            total_passages,
+            has_feedback,
+            default_weights,
+            predicate_inverses,
+            predicate_opposites,
+        };
+        *self.metadata_cache.borrow_mut() = Some((epoch, meta.clone()));
+        Ok(meta)
+    }
+
     fn invalidate_caches(&self) {
         self.relation_cache.borrow_mut().1.clear();
+        self.grouped_cache.borrow_mut().1.clear();
+        *self.metadata_cache.borrow_mut() = None;
         *self.graph_cache.borrow_mut() = None;
     }
 
@@ -178,18 +262,16 @@ impl Store {
         &self,
         f: impl FnOnce(&graph::GraphProjection) -> Result<T, CoreError>,
     ) -> Result<T, CoreError> {
-        let version: i64 = self
-            .connection
-            .query_row("PRAGMA data_version", [], |r| r.get(0))?;
+        let epoch = self.cache_epoch()?;
         {
             let mut cache = self.graph_cache.borrow_mut();
             let needs_reload = match cache.as_ref() {
-                Some((cached_version, _)) => *cached_version != version,
+                Some((cached_epoch, _)) => *cached_epoch != epoch,
                 None => true,
             };
             if needs_reload {
                 let projection = graph::GraphProjection::load(&self.connection)?;
-                *cache = Some((version, projection));
+                *cache = Some((epoch, projection));
             }
         }
         let cache = self.graph_cache.borrow();
@@ -837,28 +919,64 @@ impl Store {
     }
 
     pub fn passage_context(&self, id: &str) -> Result<Vec<Passage>, CoreError> {
-        let sql = format!("SELECT {PASSAGE_COLUMNS} FROM {PASSAGE_JOIN} WHERE p.id=?1");
-        let focus = self
-            .connection
-            .query_row(&sql, [id], passage_row)
-            .optional()?;
-        let Some(focus) = focus else {
-            return Ok(Vec::new());
-        };
-        let sql = format!("SELECT {PASSAGE_COLUMNS} FROM {PASSAGE_JOIN} WHERE p.edition_id=?1 AND p.page_number IS ?2 AND p.ordinal BETWEEN ?3 AND ?4 ORDER BY p.ordinal");
-        let mut query = self.connection.prepare(&sql)?;
+        let sql = format!(
+            "SELECT {PASSAGE_COLUMNS}
+             FROM passages focus
+             JOIN {PASSAGE_JOIN}
+             WHERE focus.id=?1
+               AND p.edition_id=focus.edition_id
+               AND p.page_number IS focus.page_number
+               AND p.ordinal BETWEEN max(0, focus.ordinal-1) AND focus.ordinal+1
+             ORDER BY p.ordinal"
+        );
+        let mut query = self.connection.prepare_cached(&sql)?;
         let items = query
-            .query_map(
-                params![
-                    focus.edition_id,
-                    focus.page_number,
-                    focus.ordinal.saturating_sub(1),
-                    focus.ordinal.saturating_add(1)
-                ],
-                passage_row,
-            )?
+            .query_map([id], passage_row)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(items)
+    }
+
+    pub(crate) fn passage_contexts_batch<'a>(
+        &self,
+        ids: impl IntoIterator<Item = &'a str>,
+    ) -> Result<BatchPassageContexts, CoreError> {
+        const BATCH_SIZE: usize = 32;
+        let mut unique: Vec<&str> = ids.into_iter().collect();
+        unique.sort_unstable();
+        unique.dedup();
+        if unique.is_empty() {
+            return Ok((std::collections::HashMap::new(), 0, 0));
+        }
+
+        let sql = format!(
+            "SELECT focus.id, {PASSAGE_COLUMNS}
+             FROM passages focus
+             JOIN {PASSAGE_JOIN}
+             WHERE focus.id IN (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32)
+               AND p.edition_id=focus.edition_id
+               AND p.page_number IS focus.page_number
+               AND p.ordinal BETWEEN max(0, focus.ordinal-1) AND focus.ordinal+1
+             ORDER BY focus.id, p.ordinal"
+        );
+        let mut stmt = self.connection.prepare_cached(&sql)?;
+        let mut map: std::collections::HashMap<String, Vec<Passage>> =
+            std::collections::HashMap::with_capacity(unique.len());
+        let mut query_count = 0usize;
+
+        for chunk in unique.chunks(BATCH_SIZE) {
+            query_count += 1;
+            let mut slot_refs: [Option<&str>; BATCH_SIZE] = [None; BATCH_SIZE];
+            for (slot, &id) in slot_refs.iter_mut().zip(chunk.iter()) {
+                *slot = Some(id);
+            }
+            let mut rows = stmt.query(rusqlite::params_from_iter(slot_refs))?;
+            while let Some(row) = rows.next()? {
+                let focus_id: String = row.get(0)?;
+                let passage = passage_row_at(row, 1)?;
+                map.entry(focus_id).or_default().push(passage);
+            }
+        }
+        Ok((map, unique.len(), query_count))
     }
 
     /// Rank grounded assertion connections and bounded lexical candidates.
@@ -877,13 +995,11 @@ impl Store {
         limit: u32,
     ) -> Result<Vec<Reference>, CoreError> {
         let cache_key = (passage_id.to_owned(), other_books_only);
-        let version: i64 = self
-            .connection
-            .query_row("PRAGMA data_version", [], |r| r.get(0))?;
+        let epoch = self.cache_epoch()?;
         {
             let mut cache = self.relation_cache.borrow_mut();
-            if cache.0 != version {
-                cache.0 = version;
+            if cache.0 != epoch {
+                cache.0 = epoch;
                 cache.1.clear();
             }
             if let Some(items) = cache.1.get(&cache_key) {
@@ -980,8 +1096,13 @@ impl Store {
         self.apply_connection_feedback(source, &mut ranked)?;
         passage_connections::sort_references(&mut ranked);
         ranked.truncate(16);
+        let (contexts, _, _) =
+            self.passage_contexts_batch(ranked.iter().map(|r| r.passage.id.as_str()))?;
         for reference in &mut ranked {
-            reference.context = self.passage_context(&reference.passage.id)?;
+            reference.context = contexts
+                .get(&reference.passage.id)
+                .cloned()
+                .unwrap_or_default();
         }
         let result = ranked
             .iter()
@@ -1019,25 +1140,37 @@ impl Store {
 
         // Fetch mentions of this concept and its terminology/acronym/morphological equivalents,
         // along with mention count in each passage and whether grounded typed assertions exist.
+        // Driving from `concept_mentions` uses `mentions_concept_passage` without a temp B-tree,
+        // and typed passage membership uses the sparse non-co-occurrence partial indexes once per concept.
         let sql = format!(
-            "SELECT {PASSAGE_COLUMNS}, m.concept_id, c.label, count(m.id) AS m_cnt,
-                    EXISTS(
-                        SELECT 1 FROM evidence ev
-                        JOIN assertions a ON a.id = ev.assertion_id
-                        JOIN relationships r ON r.id = a.relationship_id
-                        WHERE ev.passage_id = p.id
-                          AND r.relationship_type <> 'CO_OCCURS_WITH'
-                          AND a.review_status <> 'rejected'
-                          AND (r.source_concept_id = m.concept_id OR r.target_concept_id = m.concept_id)
-                    ) AS has_typed
-             FROM {PASSAGE_JOIN}
-             JOIN concept_mentions m ON m.passage_id = p.id
-             JOIN concepts c ON c.id = m.concept_id
+            "SELECT {PASSAGE_COLUMNS}, count(m.id) AS m_cnt
+             FROM concept_mentions m
+             CROSS JOIN passages p ON p.id = m.passage_id
+             JOIN document_editions e ON e.id = p.edition_id
+             JOIN documents d ON d.id = e.document_id
              WHERE m.concept_id = ?1 AND (?2 IS NULL OR d.id <> ?2)
-             GROUP BY p.id, m.concept_id
+             GROUP BY m.passage_id
              LIMIT ?3"
         );
-        let mut stmt = self.connection.prepare(&sql)?;
+        let mut stmt = self.connection.prepare_cached(&sql)?;
+        let mut label_stmt = self
+            .connection
+            .prepare_cached("SELECT label FROM concepts WHERE id=?1")?;
+        let mut typed_stmt = self.connection.prepare_cached(
+            "SELECT ev.passage_id FROM relationships r
+             JOIN assertions a ON a.relationship_id = r.id
+             JOIN evidence ev ON ev.assertion_id = a.id
+             WHERE r.relationship_type <> 'CO_OCCURS_WITH'
+               AND r.source_concept_id = ?1
+               AND a.review_status <> 'rejected'
+             UNION ALL
+             SELECT ev.passage_id FROM relationships r
+             JOIN assertions a ON a.relationship_id = r.id
+             JOIN evidence ev ON ev.assertion_id = a.id
+             WHERE r.relationship_type <> 'CO_OCCURS_WITH'
+               AND r.target_concept_id = ?1
+               AND a.review_status <> 'rejected'",
+        )?;
 
         struct ScoredCandidate {
             passage: Passage,
@@ -1050,23 +1183,32 @@ impl Store {
 
         let mut by_passage: BTreeMap<String, ScoredCandidate> = BTreeMap::new();
         for (cid, (reason, eq_conf)) in &equivs {
+            let matched_label = if cid == concept_id {
+                label.clone()
+            } else {
+                let Some(lbl) = label_stmt
+                    .query_row([cid], |r| r.get::<_, String>(0))
+                    .optional()?
+                else {
+                    continue;
+                };
+                lbl
+            };
+            let typed_passages: std::collections::HashSet<String> = typed_stmt
+                .query_map([cid], |r| r.get::<_, String>(0))?
+                .collect::<Result<_, _>>()?;
             let rows = stmt
                 .query_map(params![cid, source_document_id, fetch_cap as u32], |r| {
-                    Ok((
-                        passage_row(r)?,
-                        r.get::<_, String>(12)?,
-                        r.get::<_, String>(13)?,
-                        r.get::<_, u32>(14)?,
-                        r.get::<_, bool>(15)?,
-                    ))
+                    Ok((passage_row(r)?, r.get::<_, u32>(12)?))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
 
-            for (passage, m_cid, m_label, mention_count, has_typed) in rows {
-                let is_exact = m_cid == concept_id;
+            for (passage, mention_count) in rows {
+                let has_typed = typed_passages.contains(&passage.id);
+                let is_exact = cid == concept_id;
                 let word_count = passage.text.split_whitespace().count();
                 // POS-assisted definitional/explanatory quality: copula ("is/are") + concept near start
-                let definitional_bonus = if is_definitional_passage(&passage.text, &m_label) {
+                let definitional_bonus = if is_definitional_passage(&passage.text, &matched_label) {
                     0.45
                 } else {
                     0.0
@@ -1088,8 +1230,8 @@ impl Store {
                         passage.id.clone(),
                         ScoredCandidate {
                             passage,
-                            matched_concept_id: m_cid,
-                            matched_label: m_label,
+                            matched_concept_id: cid.clone(),
+                            matched_label: matched_label.clone(),
                             eq_reason: reason.clone(),
                             is_exact,
                             raw_score: score,
@@ -2093,15 +2235,26 @@ impl Store {
 
 /// Detect whether a passage defines or explains `concept_label` using POS tags (copula verb + concept near start).
 fn is_definitional_passage(text: &str, concept_label: &str) -> bool {
-    let lower_text = text.to_lowercase();
     let lower_label = concept_label.to_lowercase();
-    let Some(pos) = lower_text.find(&lower_label) else {
+    if lower_label.is_empty() {
+        return false;
+    }
+    let mut prefix_end = (120 + lower_label.len() * 2 + 16).min(text.len());
+    while prefix_end < text.len() && !text.is_char_boundary(prefix_end) {
+        prefix_end += 1;
+    }
+    let lower_prefix = text[..prefix_end].to_lowercase();
+    let Some(pos) = lower_prefix.find(&lower_label) else {
         return false;
     };
     if pos > 120 {
         return false;
     }
-    let after = &text[pos + lower_label.len().min(text.len() - pos)..];
+    let mut after_idx = (pos + lower_label.len()).min(text.len());
+    while after_idx < text.len() && !text.is_char_boundary(after_idx) {
+        after_idx += 1;
+    }
+    let after = &text[after_idx..];
     let first_sentence = after.split(['.', '\n']).next().unwrap_or(after).trim();
     if first_sentence.is_empty() {
         return false;

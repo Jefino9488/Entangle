@@ -4,7 +4,7 @@ use crate::models::{EmbeddingStats, Passage, RetrievalWeights};
 use crate::relevance;
 use crate::{passage_row, CoreError, Store, PASSAGE_COLUMNS, PASSAGE_JOIN};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub(crate) const DISTRIBUTIONAL_MODEL_ID: &str = "corpus-distributional-v1";
 const DISTRIBUTIONAL_DIMS: usize = 192;
@@ -335,6 +335,37 @@ pub(crate) fn semantic_similar_passages(
     hydrate_semantic_hits(conn, hits, limit, DISTRIBUTIONAL_MODEL_ID, false)
 }
 
+pub(crate) fn batch_passage_terms_df(
+    conn: &Connection,
+    terms: &[&str],
+) -> Result<HashMap<String, u32>, CoreError> {
+    const BATCH_SIZE: usize = 32;
+    let mut unique: Vec<&str> = terms.to_vec();
+    unique.sort_unstable();
+    unique.dedup();
+    let mut out = HashMap::with_capacity(unique.len());
+    if unique.is_empty() {
+        return Ok(out);
+    }
+    let mut stmt = conn.prepare_cached(
+        "SELECT term, doc FROM passage_terms
+         WHERE term IN (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32)",
+    )?;
+    for chunk in unique.chunks(BATCH_SIZE) {
+        let mut slots: [Option<&str>; BATCH_SIZE] = [None; BATCH_SIZE];
+        for (slot, &term) in slots.iter_mut().zip(chunk.iter()) {
+            *slot = Some(term);
+        }
+        let mut rows = stmt.query(rusqlite::params_from_iter(slots))?;
+        while let Some(row) = rows.next()? {
+            let term: String = row.get(0)?;
+            let doc: u32 = row.get(1)?;
+            out.insert(term, doc);
+        }
+    }
+    Ok(out)
+}
+
 pub(crate) fn bm25_expression(
     conn: &Connection,
     text: &str,
@@ -344,13 +375,11 @@ pub(crate) fn bm25_expression(
     if terms.is_empty() {
         return Ok(String::new());
     }
-    let mut vocabulary = conn.prepare_cached("SELECT doc FROM passage_terms WHERE term=?1")?;
+    let words: Vec<&str> = terms.values().map(String::as_str).collect();
+    let df_map = batch_passage_terms_df(conn, &words)?;
     let mut ranked_terms = Vec::with_capacity(terms.len());
     for (stem, word) in &terms {
-        let df = vocabulary
-            .query_row([word], |r| r.get::<_, u32>(0))
-            .optional()?
-            .unwrap_or(0);
+        let df = df_map.get(word.as_str()).copied().unwrap_or(0);
         // Terms seen across multiple passages help BM25 discriminate. Keep inflected
         // forms and prefix matches available even if the exact form occurs only once.
         ranked_terms.push((df < 2, df, stem, word));
@@ -379,14 +408,35 @@ pub(crate) fn hydrate_semantic_hits(
     model_id: &str,
     is_neural: bool,
 ) -> Result<Vec<SemanticHit>, CoreError> {
+    const BATCH_SIZE: usize = 32;
     scored.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
     scored.truncate(limit);
+    if scored.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let sql = format!(
+        "SELECT {PASSAGE_COLUMNS} FROM {PASSAGE_JOIN}
+         WHERE p.id IN (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32)"
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let mut by_id = HashMap::with_capacity(scored.len());
+    let ids: Vec<&str> = scored.iter().map(|(id, _, _)| id.as_str()).collect();
+    for chunk in ids.chunks(BATCH_SIZE) {
+        let mut slots: [Option<&str>; BATCH_SIZE] = [None; BATCH_SIZE];
+        for (slot, &id) in slots.iter_mut().zip(chunk.iter()) {
+            *slot = Some(id);
+        }
+        let mut rows = stmt.query(rusqlite::params_from_iter(slots))?;
+        while let Some(row) = rows.next()? {
+            let passage = passage_row(row)?;
+            by_id.insert(passage.id.clone(), passage);
+        }
+    }
 
     let mut out = Vec::with_capacity(scored.len());
-    let sql = format!("SELECT {PASSAGE_COLUMNS} FROM {PASSAGE_JOIN} WHERE p.id = ?1");
-    let mut stmt = conn.prepare_cached(&sql)?;
     for (id, similarity, _) in scored {
-        if let Some(passage) = stmt.query_row([&id], passage_row).optional()? {
+        if let Some(passage) = by_id.remove(&id) {
             out.push(SemanticHit {
                 passage,
                 similarity,
@@ -396,6 +446,120 @@ pub(crate) fn hydrate_semantic_hits(
         }
     }
     Ok(out)
+}
+
+/// Reusable per-query lookup for `pairwise_vector_similarity`, avoiding redundant SQL
+/// round trips and recomputation of the source passage's distributional vector.
+pub(crate) struct SourceVectorContext {
+    source_text: String,
+    model_key: Option<(String, i32)>,
+    stored_source_vec: Option<Vec<f32>>,
+    dist_source_vec: Option<Vec<f32>>,
+    cache: HashMap<String, f64>,
+}
+
+impl SourceVectorContext {
+    pub(crate) fn load(conn: &Connection, source: &Passage) -> Result<Self, CoreError> {
+        let s_row = conn
+            .prepare_cached(
+                "SELECT model_id, is_neural, vector_blob FROM passage_embeddings WHERE passage_id = ?1
+                 AND (is_neural=0 OR NOT EXISTS(SELECT 1 FROM semantic_model))",
+            )?
+            .query_row([&source.id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i32>(1)?,
+                    r.get::<_, Vec<u8>>(2)?,
+                ))
+            })
+            .optional()?;
+        let (model_key, stored_source_vec) = match s_row {
+            Some((mid, is_neural, s_blob)) => {
+                (Some((mid, is_neural)), Some(decode_f32_le(&s_blob)))
+            }
+            None => (None, None),
+        };
+        Ok(Self {
+            source_text: source.text.clone(),
+            model_key,
+            stored_source_vec,
+            dist_source_vec: None,
+            cache: HashMap::new(),
+        })
+    }
+
+    fn distributional_source(&mut self) -> &[f32] {
+        self.dist_source_vec
+            .get_or_insert_with(|| compute_distributional_vector(&self.source_text))
+    }
+
+    pub(crate) fn preload(
+        &mut self,
+        conn: &Connection,
+        candidates: &[&Passage],
+    ) -> Result<(), CoreError> {
+        const BATCH_SIZE: usize = 32;
+        let missing: Vec<&Passage> = candidates
+            .iter()
+            .copied()
+            .filter(|c| !self.cache.contains_key(&c.id))
+            .collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let mut fetched_blobs: HashMap<String, Vec<u8>> = HashMap::new();
+        if let Some((mid, is_neural)) = &self.model_key {
+            let mut stmt = conn.prepare_cached(
+                "SELECT passage_id, model_id, is_neural, vector_blob FROM passage_embeddings
+                 WHERE passage_id IN (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32)",
+            )?;
+            let ids: Vec<&str> = missing.iter().map(|p| p.id.as_str()).collect();
+            for chunk in ids.chunks(BATCH_SIZE) {
+                let mut slots: [Option<&str>; BATCH_SIZE] = [None; BATCH_SIZE];
+                for (slot, &id) in slots.iter_mut().zip(chunk.iter()) {
+                    *slot = Some(id);
+                }
+                let mut rows = stmt.query(rusqlite::params_from_iter(slots))?;
+                while let Some(row) = rows.next()? {
+                    let pid: String = row.get(0)?;
+                    let row_mid: String = row.get(1)?;
+                    let row_neural: i32 = row.get(2)?;
+                    if row_mid == *mid && row_neural == *is_neural {
+                        fetched_blobs.insert(pid, row.get(3)?);
+                    }
+                }
+            }
+        }
+        for cand in missing {
+            if self.cache.contains_key(&cand.id) {
+                continue;
+            }
+            let sim = if let (Some(sv), Some(c_blob)) =
+                (&self.stored_source_vec, fetched_blobs.get(&cand.id))
+            {
+                let cv = decode_f32_le(c_blob);
+                cosine_similarity(sv, &cv).max(0.0)
+            } else {
+                let sv = self.distributional_source();
+                let cv = compute_distributional_vector(&cand.text);
+                cosine_similarity(sv, &cv).max(0.0)
+            };
+            self.cache.insert(cand.id.clone(), sim);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn similarity(
+        &mut self,
+        conn: &Connection,
+        candidate: &Passage,
+    ) -> Result<f64, CoreError> {
+        if let Some(&sim) = self.cache.get(&candidate.id) {
+            return Ok(sim);
+        }
+        self.preload(conn, &[candidate])?;
+        Ok(self.cache.get(&candidate.id).copied().unwrap_or(0.0))
+    }
 }
 
 /// Compute cosine similarity between `source` and a specific candidate passage ID using stored embeddings.
@@ -558,39 +722,157 @@ impl Store {
     }
 }
 
+/// Bounded specificity weight for a concept based on its inverse document frequency across passages.
+/// Generic boilerplate concepts with hundreds of mentions are downweighted cleanly while small
+/// test databases keep uniform specificity.
+pub(crate) fn concept_specificity(
+    conn: &Connection,
+    concept_id: &str,
+    total_passages: u64,
+) -> Result<(u32, f64), CoreError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT count(*) FROM (SELECT 1 FROM concept_mentions WHERE concept_id = ?1 LIMIT 501)",
+    )?;
+    let df_capped: u32 = stmt.query_row([concept_id], |row| row.get::<_, u32>(0))?;
+    let total_docs = total_passages.max(2) as f64;
+    let total_ln = (1.0 + total_docs).ln().max(1.0);
+    let specificity = if total_docs <= 20.0 {
+        1.0
+    } else {
+        let df = f64::from(df_capped.max(1)).min(total_docs);
+        let idf = (1.0 + (total_docs - df + 0.5) / (df + 0.5)).ln();
+        (idf / total_ln).clamp(0.30, 1.0).powf(1.5)
+    };
+    Ok((df_capped, specificity))
+}
+
+/// Reusable per-query context for `concept_overlap_score` so source concepts and
+/// equivalence maps are computed once and candidate mentions are fetched in SQL batches.
+pub(crate) struct SourceOverlapContext {
+    source_concepts: Vec<(String, f64, BTreeMap<String, f64>)>,
+    cache: HashMap<String, f64>,
+}
+
+impl SourceOverlapContext {
+    pub(crate) fn load(conn: &Connection, source_passage_id: &str) -> Result<Self, CoreError> {
+        let total: u64 = conn
+            .prepare_cached("SELECT count(*) FROM passages")?
+            .query_row([], |row| row.get(0))?;
+        Self::load_with_total(conn, source_passage_id, total)
+    }
+
+    pub(crate) fn load_with_total(
+        conn: &Connection,
+        source_passage_id: &str,
+        total_passages: u64,
+    ) -> Result<Self, CoreError> {
+        let mut stmt =
+            conn.prepare_cached("SELECT concept_id FROM concept_mentions WHERE passage_id = ?1")?;
+        let src_ids: BTreeSet<String> = stmt
+            .query_map([source_passage_id], |r| r.get::<_, String>(0))?
+            .collect::<Result<BTreeSet<_>, _>>()?;
+        let mut source_concepts = Vec::with_capacity(src_ids.len());
+        for sid in src_ids {
+            let (_, specificity) = concept_specificity(conn, &sid, total_passages)?;
+            let equivs = crate::terminology::equivalent_concepts(conn, &sid)?
+                .into_iter()
+                .map(|(cid, (_, conf))| (cid, conf))
+                .collect();
+            source_concepts.push((sid, specificity, equivs));
+        }
+        Ok(Self {
+            source_concepts,
+            cache: HashMap::new(),
+        })
+    }
+
+    pub(crate) fn preload(
+        &mut self,
+        conn: &Connection,
+        candidate_ids: &[&str],
+    ) -> Result<(), CoreError> {
+        const BATCH_SIZE: usize = 32;
+        if self.source_concepts.is_empty() {
+            for &id in candidate_ids {
+                self.cache.entry(id.to_owned()).or_insert(0.0);
+            }
+            return Ok(());
+        }
+        let mut missing: Vec<&str> = candidate_ids
+            .iter()
+            .copied()
+            .filter(|id| !self.cache.contains_key(*id))
+            .collect();
+        missing.sort_unstable();
+        missing.dedup();
+        if missing.is_empty() {
+            return Ok(());
+        }
+
+        let mut cand_mentions: HashMap<String, BTreeSet<String>> =
+            HashMap::with_capacity(missing.len());
+        let mut stmt = conn.prepare_cached(
+            "SELECT passage_id, concept_id FROM concept_mentions
+             WHERE passage_id IN (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32)",
+        )?;
+        for chunk in missing.chunks(BATCH_SIZE) {
+            let mut slots: [Option<&str>; BATCH_SIZE] = [None; BATCH_SIZE];
+            for (slot, &id) in slots.iter_mut().zip(chunk.iter()) {
+                *slot = Some(id);
+            }
+            let mut rows = stmt.query(rusqlite::params_from_iter(slots))?;
+            while let Some(row) = rows.next()? {
+                let pid: String = row.get(0)?;
+                let cid: String = row.get(1)?;
+                cand_mentions.entry(pid).or_default().insert(cid);
+            }
+        }
+
+        let src_len = self.source_concepts.len();
+        for id in missing {
+            let score = match cand_mentions.get(id) {
+                None => 0.0,
+                Some(cand_ids) if cand_ids.is_empty() => 0.0,
+                Some(cand_ids) => {
+                    let mut matched = 0.0_f64;
+                    for (sid, specificity, equivs) in &self.source_concepts {
+                        if cand_ids.contains(sid) {
+                            matched += *specificity;
+                        } else if let Some(best_conf) = cand_ids
+                            .iter()
+                            .filter_map(|cid| equivs.get(cid).copied())
+                            .max_by(f64::total_cmp)
+                        {
+                            matched += 0.85 * *specificity * best_conf;
+                        }
+                    }
+                    let denom = ((src_len * cand_ids.len()) as f64).sqrt().max(1.0);
+                    (matched / denom).min(1.0)
+                }
+            };
+            self.cache.insert(id.to_owned(), score);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn score(
+        &mut self,
+        conn: &Connection,
+        candidate_passage_id: &str,
+    ) -> Result<f64, CoreError> {
+        if let Some(&cached) = self.cache.get(candidate_passage_id) {
+            return Ok(cached);
+        }
+        self.preload(conn, &[candidate_passage_id])?;
+        Ok(self.cache.get(candidate_passage_id).copied().unwrap_or(0.0))
+    }
+}
+
 /// Compute normalized concept overlap `C` in `[0.0, 1.0]` including concept equivalences.
 pub(crate) fn concept_overlap_score(
     conn: &Connection,
     source_passage_id: &str,
     candidate_passage_id: &str,
 ) -> Result<f64, CoreError> {
-    let mut stmt =
-        conn.prepare_cached("SELECT concept_id FROM concept_mentions WHERE passage_id = ?1")?;
-    let src_ids: BTreeSet<String> = stmt
-        .query_map([source_passage_id], |r| r.get::<_, String>(0))?
-        .collect::<Result<BTreeSet<_>, _>>()?;
-    let cand_ids: BTreeSet<String> = stmt
-        .query_map([candidate_passage_id], |r| r.get::<_, String>(0))?
-        .collect::<Result<BTreeSet<_>, _>>()?;
-    if src_ids.is_empty() || cand_ids.is_empty() {
-        return Ok(0.0);
-    }
-
-    let mut matched = 0.0_f64;
-    for sid in &src_ids {
-        if cand_ids.contains(sid) {
-            matched += 1.0;
-        } else {
-            let equivs = crate::terminology::equivalent_concepts(conn, sid)?;
-            if let Some(best_conf) = cand_ids
-                .iter()
-                .filter_map(|cid| equivs.get(cid).map(|(_, conf)| *conf))
-                .max_by(f64::total_cmp)
-            {
-                matched += 0.85 * best_conf;
-            }
-        }
-    }
-    let denom = ((src_ids.len() * cand_ids.len()) as f64).sqrt().max(1.0);
-    Ok((matched / denom).min(1.0))
+    SourceOverlapContext::load(conn, source_passage_id)?.score(conn, candidate_passage_id)
 }

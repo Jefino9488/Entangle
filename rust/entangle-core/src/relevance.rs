@@ -1,7 +1,7 @@
 //! Bounded full-passage retrieval using Snowball stemming. Lexical relevance is never labelled semantic verification.
-use crate::concept_extraction::searchable_terms;
+use crate::concept_extraction::is_searchable_token;
 use rust_stemmers::{Algorithm, Stemmer};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::OnceLock;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -10,20 +10,57 @@ fn stemmer() -> &'static Stemmer {
     STEMMER.get_or_init(|| Stemmer::create(Algorithm::English))
 }
 
+fn for_each_searchable_word(text: &str, mut f: impl FnMut(&str)) {
+    let mut stack_buf = [0_u8; 64];
+    for chunk in text.split_whitespace() {
+        for raw in chunk.unicode_words().take(16) {
+            if raw.is_ascii() && raw.len() <= stack_buf.len() {
+                if raw.len() <= 1 {
+                    continue;
+                }
+                for (dst, &src) in stack_buf[..raw.len()].iter_mut().zip(raw.as_bytes()) {
+                    *dst = src.to_ascii_lowercase();
+                }
+                // Safe because every byte is ASCII.
+                let lower = std::str::from_utf8(&stack_buf[..raw.len()]).unwrap_or("");
+                if is_searchable_token(lower) {
+                    f(lower);
+                }
+            } else {
+                let lower = raw.to_lowercase();
+                if is_searchable_token(&lower) {
+                    f(&lower);
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn terms(text: &str) -> BTreeSet<String> {
     // The search-query helper is intentionally bounded; tokenize individual words here so
     // the whole paragraph participates instead of just its first sixteen terms.
-    text.split_whitespace()
-        .flat_map(searchable_terms)
-        .map(|word| normalized(&word))
-        .collect()
+    let mut out = BTreeSet::new();
+    let mut seen_words = HashSet::new();
+    for_each_searchable_word(text, |word| {
+        if !seen_words.contains(word) {
+            seen_words.insert(word.to_owned());
+            out.insert(normalized(word));
+        }
+    });
+    out
 }
 
 pub(crate) fn surface_terms(text: &str) -> BTreeMap<String, String> {
     let mut terms = BTreeMap::new();
-    for word in text.split_whitespace().flat_map(searchable_terms) {
-        terms.entry(normalized(&word)).or_insert(word);
-    }
+    let mut seen_words = HashSet::new();
+    for_each_searchable_word(text, |word| {
+        if !seen_words.contains(word) {
+            seen_words.insert(word.to_owned());
+            terms
+                .entry(normalized(word))
+                .or_insert_with(|| word.to_owned());
+        }
+    });
     terms
 }
 
@@ -45,7 +82,7 @@ pub(crate) fn phrases(text: &str) -> BTreeSet<Vec<String>> {
             .map(|word| {
                 let word = word.to_lowercase();
                 let key = without_possessive(&word).unwrap_or(&word);
-                (key.chars().any(char::is_alphabetic) && !searchable_terms(key).is_empty())
+                (key.chars().any(char::is_alphabetic) && is_searchable_token(key))
                     .then(|| key.to_owned())
             })
             .collect();

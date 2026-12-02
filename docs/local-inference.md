@@ -26,7 +26,7 @@ The Android build script bounds compiler concurrency to four, sets the native li
 
 The crate includes unit checks for invalid files, GGUF version/file-size admission, and rejection of requests without evidence. An ignored integration test requires `ENTANGLE_TEST_MODEL` pointing to a genuine local instruction GGUF; it actually generates an answer and checks that the answer uses the supplied source.
 
-The Qwen2.5-0.5B-Instruct Q4_K_M candidate and revision are recorded in `models/README.md`. Actual host/Android build and generation results are recorded in the project build-results document when the coordinated MVP verification completes. No synthetic model responses or model weights are shipped as application examples.
+The Qwen2.5-0.5B-Instruct Q4_K_M candidate and revision are recorded in `models/README.md`. Actual host and Android build, generation, and retrieval results are recorded in [build results](build-results.md) and the [benchmark report](knowledge-engine-benchmark.md). No synthetic model responses or model weights are shipped as application examples.
 
 On the development host, all six inference tests passed, including actual Qwen generation from a supplied source and enforcement of its `[1]` citation. That run took approximately 10.9 seconds with a measured peak resident set of 656,316 KiB (about 641 MiB). Both arm64-v8a and x86_64 `entangle-android` shared libraries, including the actual llama.cpp adapter, cross-compiled and linked successfully against Android NDK 28.2. These host numbers are not a Redmi latency or thermal benchmark; device validation is reported separately.
 
@@ -71,3 +71,7 @@ Use the following manifest for the evaluated graph.
 The graph must expose BERT tokenizer inputs and the `last_hidden_state` output. A floating-point export declares `none` for quantization and a statically quantized export declares `static`. Keep tokenizer and model configuration from the same export. The tested sequence length is 256, including special tokens. The format admits limits of 32–256 tokens and up to eight flat external weight filenames matching the ONNX initializer locations. Both the ZIP and its extracted payload are limited to 192 MiB. Use regular files with no directories or extra entries. Entangle validates the metadata and runs a local inference probe before selecting the package. The SHA-256 fingerprint covers the canonical manifest and contents of each declared file.
 
 The build stages the SHA-256-pinned Android native libraries from the official Microsoft Maven release. Host validation requires `ORT_DYLIB_PATH` pointing to a compatible installed ONNX Runtime library with C API 24 or newer. [Full-library benchmark](knowledge-engine-benchmark.md)
+
+### Cross-encoder reranking note
+
+FastEmbed's `TextRerank` was evaluated against the candidate pool produced by `grouped_passage_relations()` and omitted from the production path. Candidate union already recovers 28/28 benchmark targets at rank 20 (and 27/28 at rank 5 after in-channel specificity/wording fixes) while exact dense + multi-channel grouped retrieval runs in ~174 ms median / ~222 ms p95 on the Redmi K50i without requiring users to import a second cross-encoder ONNX model.

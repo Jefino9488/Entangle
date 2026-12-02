@@ -1,6 +1,76 @@
 # Knowledge engine benchmark
 
-## Full-library MiniLM ONNX retrieval, 2026-12-02
+## Optimized hybrid grouped retrieval (schema v12), 2026-12-02
+
+After shipping FastEmbed ONNX dense retrieval, stage-level instrumentation on the full 67,397-passage seven-PDF corpus (`library.sqlite`, MiniLM INT8 fingerprint `e4976e08665e0e67ca06290eaf52c90fd1be772bc7bcb18fe5bb7c305a69b38c`) identified the exact latency and ranking bottlenecks in `grouped_passage_relations()` (all uncached via `grouped_passage_relations_uncached()`):
+
+1. **Per-candidate graph/table scans (`equivalent_concepts` + `CO_OCCURS_WITH`):** Calling `concept_overlap_score` per candidate re-ran `equivalent_concepts`, and `SAME_AS` / typed-assertion lookups lacked partial indexes to skip 687k+ `CO_OCCURS_WITH` rows.
+2. **Repeated B-tree scans in `dense_hits()` and `SourceVectorContext`:** `dense_hits()` joined `semantic_vectors` against `passages` and `document_editions` for every row before scoring cosine similarity, and `SourceVectorContext::preload` scanned `passage_embeddings_model` instead of primary-key batches.
+3. **Unbounded FTS + stem-vs-surface IDF bug in `wording`:** `lexical_candidates()` queried `passage_terms` (which indexes surface tokens) with Snowball stems, giving inflected common words `df = 0` and crowding domain terms out of the FTS query, while `relevance::terms()`/`phrases()` allocated a `BTreeSet` per word and ran unbounded FTS joins.
+4. **Length-truncated `same_concept` lookups:** `same_concept` queried only the top 6 concepts by string length, lacked concept specificity (IDF) weighting, blocked multi-concept bonuses at `score >= 1.5`, and scanned unfiltered `concept_mentions` in SQLite index order.
+5. **Unbatched context hydration (~160 round trips/query):** `passage_context()` ran separately for each result across overlapping groups (`29.2%` duplicate slots across groups at rank 20).
+
+Optimizations applied in `entangle-core`: partial indexes (`idx_relationships_same_as_*` and `idx_relationships_typed_*`), sequential `semantic_vectors` scan with top-K deferred hydration, per-query `SourceOverlapContext` and `SourceVectorContext` with IDF concept specificity, bounded surface+stem DF/FTS queries, batched 32-passage context hydration (`passage_contexts_batch`), bounded relevance-scaled user feedback, and `CacheEpoch` (`PRAGMA data_version` + `total_changes()`) cache invalidation.
+
+### Relevance quality (`collected-qrels.tsv`, unjudged kept separate)
+
+Evaluated with `evaluate_connections.py evaluate-qrels` over the 13 cross-book queries and 28 verified grade-3 targets in [collected-qrels.tsv](benchmarks/collected-qrels.tsv). Unjudged returns (`142` `@5` / `316` `@10` in the post-optimization union) are counted explicitly rather than treated as negative (`grade 0`); with zero negative judgments currently recorded, `judged_precision@5` and `judged_precision@10` remain `1.00`.
+
+| Channel | Baseline R@5 / R@10 / R@20 | Optimized R@5 / R@10 / R@20 | Baseline -> Opt MRR@20 | Opt NDCG@5 / @10 |
+| --- | --- | --- | --- | --- |
+| `same_concept` | 5/28 · 7/28 · 8/28 (17.9% / 25.0% / 28.6%) | **9/28 · 13/28 · 16/28** (32.1% / 46.4% / 57.1%) | 0.148 -> **0.360** | 0.300 / 0.346 |
+| `similar_meaning` (ONNX + concept) | 22/28 · 25/28 · 26/28 (78.6% / 89.3% / 92.9%) | **24/28 · 26/28 · 26/28** (85.7% / 92.9% / 92.9%) | 0.686 -> **0.684** | 0.648 / 0.688 |
+| `wording` (contextual + phrase) | 15/28 · 16/28 · 18/28 (53.6% / 57.1% / 64.3%) | **15/28 · 21/28 · 24/28** (53.6% / 75.0% / 85.7%) | 0.594 -> **0.730** | 0.563 / 0.637 |
+| `lexical_bm25` | 19/28 · 23/28 · 25/28 (67.9% / 82.1% / 89.3%) | 19/28 · 23/28 · 25/28 (67.9% / 82.1% / 89.3%) | 0.599 -> 0.599 | 0.543 / 0.597 |
+| Standalone dense (ONNX) | 21/28 · 22/28 · 26/28 (75.0% / 78.6% / 92.9%) | 21/28 · 22/28 · 26/28 (75.0% / 78.6% / 92.9%) | 0.615 -> 0.615 | 0.589 / 0.600 |
+| **Grouped union** | 25/28 · 27/28 · 28/28 (89.3% / 96.4% / 100%) | **27/28 · 27/28 · 28/28** (96.4% / 96.4% / 100%) | — | — |
+
+At `k = 20`, the six production channels occupy `986` total slots across `698` unique candidates (`288` duplicate slots, `29.2%` duplication rate, `190` multi-channel candidates led by `lexical_bm25+wording` (`125`) and `lexical_bm25+similar_meaning` (`86`)). Batch hydration fetches context once per unique candidate ID.
+
+### Latency comparison (host & Redmi K50i, uncached)
+
+| Platform & workload | Recorded pre-opt baseline (warm med / p95) | Session reproduced baseline (warm med / p95) | Post-opt uncached (warm med / p95) |
+| --- | --- | --- | --- |
+| Host FTS5/BM25 | 17.4 ms / 37.1 ms | 14.1 ms / 28.8 ms | **14.4 ms / 31.2 ms** |
+| Host Dense exact scan | 68.9 ms / 132.7 ms | 61.6 ms / 67.5 ms | **32.4 ms / 38.7 ms** |
+| Host Grouped union | 178.9 ms / 717.9 ms | 141.5 ms / 515.1 ms | **74.4 ms / 97.9 ms** |
+| Redmi K50i FTS5/BM25 (pooled 3 rounds) | 41.9 ms / 68.9 ms | 41.8 ms / 107.8 ms | **26.2 ms / 57.4 ms** |
+| Redmi K50i Dense exact scan (pooled 3 rounds) | 238.9 ms / 243.8 ms | 241.5 ms / 1,732.2 ms | **91.6 ms / 106.4 ms** |
+| **Redmi K50i Grouped union (pooled 3 rounds)** | 474.3 ms / 2,623.1 ms | 545.0 ms / 5,899.8 ms | **173.7 ms / 222.0 ms** (cold med 197.4 ms) |
+
+Per-round Redmi K50i `evaluate-retrieval` grouped warm latencies (target `< 1,000 ms` p95): Round 1 `179.6 ms` med / `265.3 ms` p95 (cold `244.8 ms`), Round 2 `173.2 ms` med / `221.3 ms` p95 (cold `177.3 ms`), Round 3 `173.1 ms` med / `222.0 ms` p95 (cold `178.6 ms`), max across all 117 warm calls `276.3 ms`. Process peak resident memory during 67,397-passage grouped profiling on Redmi K50i stayed bounded at `VmHWM = 67,980 KiB` (~66.4 MiB).
+
+| Redmi K50i `profile-grouped` stage (`warm med / p95`) | Pre-opt (`profile-phone-20`) | Post-opt (pooled 3 rounds) |
+| --- | --- | --- |
+| `source_load_ms` | 0.09 ms / 0.27 ms | **0.09 ms / 0.11 ms** |
+| `concept_lookup_ms` | 3.21 ms / 5.29 ms | **0.19 ms / 0.23 ms** |
+| `typed_relationships_ms` | 1.88 ms / 2.63 ms | **0.53 ms / 0.60 ms** |
+| `same_concept_ms` | 151.30 ms / 508.21 ms | **5.67 ms / 12.49 ms** |
+| `dense_semantic_ms` (`dense_scan` + `dense_overlap`) | 1,104.04 ms / 2,336.48 ms | **90.73 ms / 94.61 ms** (`90.06` scan + `0.77` overlap) |
+| `wording_phrase_ms` (`idf` + `fts` + `scoring`) | 456.00 ms / 2,291.98 ms | **42.52 ms / 63.52 ms** (`1.92` idf + `34.93` fts + `5.43` score) |
+| `bm25_ms` | 62.81 ms / 387.36 ms | **26.71 ms / 58.51 ms** |
+| `bibliographic_ms` | 0.38 ms / 0.62 ms | **0.29 ms / 0.34 ms** |
+| `feedback_ms` | 0.39 ms / 0.64 ms | **0.00 ms / 0.00 ms** |
+| `context_hydration_ms` | 15.23 ms / 22.90 ms | **1.11 ms / 1.46 ms** |
+| **Total profiled (`total_ms`)** | **1,816.56 ms / 4,899.14 ms** | **173.78 ms / 220.43 ms** |
+
+**TextRerank assessment:** FastEmbed `TextRerank` was not added to the production path because candidate union recall is already 28/28 at rank 20 (and 27/28 at rank 5) without requiring a second cross-encoder ONNX model or adding cross-encoder inference memory/latency overhead on mobile.
+
+### Reproducing stage profiles and candidate-review TSVs
+
+```sh
+cargo run --manifest-path rust/Cargo.toml --locked --release -p entangle-core \
+  --example benchmark_connections -- evaluate-retrieval "$bench_db" docs/benchmarks/collected-connections.tsv > retrieval.jsonl
+cargo run --manifest-path rust/Cargo.toml --locked --release -p entangle-core \
+  --example benchmark_connections -- profile-grouped "$bench_db" docs/benchmarks/collected-connections.tsv 20 > profile.jsonl
+cargo run --manifest-path rust/Cargo.toml --locked --release -p entangle-core \
+  --example benchmark_connections -- export-candidates "$bench_db" docs/benchmarks/collected-connections.tsv 20 > candidates.jsonl
+python3 docs/benchmarks/evaluate_connections.py export-tsv candidates.jsonl candidates-review.tsv
+python3 docs/benchmarks/evaluate_connections.py build-qrels candidates-review.tsv qrels.tsv
+python3 docs/benchmarks/evaluate_connections.py evaluate-qrels retrieval.jsonl qrels.tsv --profile profile.jsonl
+```
+
+## Historical baseline: Full-library MiniLM ONNX retrieval (pre-optimization), 2026-12-02
 
 Schema v12 used the seven-PDF library with 67,397 eligible passages. The host indexed all 67,397 using the imported Xenova dynamic INT8 MiniLM bundle, ONNX Runtime 1.24.3 and six intra-op CPU threads. Initial model loading, inference and SQLite writes took 269.7 seconds (249.9 passages/s) with a maximum RSS of 98,576 KiB (~96.3 MiB). The bundle fingerprint was `e4976e08665e0e67ca06290eaf52c90fd1be772bc7bcb18fe5bb7c305a69b38c`.
 

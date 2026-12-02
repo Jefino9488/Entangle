@@ -548,3 +548,26 @@ pub struct ResearchTrail {
     pub created_at: String,
     pub steps: Vec<ResearchTrailStep>,
 }
+
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+pub struct GroupedRetrievalProfile {
+    pub source_load_ms: f64,
+    pub concept_lookup_ms: f64,
+    pub typed_relationships_ms: f64,
+    pub same_concept_ms: f64,
+    pub dense_semantic_ms: f64,
+    pub dense_scan_ms: f64,
+    pub dense_overlap_ms: f64,
+    pub wording_phrase_ms: f64,
+    pub wording_idf_ms: f64,
+    pub wording_fts_ms: f64,
+    pub wording_scoring_ms: f64,
+    pub bm25_ms: f64,
+    pub bibliographic_ms: f64,
+    pub feedback_ms: f64,
+    pub context_hydration_ms: f64,
+    pub total_ms: f64,
+    pub total_references: usize,
+    pub unique_context_passages: usize,
+    pub context_queries: usize,
+}

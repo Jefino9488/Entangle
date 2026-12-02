@@ -1,6 +1,15 @@
 # Working MVP validation results
 
-## ONNX semantic retrieval (schema v12), 2026-12-02
+## Hybrid retrieval optimization & evaluation workflow, 2026-12-02
+
+Optimized `grouped_passage_relations()` without changing schema version (`v12`), adding external vector stores, or adding a second embedding/reranker model:
+
+- **Rust workspace:** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`, and `cargo test --workspace --locked` passed (`156` passed, `0` failed, `1` ignored GGUF instruction-model test requiring `ENTANGLE_TEST_MODEL`), adding regression coverage for `>32`-item batch context hydration, cross-group duplicates, deterministic ordering, `other_books_only` isolation, empty/partial semantic fallback, bounded feedback, cache invalidation across passage/vector/model/feedback/assertion writes, and preserved quote offsets/locations.
+- **Python evaluation suite:** `python3 -m unittest discover -s docs/benchmarks` passed (`2` passed, `0` failed), verifying candidate TSV export, qrels generation, strict separation of unjudged vs grade-0 candidates, and cross-channel duplication reporting.
+- **Android builds & lint:** `infrastructure/android-build/build-rust.sh` and `android/gradlew -p android assembleDebug assembleAndroidTest ktlintCheck lintDebug testDebugUnitTest` passed (`6` JVM unit tests passed, `0` failed, `0` skipped).
+- **Redmi K50i (`22041216I`, arm64-v8a):** With `minilm.zip` staged for the test run (`-e semanticBundle minilm.zip`), all `11` instrumentation tests across `NativeIntegrationTest`, `ConnectedPhoneRetrievalTest`, `WordDictionaryTest`, and `OpenRouterContractTest` passed (`0` failed, `0` skipped in `4.474 s`). Across 3 full-corpus (67,397-passage) benchmark rounds, uncached `grouped_passage_relations()` measured `173.7 ms` pooled warm median / `222.0 ms` pooled warm p95 (down from `474.3 ms` / `2,623.1 ms` pre-optimization baseline), `VmHWM` peaked at `67,980 KiB` (~66.4 MiB), and grouped union Recall@5 rose from `25/28` to `27/28` (Recall@20 `28/28`). See [Knowledge engine benchmark](knowledge-engine-benchmark.md).
+
+## ONNX semantic retrieval (schema v12 baseline), 2026-12-02
 
 Schema v12 replaces the experimental one-shot GGUF embedding action with FastEmbed 7.8.0 and ONNX Runtime 1.24.3 (`libonnxruntime.so` dynamically loaded by Rust `ort` for `arm64-v8a` and `x86_64`), keeping GGUF assistant generation separate. Validation results:
 
@@ -77,8 +86,6 @@ Generated reports are in `artifacts/verification/`: `mvp-rust-tests.txt`, `mvp-c
 
 Source/text/passage/archive budgets are 64 MiB / 64 MiB / 10,000 passages / 128 MiB. Oversized inputs fail visibly, preserving the imported source. Scanned PDFs render visually but require OCR for text indexing. Protected/DRM content is not bypassed; text imports assume UTF-8.
 
-Graph edges describe observed co-occurrence and shared mentions. Semantic relationship extraction, embeddings/vector retrieval, OCR, rich EPUB/DOCX layout, PDF coordinates/EPUB CFIs, deduplication and export/recovery require later work. Repeated identical selected quotes are highlighted at matching occurrences in their passage.
+*(Historical v1 note — superseded in schema v11/v12)*: At the initial 2026-11-21 MVP checkpoint, graph edges described co-occurrence and shared mentions while typed semantic relationship extraction and FastEmbed/ONNX dense vector retrieval were deferred. Both are now implemented in schema v12 (`grouped_passage_relations()`). OCR, rich EPUB/DOCX layout, EPUB CFIs, and optional server export/sync remain deferred.
 
 Ferrous's reference build remains blocked by its locked Rust 1.97.1 requirement and absent Flutter configuration. Entangle's independent APK is verified. Dependency inventories and the original reference license are preserved; a production release needs a selected new-source license and artifact-specific notices.
-
-The recommended next milestone is OCR and richer source locators, followed by measured semantic extraction/retrieval on the target hardware.

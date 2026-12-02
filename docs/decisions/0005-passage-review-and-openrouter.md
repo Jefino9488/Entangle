@@ -1,6 +1,8 @@
 # Passage review and OpenRouter
 
-Decision date: 2026-11-25. OpenRouter is the initial remote connector; credentials start empty and are entered by the user. The supplied chat key was not used, stored or embedded.
+Decision date: 2026-11-25 (updated 2026-12-02 for schema v12 hybrid retrieval). OpenRouter is the initial remote connector; credentials start empty and are entered by the user. The supplied chat key was not used, stored or embedded.
+
+> **Status (2026-12-02):** FastEmbed-rs 7.8.0 + ONNX Runtime 1.24.3 dense semantic retrieval (using user-imported MiniLM weights in SQLite `semantic_vectors`) and multi-channel grouped retrieval (`grouped_passage_relations()`) are now implemented in schema v12, superseding the original lexical-only limitation noted below. Cross-encoder reranking (`TextRerank`) was assessed against the benchmark candidate pool and omitted from production because candidate recall@20 is already 28/28 without requiring a second model.
 
 The earlier reader inferred useful connections from a shared keyphrase, including nested single-word aliases. That establishes topical overlap, not passage meaning. The replacement separates retrieval, semantic review and quotation validation.
 
@@ -20,10 +22,10 @@ A local lexical candidate is labelled unreviewed. AI-reviewed results explicitly
 | --- | --- | --- |
 | SQLite BM25 plus bounded remote semantic review | Uses the existing offline index; one small request per uncached interaction; no additional model weights | Implemented now |
 | Sentence Transformers retrieve-and-rerank | Mature reference design for efficient retrieval followed by pairwise relevance scoring | Adopted the staged architecture |
-| FastEmbed-rs / ONNX embeddings and rerankers | Apache-2.0 Rust library with quantized models; needs Android ONNX runtime integration, weights and phone profiling | Preferred next local semantic option |
+| FastEmbed-rs / ONNX embeddings and rerankers | Apache-2.0 Rust library with quantized models; embeddings shipped in schema v12, reranker omitted for now | Embeddings implemented (schema v12); `TextRerank` deferred (recall@20 already 28/28 without a second model) |
 | pgvector / hosted vector database | Useful server-side retrieval; introduces a PostgreSQL service and data synchronization for a local SQLite Android reader | Deferred |
 
-The current native stage remains lexical. It will miss genuinely related passages with completely disjoint vocabulary; dense embeddings are the next recall improvement. Semantic review considers the full candidate/context excerpts, not a single shared word.
+*(Historical 2026-11-25 note — superseded by schema v12 ONNX dense retrieval)*: At decision time the native stage was purely lexical; dense embeddings are now implemented alongside BM25, wording, same-concept, typed assertions and bibliographic channels, with lexical projections used as a fallback for passages awaiting embedding. Semantic review still considers the full candidate/context excerpts, not a single shared word.
 
 ## OpenRouter configuration
 

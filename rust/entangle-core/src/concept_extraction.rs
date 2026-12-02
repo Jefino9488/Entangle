@@ -372,6 +372,10 @@ fn resolve_phrase_spans(
     (mentions, aliases)
 }
 
+pub(crate) fn is_searchable_token(lower_word: &str) -> bool {
+    lower_word.chars().count() > 1 && !stopwords().contains(lower_word)
+}
+
 pub(crate) fn searchable_terms(query: &str) -> Vec<String> {
     let stop = stopwords();
     let mut seen = BTreeSet::new();
