@@ -1882,17 +1882,21 @@ class EntangleViewModel(
         }
     }
 
-    fun saveGoogleClientId(clientId: String) {
-        val summary = repository.saveGoogleClientId(clientId)
-        mutableState.update { it.copy(cloudSettings = summary, cloudNotice = "Saved Google OAuth Client ID.") }
+    fun saveGoogleClientId(
+        clientId: String,
+        clientSecret: String = "",
+    ) {
+        val summary = repository.saveGoogleClientId(clientId, clientSecret)
+        mutableState.update { it.copy(cloudSettings = summary, cloudNotice = "Saved Google OAuth credentials.") }
     }
 
     fun signInGoogleDrive(
         activityContext: Context,
-        clientId: String,
+        clientId: String = "",
+        clientSecret: String = "",
     ) {
         runCloudAction("Waiting for Google sign-in…") {
-            val email = repository.signInGoogleDrive(activityContext, clientId)
+            val email = repository.signInGoogleDrive(activityContext, clientId, clientSecret)
             mutableState.update { it.copy(cloudSettings = repository.cloudSettingsSummary()) }
             "Connected Google Drive ($email)."
         }

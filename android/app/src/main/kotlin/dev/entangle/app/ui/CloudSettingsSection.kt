@@ -162,8 +162,9 @@ internal fun GoogleDriveSheet(
 ) {
     val context = LocalContext.current
     val cloud = state.cloudSettings
-    // Keep OAuth client ID out of saved instance state.
+    // Keep OAuth credentials out of saved instance state.
     var clientIdInput by remember { mutableStateOf("") }
+    var clientSecretInput by remember { mutableStateOf("") }
     var showCatalog by rememberSaveable { mutableStateOf(false) }
 
     if (showCatalog) {
@@ -207,31 +208,45 @@ internal fun GoogleDriveSheet(
             state.cloudNotice?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
             }
-            OutlinedTextField(
-                value = clientIdInput,
-                onValueChange = { clientIdInput = it },
-                label = {
-                    Text(
-                        if (cloud.googleClientIdConfigured) {
-                            "Google OAuth Client ID (configured)"
-                        } else {
-                            "Google OAuth Client ID (Desktop/Installed app)"
-                        },
-                    )
-                },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("googleClientIdInput"),
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = {
-                        if (clientIdInput.isNotBlank()) viewModel.saveGoogleClientId(clientIdInput)
+            if (!cloud.googleBuiltInClient) {
+                OutlinedTextField(
+                    value = clientIdInput,
+                    onValueChange = { clientIdInput = it },
+                    label = {
+                        Text(
+                            if (cloud.googleClientIdConfigured) {
+                                "Google OAuth Client ID (configured)"
+                            } else {
+                                "Google OAuth Client ID (Desktop app)"
+                            },
+                        )
                     },
-                    enabled = clientIdInput.isNotBlank() && !state.cloudBusy,
-                ) { Text("Save Client ID") }
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("googleClientIdInput"),
+                )
+                OutlinedTextField(
+                    value = clientSecretInput,
+                    onValueChange = { clientSecretInput = it },
+                    label = { Text("Client Secret (required for Desktop OAuth)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("googleClientSecretInput"),
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!cloud.googleBuiltInClient) {
+                    OutlinedButton(
+                        onClick = {
+                            if (clientIdInput.isNotBlank()) {
+                                viewModel.saveGoogleClientId(clientIdInput, clientSecretInput)
+                            }
+                        },
+                        enabled = clientIdInput.isNotBlank() && !state.cloudBusy,
+                    ) { Text("Save OAuth") }
+                }
                 Button(
                     onClick = {
-                        viewModel.signInGoogleDrive(context, clientIdInput)
+                        viewModel.signInGoogleDrive(context, clientIdInput, clientSecretInput)
                     },
                     enabled = (clientIdInput.isNotBlank() || cloud.googleClientIdConfigured) && !state.cloudBusy,
                     modifier = Modifier.testTag("googleDriveSignInButton"),

@@ -71,44 +71,52 @@ internal class GoogleDriveClient(
      */
     suspend fun signInInteractive(
         context: Context,
-        clientId: String,
+        clientId: String = "",
+        clientSecret: String = "",
     ): String =
         withContext(Dispatchers.IO) {
-            val trimmedId = clientId.trim()
-            require(trimmedId.isNotBlank()) { "Enter your Google OAuth Client ID first." }
-            prefs.saveGoogleClientId(trimmedId)
+            val existing = prefs.googleDriveConfig()
+            val resolvedId = clientId.trim().ifBlank { existing.clientId }
+            val resolvedSecret = clientSecret.trim().ifBlank { existing.clientSecret }
+            require(resolvedId.isNotBlank()) { "Add GOOGLE_DRIVE_CLIENT_ID in local.properties or enter an OAuth Client ID first." }
+            if (clientId.isNotBlank() || clientSecret.isNotBlank()) {
+                prefs.saveGoogleClientId(resolvedId, resolvedSecret)
+            }
 
             ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
                 server.soTimeout = 180_000
                 val redirectUri = "http://127.0.0.1:${server.localPort}/oauth2redirect"
                 val pkce = createPkceSession(redirectUri)
-                val authUrl = buildAuthorizationUrl(trimmedId, pkce)
+                val authUrl = buildAuthorizationUrl(resolvedId, pkce)
 
                 withContext(Dispatchers.Main) {
                     CustomTabsIntent.Builder().build().launchUrl(context, authUrl)
                 }
 
                 val code = awaitLoopbackAuthCode(server, pkce.state)
-                exchangeCodeForTokens(trimmedId, code, pkce)
+                exchangeCodeForTokens(resolvedId, resolvedSecret, code, pkce)
             }
         }
 
     suspend fun exchangeCodeForTokens(
         clientId: String,
+        clientSecret: String,
         authCode: String,
         pkce: PkceSession,
     ): String =
         withContext(Dispatchers.IO) {
-            val body =
-                formEncode(
-                    mapOf(
-                        "code" to authCode,
-                        "client_id" to clientId,
-                        "redirect_uri" to pkce.redirectUri,
-                        "grant_type" to "authorization_code",
-                        "code_verifier" to pkce.codeVerifier,
-                    ),
+            val fields =
+                linkedMapOf(
+                    "code" to authCode,
+                    "client_id" to clientId,
+                    "redirect_uri" to pkce.redirectUri,
+                    "grant_type" to "authorization_code",
+                    "code_verifier" to pkce.codeVerifier,
                 )
+            if (clientSecret.isNotBlank()) {
+                fields["client_secret"] = clientSecret
+            }
+            val body = formEncode(fields)
             val json = postForm(TOKEN_ENDPOINT, body)
             val accessToken = json.getString("access_token")
             val refreshToken = json.optString("refresh_token").takeIf { it.isNotBlank() }
@@ -322,14 +330,16 @@ internal class GoogleDriveClient(
         }
         val refresh = cfg.refreshToken
         if (!refresh.isNullOrBlank() && cfg.clientId.isNotBlank()) {
-            val body =
-                formEncode(
-                    mapOf(
-                        "client_id" to cfg.clientId,
-                        "refresh_token" to refresh,
-                        "grant_type" to "refresh_token",
-                    ),
+            val fields =
+                linkedMapOf(
+                    "client_id" to cfg.clientId,
+                    "refresh_token" to refresh,
+                    "grant_type" to "refresh_token",
                 )
+            if (cfg.clientSecret.isNotBlank()) {
+                fields["client_secret"] = cfg.clientSecret
+            }
+            val body = formEncode(fields)
             val json = postForm(TOKEN_ENDPOINT, body)
             val newToken = json.getString("access_token")
             val expiresIn = json.optLong("expires_in", 3600L)

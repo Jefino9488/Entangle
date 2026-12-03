@@ -14,6 +14,17 @@ val versionProps =
             versionPropsFile.inputStream().use(::load)
         }
     }
+val localPropsFile = rootProject.file("local.properties")
+val localProps =
+    Properties().apply {
+        if (localPropsFile.isFile) {
+            localPropsFile.inputStream().use(::load)
+        }
+    }
+val googleDriveClientId =
+    (localProps.getProperty("GOOGLE_DRIVE_CLIENT_ID") ?: System.getenv("GOOGLE_DRIVE_CLIENT_ID") ?: "").trim()
+val googleDriveClientSecret =
+    (localProps.getProperty("GOOGLE_DRIVE_CLIENT_SECRET") ?: System.getenv("GOOGLE_DRIVE_CLIENT_SECRET") ?: "").trim()
 val resolvedVersionName =
     providers
         .gradleProperty("versionName")
@@ -51,6 +62,8 @@ android {
         versionName = resolvedVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += nativeAbis.get().split(",") }
+        buildConfigField("String", "GOOGLE_DRIVE_CLIENT_ID", "\"${googleDriveClientId.replace("\"", "\\\"")}\"")
+        buildConfigField("String", "GOOGLE_DRIVE_CLIENT_SECRET", "\"${googleDriveClientSecret.replace("\"", "\\\"")}\"")
     }
     signingConfigs {
         create("release") {

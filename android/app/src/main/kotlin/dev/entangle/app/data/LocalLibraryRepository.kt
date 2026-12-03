@@ -602,16 +602,20 @@ class LocalLibraryRepository internal constructor(
 
     suspend fun signInGoogleDrive(
         activityContext: Context,
-        clientId: String,
-    ): String = cloudCoordinator.googleDrive.signInInteractive(activityContext, clientId)
+        clientId: String = "",
+        clientSecret: String = "",
+    ): String = cloudCoordinator.googleDrive.signInInteractive(activityContext, clientId, clientSecret)
 
     fun disconnectGoogleDrive(): CloudSettingsSummary {
         cloudPreferences.clearGoogleDriveSession()
         return cloudPreferences.summary()
     }
 
-    fun saveGoogleClientId(clientId: String): CloudSettingsSummary {
-        cloudPreferences.saveGoogleClientId(clientId)
+    fun saveGoogleClientId(
+        clientId: String,
+        clientSecret: String = "",
+    ): CloudSettingsSummary {
+        cloudPreferences.saveGoogleClientId(clientId, clientSecret)
         return cloudPreferences.summary()
     }
 

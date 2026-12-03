@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import dev.entangle.app.BuildConfig
 import dev.entangle.app.domain.CacheBudgetOption
 import dev.entangle.app.domain.CloudSettingsSummary
 import java.security.KeyStore
@@ -14,6 +15,7 @@ import javax.crypto.spec.GCMParameterSpec
 
 internal data class GoogleDriveConfig(
     val clientId: String,
+    val clientSecret: String,
     val accessToken: String?,
     val refreshToken: String?,
     val expiresAtMillis: Long,
@@ -66,6 +68,7 @@ internal class CloudPreferences(
             autoEvictAfterUpload = prefs.getBoolean("autoEvict", false),
             remotePdfStreamingEnabled = prefs.getBoolean("remoteStreaming", true),
             preferredSourceProvider = prefs.getString("preferredSource", "google_drive") ?: "google_drive",
+            googleBuiltInClient = BuildConfig.GOOGLE_DRIVE_CLIENT_ID.isNotBlank(),
             googleClientIdConfigured = drive.clientId.isNotBlank(),
             googleAccountEmail = drive.accountEmail,
             googleDriveConnected = drive.isConnected,
@@ -102,7 +105,8 @@ internal class CloudPreferences(
 
     fun googleDriveConfig(): GoogleDriveConfig =
         GoogleDriveConfig(
-            clientId = decrypt("gd_clientId").orEmpty(),
+            clientId = decrypt("gd_clientId")?.takeIf { it.isNotBlank() } ?: BuildConfig.GOOGLE_DRIVE_CLIENT_ID,
+            clientSecret = decrypt("gd_clientSecret")?.takeIf { it.isNotBlank() } ?: BuildConfig.GOOGLE_DRIVE_CLIENT_SECRET,
             accessToken = decrypt("gd_accessToken"),
             refreshToken = decrypt("gd_refreshToken"),
             expiresAtMillis = prefs.getLong("gd_expiresAt", 0L),
@@ -110,12 +114,21 @@ internal class CloudPreferences(
             folderId = prefs.getString("gd_folderId", null),
         )
 
-    fun saveGoogleClientId(clientId: String) {
+    fun saveGoogleClientId(
+        clientId: String,
+        clientSecret: String = "",
+    ) {
         val trimmed = clientId.trim()
         if (trimmed.isEmpty()) {
             removeSecret("gd_clientId")
         } else {
             encrypt("gd_clientId", trimmed)
+        }
+        val trimmedSecret = clientSecret.trim()
+        if (trimmedSecret.isEmpty()) {
+            removeSecret("gd_clientSecret")
+        } else {
+            encrypt("gd_clientSecret", trimmedSecret)
         }
     }
 

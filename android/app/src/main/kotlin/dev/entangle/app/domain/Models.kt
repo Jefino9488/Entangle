@@ -43,6 +43,7 @@ data class CloudSettingsSummary(
     val autoEvictAfterUpload: Boolean = false,
     val remotePdfStreamingEnabled: Boolean = true,
     val preferredSourceProvider: String = "google_drive",
+    val googleBuiltInClient: Boolean = false,
     val googleClientIdConfigured: Boolean = false,
     val googleAccountEmail: String? = null,
     val googleDriveConnected: Boolean = false,
