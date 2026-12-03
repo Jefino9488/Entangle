@@ -14,15 +14,7 @@ fn register_file(store: &mut Store, path: &Path, id: &str, media: &str) {
             title: id.into(),
             local_path: path.to_string_lossy().into(),
             media_type: media.into(),
-            page_index: 0,
-            scroll_offset: 0,
-            ingestion_state: "pending".into(),
-            indexed_passages: 0,
-            error: None,
-            category_id: None,
-            last_read_at: None,
-            suggested_category_id: None,
-            classification_confidence: 0.0,
+            ..Document::default()
         })
         .unwrap();
 }
@@ -269,7 +261,7 @@ fn migration_preserves_foundation_documents_and_unknown_schema_is_rejected() {
     old.execute_batch("INSERT INTO documents(id,title,local_path,media_type) VALUES ('d','Original','/original','text/plain'); INSERT INTO document_editions(id,document_id) VALUES ('d:initial','d'); INSERT INTO reading_positions(document_id,page_index,scroll_offset) VALUES ('d',8,321);").unwrap();
     drop(old);
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, 12);
+    assert_eq!(store.status().unwrap().schema_version, 13);
     assert_eq!(store.documents().unwrap()[0].scroll_offset, 321);
     let future = Connection::open(dir.path().join("future.sqlite")).unwrap();
     future.execute_batch("PRAGMA user_version=99;").unwrap();
@@ -290,7 +282,7 @@ fn concurrent_first_opens_migrate_the_same_database_once() {
                 scope.spawn(|| {
                     barrier.wait();
                     let store = Store::open(&path).unwrap();
-                    assert_eq!(store.status().unwrap().schema_version, 12);
+                    assert_eq!(store.status().unwrap().schema_version, 13);
                 })
             })
             .collect();
@@ -801,7 +793,7 @@ fn upgrading_and_backfilling_assertions_preserves_passages_and_annotations() {
     drop(store);
 
     let mut upgraded = Store::open(&db).unwrap();
-    assert_eq!(upgraded.status().unwrap().schema_version, 12);
+    assert_eq!(upgraded.status().unwrap().schema_version, 13);
     assert_eq!(upgraded.backfill_passage_assertions(1).unwrap(), 1);
     assert_eq!(upgraded.backfill_passage_assertions(1).unwrap(), 0);
     assert_eq!(
@@ -912,7 +904,7 @@ fn migration_v5_to_v6_preserves_existing_graph_and_populates_defaults() {
     drop(old);
 
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, 12);
+    assert_eq!(store.status().unwrap().schema_version, 13);
     assert_eq!(store.graph("c:solar flares").unwrap().len(), 1);
 
     let assertions = store
@@ -1829,15 +1821,7 @@ fn knowledge_engine_v1_domains_autoclassification_acronyms_and_lenses() {
             title: "Physiology of Homeostasis and Motor Regulation".into(),
             local_path: path.to_string_lossy().into(),
             media_type: "text/plain".into(),
-            page_index: 0,
-            scroll_offset: 0,
-            ingestion_state: "pending".into(),
-            indexed_passages: 0,
-            error: None,
-            category_id: None,
-            last_read_at: None,
-            suggested_category_id: None,
-            classification_confidence: 0.0,
+            ..Document::default()
         })
         .unwrap();
     finish(&mut store, "doc-phys");
@@ -2567,7 +2551,7 @@ fn populated_schema_v9_gains_current_assertions_and_embeddings() {
     drop(legacy);
 
     let mut store = Store::open(&db).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, 12);
+    assert_eq!(store.status().unwrap().schema_version, 13);
     assert_eq!(store.backfill_passage_assertions(32).unwrap(), 1);
     assert_eq!(
         store.passages("book", None).unwrap()[0].id,
@@ -2765,7 +2749,7 @@ fn migration_from_v11_preserves_data_and_isolates_partial_semantic_coverage() {
     drop(store);
 
     let mut store = Store::open(&db).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, 12);
+    assert_eq!(store.status().unwrap().schema_version, 13);
     assert_eq!(store.documents().unwrap().len(), 3);
     assert_eq!(store.embedding_stats().unwrap().neural_passages, 2);
 
@@ -3369,4 +3353,172 @@ fn feedback_respects_strong_evidence_and_all_write_paths_invalidate_caches() {
         .chain(after_remove.same_phrase.iter())
         .chain(after_remove.lexical_matches.iter())
         .all(|r| r.passage.document_id != "strong_doc" && r.passage.id != strong.id));
+}
+
+#[test]
+fn cloud_lifecycle_eviction_preserves_search_connections_and_backfill() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("library.sqlite");
+    let file_a = dir.path().join("book_a.txt");
+    let file_b = dir.path().join("book_b.txt");
+    std::fs::write(
+        &file_a,
+        "Cerebellar ataxia impairs voluntary motor coordination and balance control.",
+    )
+    .unwrap();
+    std::fs::write(
+        &file_b,
+        "Damage to the cerebellum causes ataxia and impaired motor coordination during gait.",
+    )
+    .unwrap();
+
+    let mut store = Store::open(&db).unwrap();
+    assert_eq!(store.status().unwrap().schema_version, 13);
+
+    register_file(&mut store, &file_a, "doc_a", "text/plain");
+    register_file(&mut store, &file_b, "doc_b", "text/plain");
+    finish(&mut store, "doc_a");
+    finish(&mut store, "doc_b");
+
+    // Upload doc_b remotely and evict its local cached file.
+    store
+        .set_document_source(
+            "doc_b",
+            "google_drive",
+            Some("drive_file_b"),
+            Some("etag_b1"),
+            Some("sha256_b"),
+            2048,
+        )
+        .unwrap();
+    std::fs::remove_file(&file_b).unwrap();
+    store
+        .set_document_cached("doc_b", None, false, None)
+        .unwrap();
+
+    let doc_b = store.document("doc_b").unwrap();
+    assert_eq!(doc_b.source_provider, "google_drive");
+    assert_eq!(doc_b.source_locator.as_deref(), Some("drive_file_b"));
+    assert!(!doc_b.cached_locally);
+    assert_eq!(doc_b.ingestion_state, "ready");
+    assert!(doc_b.indexed_passages > 0);
+
+    // Search, grouped connections, and assertion backfill all still work with doc_b evicted.
+    let hits = store.search("cerebellum ataxia", None, 10).unwrap();
+    assert!(hits.iter().any(|p| p.document_id == "doc_b"));
+
+    let p_a = store.passages("doc_a", None).unwrap().pop().unwrap();
+    let grouped = store.grouped_passage_relations(&p_a.id, true, 5).unwrap();
+    assert!(grouped
+        .same_concept
+        .iter()
+        .chain(grouped.lexical_matches.iter())
+        .chain(grouped.similar_meaning.iter())
+        .any(|r| r.passage.document_id == "doc_b"));
+
+    let _ = store.backfill_passage_assertions(32).unwrap();
+}
+
+#[test]
+fn lru_evictable_order_respects_last_accessed_at() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("library.sqlite");
+    let mut store = Store::open(&db).unwrap();
+    register(&mut store, dir.path(), "old_doc", "First remote book.");
+    register(&mut store, dir.path(), "new_doc", "Second remote book.");
+    finish(&mut store, "old_doc");
+    finish(&mut store, "new_doc");
+
+    store
+        .set_document_source("old_doc", "s3", Some("books/old.pdf"), None, None, 1000)
+        .unwrap();
+    store
+        .set_document_source("new_doc", "s3", Some("books/new.pdf"), None, None, 2000)
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(15));
+    store.touch_document_access("new_doc").unwrap();
+
+    let evictable = store.evictable_cached_documents().unwrap();
+    assert_eq!(evictable.len(), 2);
+    assert_eq!(evictable[0].id, "old_doc");
+    assert_eq!(evictable[1].id, "new_doc");
+}
+
+#[test]
+fn extraction_artifact_and_user_vault_restore_across_devices_and_hashes() {
+    let dir = tempfile::tempdir().unwrap();
+    let db1 = dir.path().join("device1.sqlite");
+    let db2 = dir.path().join("device2.sqlite");
+    let f1 = dir.path().join("neuro.txt");
+    std::fs::write(
+        &f1,
+        "The hippocampus consolidates declarative memory during slow-wave sleep.",
+    )
+    .unwrap();
+
+    let mut s1 = Store::open(&db1).unwrap();
+    s1.create_category("cat-neuro", "Neuroscience").unwrap();
+    register_file(&mut s1, &f1, "doc-orig", "text/plain");
+    s1.assign_category("doc-orig", Some("cat-neuro")).unwrap();
+    finish(&mut s1, "doc-orig");
+    s1.set_document_source(
+        "doc-orig",
+        "webdav",
+        Some("/books/neuro.txt"),
+        Some("etag-1"),
+        Some("hash-neuro-123"),
+        72,
+    )
+    .unwrap();
+    s1.save_position("doc-orig", 3, 140).unwrap();
+    let p1 = s1.passages("doc-orig", None).unwrap().pop().unwrap();
+    s1.save_annotation(&Annotation {
+        id: "ann-1".into(),
+        document_id: "doc-orig".into(),
+        passage_id: Some(p1.id.clone()),
+        page_index: 3,
+        kind: "highlight".into(),
+        quote: "hippocampus consolidates declarative memory".into(),
+        note: "Key sleep finding".into(),
+        color: "amber".into(),
+        created_at: "2026-12-04T00:00:00Z".into(),
+    })
+    .unwrap();
+
+    let artifact_json = s1.export_extraction_artifact("doc-orig").unwrap();
+    let vault_json = s1.export_user_vault_json().unwrap();
+
+    // Device 2: restore user vault + extraction artifact without original source file.
+    let mut s2 = Store::open(&db2).unwrap();
+    let cache_dir = dir.path().join("cache2");
+    std::fs::create_dir_all(&cache_dir).unwrap();
+    let report = s2
+        .import_user_vault_json(&vault_json, &cache_dir.to_string_lossy())
+        .unwrap();
+    assert_eq!(report.categories_restored, 1);
+    assert_eq!(report.documents_restored, 1);
+    assert_eq!(report.annotations_restored, 1);
+
+    let restored_id = s2
+        .import_extraction_artifact(
+            &artifact_json,
+            &cache_dir.join("doc-orig").to_string_lossy(),
+            "webdav",
+            Some("/books/neuro.txt"),
+            Some("etag-1"),
+        )
+        .unwrap();
+    assert_eq!(restored_id, "doc-orig");
+    finish(&mut s2, &restored_id);
+
+    let restored_doc = s2.document("doc-orig").unwrap();
+    assert!(!restored_doc.cached_locally);
+    assert_eq!(restored_doc.page_index, 3);
+    assert_eq!(restored_doc.scroll_offset, 140);
+    assert_eq!(restored_doc.category_id.as_deref(), Some("cat-neuro"));
+    let restored_anns = s2.annotations("doc-orig").unwrap();
+    assert_eq!(restored_anns.len(), 1);
+    assert_eq!(restored_anns[0].note, "Key sleep finding");
+    let hits = s2.search("hippocampus", None, 5).unwrap();
+    assert_eq!(hits.len(), 1);
 }

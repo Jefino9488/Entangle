@@ -252,6 +252,8 @@ fun EntangleApp(
                                 onOpenSettings = { navigate(Destination.Settings) },
                                 onOpenKnowledge = openKnowledge,
                                 onSaveRelationship = viewModel::saveReaderRelationship,
+                                loadPdfPage = viewModel::loadRemoteAwarePreview,
+                                onHydrateBook = viewModel::hydrateRemoteDocument,
                                 exitLabel = if (readerRoute == RESEARCH_READER) "Back to research" else "Back",
                             )
                         }

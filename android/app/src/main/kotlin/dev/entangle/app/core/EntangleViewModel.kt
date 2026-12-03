@@ -1,7 +1,9 @@
 package dev.entangle.app.core
 
 import android.app.Application
+import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import androidx.compose.ui.geometry.Offset
@@ -24,7 +26,6 @@ import dev.entangle.app.data.ReadingPreferences
 import dev.entangle.app.data.ReviewRequestException
 import dev.entangle.app.data.SemanticIndexWorker
 import dev.entangle.app.data.WordDictionary
-import dev.entangle.app.data.loadDocumentPreview
 import dev.entangle.app.data.loadPdfPassageBounds
 import dev.entangle.app.data.loadPdfWord
 import dev.entangle.app.data.lookupWordPattern
@@ -34,6 +35,8 @@ import dev.entangle.app.domain.BibliographicReference
 import dev.entangle.app.domain.BookFolder
 import dev.entangle.app.domain.BottomReaderDetent
 import dev.entangle.app.domain.BottomReaderState
+import dev.entangle.app.domain.CacheBudgetOption
+import dev.entangle.app.domain.CloudSettingsSummary
 import dev.entangle.app.domain.ConceptIdentity
 import dev.entangle.app.domain.ConnectionFeedback
 import dev.entangle.app.domain.ConnectionGroup
@@ -52,6 +55,7 @@ import dev.entangle.app.domain.ReaderAnnotation
 import dev.entangle.app.domain.ReaderRelationship
 import dev.entangle.app.domain.ReadingSettings
 import dev.entangle.app.domain.ReferencePanelState
+import dev.entangle.app.domain.RemoteCatalogEntry
 import dev.entangle.app.domain.ResearchTrail
 import dev.entangle.app.domain.ResearchTrailStep
 import dev.entangle.app.domain.RetrievalWeights
@@ -129,6 +133,11 @@ data class AppState(
     val folderScanning: Boolean = false,
     val importStatus: String? = null,
     val cacheBytes: Long = 0L,
+    val localPdfCacheBytes: Long = 0L,
+    val cloudSettings: CloudSettingsSummary = CloudSettingsSummary(),
+    val cloudBusy: Boolean = false,
+    val cloudNotice: String? = null,
+    val remoteCatalog: List<RemoteCatalogEntry> = emptyList(),
     val bottomReader: BottomReaderState? = null,
     val tts: TtsState = TtsState(),
 )
@@ -199,6 +208,8 @@ class EntangleViewModel(
                 val termCount = repository.terminologyEntryCount()
                 val trails = repository.researchTrails()
                 val cacheBytes = repository.temporaryCacheBytes()
+                val localPdfCacheBytes = repository.localPdfCacheBytes()
+                val cloudSummary = repository.cloudSettingsSummary()
                 mutableState.update {
                     it.copy(
                         documents = documents,
@@ -210,6 +221,8 @@ class EntangleViewModel(
                         terminologyEntryCount = termCount,
                         researchTrails = trails,
                         cacheBytes = cacheBytes,
+                        localPdfCacheBytes = localPdfCacheBytes,
+                        cloudSettings = cloudSummary,
                         bookFolders = preferences.readFolders(),
                         model = model,
                         loading = false,
@@ -271,6 +284,8 @@ class EntangleViewModel(
             state.copy(
                 documents = documents,
                 categories = categories,
+                localPdfCacheBytes = repository.localPdfCacheBytes(),
+                cloudSettings = repository.cloudSettingsSummary(),
                 selectedDocument = updated?.copy(pageIndex = current?.pageIndex ?: 0, scrollOffset = current?.scrollOffset ?: 0),
             )
         }
@@ -514,7 +529,14 @@ class EntangleViewModel(
                         } else {
                             emptyList()
                         }
-                    val bounds = if (document.mediaType == "application/pdf") loadPdfPassageBounds(document, pagePassages) else emptyList()
+                    val bounds =
+                        if (document.mediaType == "application/pdf") {
+                            loadPdfPassageBounds(document, pagePassages) { doc ->
+                                repository.openPdfDescriptor(doc)
+                            }
+                        } else {
+                            emptyList()
+                        }
                     val current = mutableState.value.selectedDocument
                     if (current?.id == document.id && current.pageIndex == document.pageIndex) {
                         mutableState.update { it.copy(passageLinks = links, pdfPassageBounds = bounds) }
@@ -843,7 +865,7 @@ class EntangleViewModel(
             if (Build.VERSION.SDK_INT < 35) {
                 WordLookupState(loading = false, notice = "Open Text view to look up words on this Android version.")
             } else {
-                val term = loadPdfWord(document, point.x, point.y)
+                val term = loadPdfWord(document, point.x, point.y) { doc -> repository.openPdfDescriptor(doc) }
                 if (term == null) {
                     WordLookupState(loading = false, notice = "Hold directly on a printed word. Scanned pages need selectable text.")
                 } else {
@@ -1585,8 +1607,8 @@ class EntangleViewModel(
         previewJob =
             viewModelScope.launch {
                 handleErrors {
-                    val preview = loadDocumentPreview(document, document.pageIndex)
-                    mutableState.update { it.copy(preview = preview) }
+                    val preview = repository.loadCloudPreviewWithFallback(document, document.pageIndex)
+                    mutableState.update { it.copy(preview = preview, localPdfCacheBytes = repository.localPdfCacheBytes()) }
                 }
                 mutableState.update { it.copy(previewLoading = false) }
             }
@@ -1761,6 +1783,270 @@ class EntangleViewModel(
             }
         }
     }
+
+    suspend fun loadRemoteAwarePreview(
+        document: LibraryDocument,
+        pageIndex: Int,
+        targetWidth: Int = 1000,
+    ): DocumentPreview = repository.loadCloudPreviewWithFallback(document, pageIndex, targetWidth)
+
+    suspend fun loadBookCoverBitmap(document: LibraryDocument): Bitmap? = repository.loadCoverThumbnail(document)
+
+    fun dismissCloudNotice() = mutableState.update { it.copy(cloudNotice = null) }
+
+    fun updateCloudLifecycleOptions(
+        cacheBudget: CacheBudgetOption,
+        autoUpload: Boolean,
+        autoEvict: Boolean,
+        remoteStreaming: Boolean,
+        preferredSource: String,
+    ) {
+        viewModelScope.launch {
+            handleErrors {
+                val summary =
+                    repository.updateCloudLifecycleOptions(
+                        cacheBudget,
+                        autoUpload,
+                        autoEvict,
+                        remoteStreaming,
+                        preferredSource,
+                    )
+                refreshLibrary()
+                mutableState.update {
+                    it.copy(
+                        cloudSettings = summary,
+                        localPdfCacheBytes = repository.localPdfCacheBytes(),
+                    )
+                }
+            }
+        }
+    }
+
+    fun runLruCacheEvictionNow() {
+        val activeId = mutableState.value.selectedDocument?.id
+        runCloudAction("Checking local PDF cache…") {
+            val evicted = repository.evictLruCache(activeId)
+            refreshLibrary()
+            if (evicted == 0) {
+                "Local PDF cache is already within your budget."
+            } else {
+                "Offloaded $evicted older cloud-backed PDF${if (evicted == 1) "" else "s"} from device storage."
+            }
+        }
+    }
+
+    fun uploadDocumentToCloud(
+        document: LibraryDocument,
+        providerId: String? = null,
+        evictAfterUpload: Boolean? = null,
+    ) {
+        val summary = mutableState.value.cloudSettings
+        val resolvedProvider =
+            providerId ?: when {
+                summary.preferredSourceProvider == "google_drive" && summary.googleDriveConnected -> "google_drive"
+                summary.preferredSourceProvider == "s3" && summary.s3Enabled -> "s3"
+                summary.preferredSourceProvider == "webdav" && summary.webDavEnabled -> "webdav"
+                summary.googleDriveConnected -> "google_drive"
+                summary.s3Enabled -> "s3"
+                summary.webDavEnabled -> "webdav"
+                else -> summary.preferredSourceProvider
+            }
+        val shouldEvict = evictAfterUpload ?: (summary.autoEvictAfterUpload && document.isIndexed)
+        runCloudAction("Uploading ${document.title}…") {
+            val updated = repository.uploadDocumentToCloud(document, resolvedProvider, shouldEvict)
+            refreshLibrary()
+            if (updated.cachedLocally) {
+                "Uploaded ${updated.title} to ${providerLabel(resolvedProvider)}."
+            } else {
+                "Uploaded ${updated.title} to ${providerLabel(resolvedProvider)} and offloaded local copy."
+            }
+        }
+    }
+
+    fun offloadLocalDocument(document: LibraryDocument) {
+        runCloudAction("Offloading ${document.title}…") {
+            val updated = repository.offloadLocalDocument(document)
+            refreshLibrary()
+            "Removed local PDF for ${updated.title}. Search, connections, and notes remain offline."
+        }
+    }
+
+    fun hydrateRemoteDocument(document: LibraryDocument) {
+        runCloudAction("Downloading ${document.title}…") {
+            val updated = repository.hydrateRemoteDocument(document)
+            refreshLibrary()
+            if (mutableState.value.selectedDocument?.id == updated.id) {
+                loadPreview(updated)
+            }
+            "Downloaded ${updated.title} to local cache."
+        }
+    }
+
+    fun saveGoogleClientId(clientId: String) {
+        val summary = repository.saveGoogleClientId(clientId)
+        mutableState.update { it.copy(cloudSettings = summary, cloudNotice = "Saved Google OAuth Client ID.") }
+    }
+
+    fun signInGoogleDrive(
+        activityContext: Context,
+        clientId: String,
+    ) {
+        runCloudAction("Waiting for Google sign-in…") {
+            val email = repository.signInGoogleDrive(activityContext, clientId)
+            mutableState.update { it.copy(cloudSettings = repository.cloudSettingsSummary()) }
+            "Connected Google Drive ($email)."
+        }
+    }
+
+    fun disconnectGoogleDrive() {
+        val summary = repository.disconnectGoogleDrive()
+        mutableState.update {
+            it.copy(
+                cloudSettings = summary,
+                remoteCatalog = emptyList(),
+                cloudNotice = "Disconnected Google Drive.",
+            )
+        }
+    }
+
+    fun saveS3Config(
+        enabled: Boolean,
+        endpointUrl: String,
+        region: String,
+        bucket: String,
+        prefix: String,
+        accessKeyId: String,
+        secretAccessKey: String,
+        pathStyle: Boolean,
+    ) {
+        val summary =
+            repository.saveS3Config(
+                enabled,
+                endpointUrl,
+                region,
+                bucket,
+                prefix,
+                accessKeyId,
+                secretAccessKey,
+                pathStyle,
+            )
+        mutableState.update { it.copy(cloudSettings = summary, cloudNotice = "Saved S3-compatible settings.") }
+    }
+
+    fun saveWebDavConfig(
+        enabled: Boolean,
+        baseUrl: String,
+        username: String,
+        password: String,
+        remoteFolder: String,
+    ) {
+        val summary = repository.saveWebDavConfig(enabled, baseUrl, username, password, remoteFolder)
+        mutableState.update { it.copy(cloudSettings = summary, cloudNotice = "Saved WebDAV settings.") }
+    }
+
+    fun loadRemoteCatalog(providerId: String) {
+        runCloudAction("Listing remote books…") {
+            val items = repository.listCloudBooks(providerId)
+            mutableState.update { it.copy(remoteCatalog = items) }
+            if (items.isEmpty()) {
+                "No supported books found in ${providerLabel(
+                    providerId,
+                )}."
+            } else {
+                "Found ${items.size} books in ${providerLabel(providerId)}."
+            }
+        }
+    }
+
+    fun importRemoteCatalogBook(entry: RemoteCatalogEntry) {
+        runCloudAction("Downloading ${entry.name}…") {
+            val doc = repository.importRemoteBook(entry)
+            if (doc.ingestionState != "ready") {
+                IngestionWorker.enqueue(getApplication(), doc.id)
+            }
+            refreshLibrary()
+            "Imported ${doc.title} from ${providerLabel(entry.provider)}."
+        }
+    }
+
+    fun backupVaultToCloud(
+        targetProvider: String,
+        passphrase: String,
+        includeArtifacts: Boolean = true,
+    ) {
+        runCloudAction("Encrypting & uploading Knowledge Vault…") {
+            val msg = repository.backupVaultToCloud(targetProvider, passphrase, includeArtifacts)
+            mutableState.update { it.copy(cloudSettings = repository.cloudSettingsSummary()) }
+            msg
+        }
+    }
+
+    fun restoreVaultFromCloud(
+        targetProvider: String,
+        passphrase: String,
+    ) {
+        runCloudAction("Decrypting & restoring Knowledge Vault…") {
+            val report = repository.restoreVaultFromCloud(targetProvider, passphrase)
+            refreshLibrary()
+            mutableState.value.documents
+                .filter { it.ingestionState in setOf("pending", "extracting", "indexing") }
+                .forEach { IngestionWorker.enqueue(getApplication(), it.id) }
+            "Restored ${report.documentsRestored} books, ${report.annotationsRestored} notes/highlights, ${report.feedbackRestored} ratings."
+        }
+    }
+
+    fun exportLocalEncryptedVault(
+        uri: Uri,
+        passphrase: String,
+    ) {
+        runCloudAction("Exporting encrypted Vault…") {
+            repository.exportEncryptedVaultToUri(uri, passphrase)
+            "Exported encrypted Knowledge Vault."
+        }
+    }
+
+    fun importLocalEncryptedVault(
+        uri: Uri,
+        passphrase: String,
+    ) {
+        runCloudAction("Importing encrypted Vault…") {
+            val report = repository.importEncryptedVaultFromUri(uri, passphrase)
+            refreshLibrary()
+            "Imported ${report.documentsRestored} books, ${report.annotationsRestored} notes/highlights."
+        }
+    }
+
+    private fun runCloudAction(
+        initialNotice: String,
+        action: suspend () -> String,
+    ) {
+        if (mutableState.value.cloudBusy) return
+        mutableState.update { it.copy(cloudBusy = true, cloudNotice = initialNotice, error = null) }
+        viewModelScope.launch {
+            try {
+                handleErrors {
+                    val result = action()
+                    mutableState.update {
+                        it.copy(
+                            cloudNotice = result,
+                            cloudSettings = repository.cloudSettingsSummary(),
+                            localPdfCacheBytes = repository.localPdfCacheBytes(),
+                        )
+                    }
+                }
+            } finally {
+                mutableState.update { it.copy(cloudBusy = false) }
+            }
+        }
+    }
+
+    private fun providerLabel(providerId: String): String =
+        when (providerId) {
+            "google_drive" -> "Google Drive"
+            "s3" -> "S3 Storage"
+            "webdav" -> "WebDAV"
+            else -> "Cloud"
+        }
 
     private suspend fun handleErrors(block: suspend () -> Unit) {
         try {

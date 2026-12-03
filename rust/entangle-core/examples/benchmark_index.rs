@@ -20,15 +20,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             title: title.clone(),
             local_path: path.to_string_lossy().into_owned(),
             media_type: "application/pdf".into(),
-            page_index: 0,
-            scroll_offset: 0,
-            ingestion_state: "pending".into(),
-            indexed_passages: 0,
-            error: None,
-            category_id: None,
-            last_read_at: None,
-            suggested_category_id: None,
-            classification_confidence: 0.0,
+            ..Document::default()
         })?;
         let final_state = loop {
             let progress = store.process_document("book", 64)?;

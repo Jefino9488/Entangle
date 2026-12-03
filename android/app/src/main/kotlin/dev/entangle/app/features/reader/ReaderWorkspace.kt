@@ -82,6 +82,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.entangle.app.core.AppState
 import dev.entangle.app.data.CbzMangaArchive
+import dev.entangle.app.data.DocumentPreview
 import dev.entangle.app.data.loadDocumentPreview
 import dev.entangle.app.domain.BottomReaderDetent
 import dev.entangle.app.domain.ConnectionFeedback
@@ -149,6 +150,10 @@ fun ReaderWorkspace(
     onPrevTts: () -> Unit = {},
     onCycleTtsSpeed: () -> Unit = {},
     onStopTts: () -> Unit = {},
+    loadPdfPage: suspend (LibraryDocument, Int, Int) -> DocumentPreview = { doc, pageIndex, width ->
+        loadDocumentPreview(doc, pageIndex, targetWidth = width)
+    },
+    onHydrateBook: (LibraryDocument) -> Unit = {},
 ) {
     val document = state.selectedDocument
     var dialog by rememberSaveable(document?.id) { mutableStateOf<String?>(null) }
@@ -213,8 +218,8 @@ fun ReaderWorkspace(
             onPageChange(document.pageIndex + direction)
         }
     }
-    var neighbors by remember(document.id) { mutableStateOf<Map<Int, Bitmap>>(emptyMap()) }
-    LaunchedEffect(document.id, document.pageIndex, showPageImage, fold, count) {
+    var neighbors by remember(document.id, document.cachedLocally) { mutableStateOf<Map<Int, Bitmap>>(emptyMap()) }
+    LaunchedEffect(document.id, document.cachedLocally, document.pageIndex, showPageImage, fold, count) {
         val wanted = listOf(document.pageIndex + 1, document.pageIndex - 1).filter { it in 0 until count }
         neighbors = if (pdf && showPageImage && fold) neighbors.filterKeys { it in wanted || it == document.pageIndex } else emptyMap()
         if (pdf && showPageImage && fold) {
@@ -222,7 +227,7 @@ fun ReaderWorkspace(
                 if (page in neighbors) continue
                 val adjacent =
                     try {
-                        loadDocumentPreview(document, page, targetWidth = 860).bitmap
+                        loadPdfPage(document, page, 860).bitmap
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
@@ -376,8 +381,71 @@ fun ReaderWorkspace(
                                 onTurnPage = { direction -> if (!state.previewLoading) onPageChange(document.pageIndex + direction) },
                             )
                         }
+                    } else if (passages.isNotEmpty()) {
+                        key(document.id, document.pageIndex) {
+                            ReaderContent(
+                                state,
+                                passages,
+                                false,
+                                panel != null || state.wordLookup != null,
+                                onPositionChange,
+                                onSelectPassage,
+                                onPassageRelations,
+                                onSaveAnnotation,
+                                Modifier.fillMaxSize(),
+                                onTextWord,
+                                onStartTts,
+                            )
+                        }
                     }
-                    if (state.previewLoading) CircularProgressIndicator(Modifier.align(Alignment.Center))
+                    if (state.previewLoading) {
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+                            shadowElevation = 4.dp,
+                            modifier =
+                                Modifier
+                                    .align(
+                                        if (passages.isNotEmpty()) Alignment.TopCenter else Alignment.Center,
+                                    ).padding(top = 12.dp),
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                Text(
+                                    if (!document.cachedLocally && document.isAvailableRemotely) {
+                                        "Streaming page ${document.pageIndex + 1} from ${document.sourceProvider.replace('_', ' ')}…"
+                                    } else {
+                                        "Rendering page ${document.pageIndex + 1}…"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            }
+                        }
+                    }
+                    if (!state.previewLoading && bitmap == null && !document.cachedLocally && document.isAvailableRemotely) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    "Original PDF is stored in Cloud.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                TextButton(onClick = { onHydrateBook(document) }) { Text("Download offline") }
+                            }
+                        }
+                    }
                 } else {
                     key(document.id, document.pageIndex) {
                         ReaderContent(
@@ -474,6 +542,7 @@ fun ReaderWorkspace(
                 onConnections = onPassageRelations,
                 onFullscreen = onBottomReaderFullscreen,
                 onClose = onBottomReaderClose,
+                loadPdfPage = loadPdfPage,
             )
         }
     }
@@ -512,6 +581,7 @@ fun ReaderWorkspace(
                         onJumpToPassage(passage)
                     },
                     modifier = pane,
+                    loadPdfPage = loadPdfPage,
                 )
             } else {
                 val resultKey = listOf(panel.sourcePassage?.id ?: panel.concept, panel.selectedReferenceId).joinToString("/")

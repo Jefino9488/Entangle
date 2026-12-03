@@ -35,11 +35,15 @@ suspend fun loadPdfWord(
     document: LibraryDocument,
     x: Float,
     y: Float,
+    descriptorOpener: (suspend (LibraryDocument) -> ParcelFileDescriptor)? = null,
 ): String? =
     withContext(Dispatchers.IO) {
         if (Build.VERSION.SDK_INT < 35 || x !in 0f..1f || y !in 0f..1f) return@withContext null
-        ParcelFileDescriptor.open(File(document.localPath), ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
-            PdfRenderer(descriptor).use { renderer ->
+        val descriptor =
+            descriptorOpener?.invoke(document)
+                ?: ParcelFileDescriptor.open(File(document.localPath), ParcelFileDescriptor.MODE_READ_ONLY)
+        descriptor.use { pfd ->
+            PdfRenderer(pfd).use { renderer ->
                 renderer.openPage(document.pageIndex).use { page ->
                     val point = Point((x * page.width).roundToInt(), (y * page.height).roundToInt())
                     val boundary = SelectionBoundary(point)
@@ -62,11 +66,15 @@ internal val lookupWordPattern = Regex("[\\p{L}\\p{M}]+(?:['’–-][\\p{L}\\p{M
 suspend fun loadPdfPassageBounds(
     document: LibraryDocument,
     passages: List<SourcePassage>,
+    descriptorOpener: (suspend (LibraryDocument) -> ParcelFileDescriptor)? = null,
 ): List<PdfPassageBounds> =
     withContext(Dispatchers.IO) {
         if (Build.VERSION.SDK_INT < 35 || passages.isEmpty()) return@withContext emptyList()
-        ParcelFileDescriptor.open(File(document.localPath), ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
-            PdfRenderer(descriptor).use { renderer ->
+        val descriptor =
+            descriptorOpener?.invoke(document)
+                ?: ParcelFileDescriptor.open(File(document.localPath), ParcelFileDescriptor.MODE_READ_ONLY)
+        descriptor.use { pfd ->
+            PdfRenderer(pfd).use { renderer ->
                 renderer.openPage(document.pageIndex.coerceIn(0, renderer.pageCount - 1)).use { page ->
                     passages.map { passage ->
                         val lines =
@@ -98,12 +106,16 @@ suspend fun loadDocumentPreview(
     document: LibraryDocument,
     pageIndex: Int,
     targetWidth: Int = 1800,
+    descriptorOpener: (suspend (LibraryDocument) -> ParcelFileDescriptor)? = null,
 ): DocumentPreview =
     withContext(Dispatchers.IO) {
         when (document.mediaType) {
             "application/pdf" -> {
-                ParcelFileDescriptor.open(File(document.localPath), ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
-                    PdfRenderer(descriptor).use { renderer ->
+                val descriptor =
+                    descriptorOpener?.invoke(document)
+                        ?: ParcelFileDescriptor.open(File(document.localPath), ParcelFileDescriptor.MODE_READ_ONLY)
+                descriptor.use { pfd ->
+                    PdfRenderer(pfd).use { renderer ->
                         require(renderer.pageCount > 0) { "This PDF has no pages." }
                         renderer.openPage(pageIndex.coerceIn(0, renderer.pageCount - 1)).use { page ->
                             val scale = min(targetWidth.toDouble() / page.width, sqrt(4_500_000.0 / (page.width.toDouble() * page.height)))

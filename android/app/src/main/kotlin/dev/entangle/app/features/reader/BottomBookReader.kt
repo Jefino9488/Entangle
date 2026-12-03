@@ -111,6 +111,9 @@ internal fun BottomBookReaderDock(
     onFullscreen: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    loadPdfPage: suspend (LibraryDocument, Int, Int) -> DocumentPreview = { doc, pageIndex, width ->
+        loadDocumentPreview(doc, pageIndex, targetWidth = width)
+    },
 ) {
     val haptics = rememberEntangleHaptics(settings.hapticsEnabled)
     val scope = rememberCoroutineScope()
@@ -324,6 +327,7 @@ internal fun BottomBookReaderDock(
                                     }
                                 },
                                 haptics = haptics,
+                                loadPdfPage = loadPdfPage,
                             )
                         } else {
                             LazyColumn(
@@ -445,16 +449,17 @@ private fun BottomReaderPdfPages(
     currentPage: Int,
     onPageChanged: (Int, Int) -> Unit,
     haptics: dev.entangle.app.ui.EntangleHaptics,
+    loadPdfPage: suspend (LibraryDocument, Int, Int) -> DocumentPreview,
 ) {
-    var totalPages by remember(document.localPath) { mutableIntStateOf(1) }
-    var scale by remember(document.localPath) { mutableFloatStateOf(1f) }
-    var pan by remember(document.localPath) { mutableStateOf(Offset.Zero) }
+    var totalPages by remember(document.id, document.cachedLocally) { mutableIntStateOf(1) }
+    var scale by remember(document.id) { mutableFloatStateOf(1f) }
+    var pan by remember(document.id) { mutableStateOf(Offset.Zero) }
     var viewport by remember { mutableStateOf(IntSize.Zero) }
     val pdfListState = rememberLazyListState()
 
-    LaunchedEffect(document.localPath) {
+    LaunchedEffect(document.id, document.cachedLocally) {
         val meta =
-            runCatching { loadDocumentPreview(document, initialPage.coerceAtLeast(0), targetWidth = 400) }.getOrNull()
+            runCatching { loadPdfPage(document, initialPage.coerceAtLeast(0), 400) }.getOrNull()
         totalPages = (meta?.pageCount ?: 1).coerceAtLeast(1)
         val clamped = initialPage.coerceIn(0, totalPages - 1)
         pdfListState.scrollToItem(clamped)
@@ -492,7 +497,7 @@ private fun BottomReaderPdfPages(
             .fillMaxSize()
             .clipToBounds()
             .onSizeChanged { viewport = it }
-            .pointerInput(document.localPath) {
+            .pointerInput(document.id) {
                 detectTapGestures(
                     onDoubleTap = { tap ->
                         haptics.tap()
@@ -506,7 +511,7 @@ private fun BottomReaderPdfPages(
                         }
                     },
                 )
-            }.pointerInput(document.localPath) {
+            }.pointerInput(document.id) {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
                     do {
@@ -542,7 +547,7 @@ private fun BottomReaderPdfPages(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             itemsIndexed(List(totalPages) { it }, key = { _, page -> page }) { _, pageIdx ->
-                BottomReaderSinglePdfPage(document, pageIdx)
+                BottomReaderSinglePdfPage(document, pageIdx, loadPdfPage)
             }
         }
         Row(
@@ -578,14 +583,15 @@ private fun BottomReaderPdfPages(
 private fun BottomReaderSinglePdfPage(
     document: LibraryDocument,
     pageIndex: Int,
+    loadPdfPage: suspend (LibraryDocument, Int, Int) -> DocumentPreview,
 ) {
-    val cacheKey = "${document.localPath}#$pageIndex"
+    val cacheKey = "${document.id}#${document.cachedLocally}#$pageIndex"
     var preview by remember(cacheKey) { mutableStateOf(bottomPdfPageCache.get(cacheKey)) }
     LaunchedEffect(cacheKey) {
         if (preview == null) {
             preview =
                 try {
-                    loadDocumentPreview(document, pageIndex, targetWidth = 1400).also {
+                    loadPdfPage(document, pageIndex, 1400).also {
                         bottomPdfPageCache.put(cacheKey, it)
                     }
                 } catch (cancelled: CancellationException) {

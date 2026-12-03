@@ -51,6 +51,22 @@ pub struct DocumentRecord {
     pub last_read_at: Option<String>,
     pub suggested_category_id: Option<String>,
     pub classification_confidence: f64,
+    pub source_provider: String,
+    pub source_locator: Option<String>,
+    pub remote_etag: Option<String>,
+    pub content_hash: Option<String>,
+    pub file_size_bytes: u64,
+    pub cached_locally: bool,
+    pub last_accessed_at: Option<String>,
+}
+
+#[derive(uniffi::Record)]
+pub struct VaultRestoreReportRecord {
+    pub categories_restored: u32,
+    pub documents_restored: u32,
+    pub annotations_restored: u32,
+    pub feedback_restored: u32,
+    pub assertions_restored: u32,
 }
 
 #[derive(uniffi::Record)]
@@ -469,6 +485,13 @@ impl From<core::Document> for DocumentRecord {
             last_read_at: d.last_read_at,
             suggested_category_id: d.suggested_category_id,
             classification_confidence: d.classification_confidence,
+            source_provider: d.source_provider,
+            source_locator: d.source_locator,
+            remote_etag: d.remote_etag,
+            content_hash: d.content_hash,
+            file_size_bytes: d.file_size_bytes,
+            cached_locally: d.cached_locally,
+            last_accessed_at: d.last_accessed_at,
         }
     }
 }
@@ -978,16 +1001,46 @@ impl Engine {
             title,
             local_path,
             media_type,
-            page_index: 0,
-            scroll_offset: 0,
-            ingestion_state: "pending".into(),
-            indexed_passages: 0,
-            error: None,
-            category_id: None,
-            last_read_at: None,
-            suggested_category_id: None,
-            classification_confidence: 0.0,
+            ..core::Document::default()
         })?;
+        Ok(())
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_remote_document(
+        &self,
+        id: String,
+        title: String,
+        local_cache_path: String,
+        media_type: String,
+        source_provider: String,
+        source_locator: String,
+        remote_etag: Option<String>,
+        content_hash: Option<String>,
+        file_size_bytes: u64,
+        cached_locally: bool,
+        skip_indexing: bool,
+    ) -> Result<(), EngineError> {
+        self.lock()?.register_with_options(
+            &core::Document {
+                id,
+                title,
+                local_path: local_cache_path,
+                media_type,
+                ingestion_state: if skip_indexing {
+                    "ready".into()
+                } else {
+                    "pending".into()
+                },
+                source_provider,
+                source_locator: Some(source_locator),
+                remote_etag,
+                content_hash,
+                file_size_bytes,
+                cached_locally,
+                ..core::Document::default()
+            },
+            skip_indexing,
+        )?;
         Ok(())
     }
     pub fn register_read_only_document(
@@ -1003,19 +1056,96 @@ impl Engine {
                 title,
                 local_path,
                 media_type,
-                page_index: 0,
-                scroll_offset: 0,
                 ingestion_state: "ready".into(),
-                indexed_passages: 0,
-                error: None,
-                category_id: None,
-                last_read_at: None,
-                suggested_category_id: None,
-                classification_confidence: 0.0,
+                ..core::Document::default()
             },
             true,
         )?;
         Ok(())
+    }
+    pub fn set_document_source(
+        &self,
+        document_id: String,
+        source_provider: String,
+        source_locator: Option<String>,
+        remote_etag: Option<String>,
+        content_hash: Option<String>,
+        file_size_bytes: u64,
+    ) -> Result<(), EngineError> {
+        self.lock()?.set_document_source(
+            &document_id,
+            &source_provider,
+            source_locator.as_deref(),
+            remote_etag.as_deref(),
+            content_hash.as_deref(),
+            file_size_bytes,
+        )?;
+        Ok(())
+    }
+    pub fn set_document_cached(
+        &self,
+        document_id: String,
+        local_path: Option<String>,
+        cached_locally: bool,
+        file_size_bytes: Option<u64>,
+    ) -> Result<(), EngineError> {
+        self.lock()?.set_document_cached(
+            &document_id,
+            local_path.as_deref(),
+            cached_locally,
+            file_size_bytes,
+        )?;
+        Ok(())
+    }
+    pub fn touch_document_access(&self, document_id: String) -> Result<(), EngineError> {
+        self.lock()?.touch_document_access(&document_id)?;
+        Ok(())
+    }
+    pub fn evictable_cached_documents(&self) -> Result<Vec<DocumentRecord>, EngineError> {
+        Ok(self
+            .lock()?
+            .evictable_cached_documents()?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+    pub fn export_extraction_artifact(&self, document_id: String) -> Result<String, EngineError> {
+        Ok(self.lock()?.export_extraction_artifact(&document_id)?)
+    }
+    pub fn import_extraction_artifact(
+        &self,
+        artifact_json: String,
+        local_cache_path: String,
+        source_provider: String,
+        source_locator: Option<String>,
+        remote_etag: Option<String>,
+    ) -> Result<String, EngineError> {
+        Ok(self.lock()?.import_extraction_artifact(
+            &artifact_json,
+            &local_cache_path,
+            &source_provider,
+            source_locator.as_deref(),
+            remote_etag.as_deref(),
+        )?)
+    }
+    pub fn export_user_vault_json(&self) -> Result<String, EngineError> {
+        Ok(self.lock()?.export_user_vault_json()?)
+    }
+    pub fn import_user_vault_json(
+        &self,
+        vault_json: String,
+        cache_dir_prefix: String,
+    ) -> Result<VaultRestoreReportRecord, EngineError> {
+        let r = self
+            .lock()?
+            .import_user_vault_json(&vault_json, &cache_dir_prefix)?;
+        Ok(VaultRestoreReportRecord {
+            categories_restored: r.categories_restored,
+            documents_restored: r.documents_restored,
+            annotations_restored: r.annotations_restored,
+            feedback_restored: r.feedback_restored,
+            assertions_restored: r.assertions_restored,
+        })
     }
     pub fn enable_document_indexing(&self, document_id: String) -> Result<(), EngineError> {
         self.lock()?.enable_document_indexing(&document_id)?;
@@ -1818,7 +1948,7 @@ mod tests {
         .unwrap();
 
         let engine = Engine::open(db.to_string_lossy().into_owned()).unwrap();
-        assert_eq!(engine.status().unwrap().schema_version, 12);
+        assert_eq!(engine.status().unwrap().schema_version, 13);
 
         engine
             .register_document(

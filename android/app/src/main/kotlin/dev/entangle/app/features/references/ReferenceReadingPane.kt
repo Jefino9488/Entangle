@@ -59,6 +59,9 @@ internal fun ReferenceReadingPane(
     onClose: () -> Unit,
     onFullscreen: (SourcePassage) -> Unit,
     modifier: Modifier = Modifier,
+    loadPdfPage: suspend (LibraryDocument, Int, Int) -> DocumentPreview = { doc, pageIndex, width ->
+        loadDocumentPreview(doc, pageIndex, targetWidth = width)
+    },
 ) {
     var window by remember(passage.id) { mutableStateOf<List<SourcePassage>>(emptyList()) }
     var notice by remember(passage.id) { mutableStateOf<String?>(null) }
@@ -106,9 +109,16 @@ internal fun ReferenceReadingPane(
                 .fillMaxWidth()
                 .verticalScroll(scroll)
                 .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (originalPage && pdf) {
-                ReferencePdfPage(document, page)
+                ReferencePdfPage(
+                    document = document,
+                    page = page,
+                    fallbackText = current.text,
+                    settings = settings,
+                    loadPdfPage = loadPdfPage,
+                )
             } else {
                 SelectionContainer {
                     Text(
@@ -150,22 +160,64 @@ internal fun ReferenceReadingPane(
 private fun ReferencePdfPage(
     document: LibraryDocument,
     page: Int,
+    fallbackText: String,
+    settings: ReadingSettings,
+    loadPdfPage: suspend (LibraryDocument, Int, Int) -> DocumentPreview,
 ) {
-    var preview by remember(document.localPath, page) { mutableStateOf<DocumentPreview?>(null) }
-    LaunchedEffect(document.localPath, page) {
+    var preview by remember(document.id, document.cachedLocally, page) { mutableStateOf<DocumentPreview?>(null) }
+    LaunchedEffect(document.id, document.cachedLocally, page) {
         preview =
             try {
-                loadDocumentPreview(document, page - 1, targetWidth = 1000)
+                loadPdfPage(document, page - 1, 1000)
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
-                DocumentPreview(message = "Could not display the original page.")
+            } catch (error: Exception) {
+                DocumentPreview(message = error.message ?: "Could not display the original page.")
             }
     }
     val result = preview
     when {
-        result == null -> CircularProgressIndicator(Modifier.size(24.dp))
+        result == null -> {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CircularProgressIndicator(Modifier.size(18.dp))
+                    Text(
+                        if (document.cachedLocally) {
+                            "Rendering page $page…"
+                        } else {
+                            "Streaming page $page from ${document.sourceProvider.replace('_', ' ')}…"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                if (fallbackText.isNotBlank()) {
+                    SelectionContainer {
+                        Text(
+                            fallbackText,
+                            fontFamily = if (settings.serif) FontFamily.Serif else FontFamily.SansSerif,
+                            fontSize = settings.fontSize.sp,
+                            lineHeight = (settings.fontSize * settings.lineSpacing).sp,
+                        )
+                    }
+                }
+            }
+        }
         result.bitmap != null -> Image(result.bitmap.asImageBitmap(), "Original PDF page $page", Modifier.fillMaxWidth())
-        else -> Text(result.message.orEmpty())
+        else -> {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(result.message.orEmpty(), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                if (fallbackText.isNotBlank()) {
+                    SelectionContainer {
+                        Text(
+                            fallbackText,
+                            fontFamily = if (settings.serif) FontFamily.Serif else FontFamily.SansSerif,
+                            fontSize = settings.fontSize.sp,
+                            lineHeight = (settings.fontSize * settings.lineSpacing).sp,
+                        )
+                    }
+                }
+            }
+        }
     }
 }

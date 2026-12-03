@@ -290,15 +290,7 @@ mod tests {
                     title: "Book".into(),
                     local_path: source.to_string_lossy().into(),
                     media_type: "text/plain".into(),
-                    page_index: 0,
-                    scroll_offset: 0,
-                    ingestion_state: "pending".into(),
-                    indexed_passages: 0,
-                    error: None,
-                    category_id: None,
-                    last_read_at: None,
-                    suggested_category_id: None,
-                    classification_confidence: 0.0,
+                    ..Document::default()
                 })
                 .unwrap();
             loop {

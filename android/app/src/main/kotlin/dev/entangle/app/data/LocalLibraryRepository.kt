@@ -1,13 +1,17 @@
 package dev.entangle.app.data
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.OpenableColumns
 import dev.entangle.app.domain.AssistantAnswer
 import dev.entangle.app.domain.BibliographicReference
+import dev.entangle.app.domain.CacheBudgetOption
 import dev.entangle.app.domain.CitationEvidence
+import dev.entangle.app.domain.CloudSettingsSummary
 import dev.entangle.app.domain.ConceptEquivalence
 import dev.entangle.app.domain.ConceptIdentity
 import dev.entangle.app.domain.ConnectionFeedback
@@ -35,6 +39,7 @@ import dev.entangle.app.domain.RankedKnowledgeConcept
 import dev.entangle.app.domain.ReaderAnnotation
 import dev.entangle.app.domain.ReaderRelationship
 import dev.entangle.app.domain.ReferenceRepository
+import dev.entangle.app.domain.RemoteCatalogEntry
 import dev.entangle.app.domain.ResearchTrail
 import dev.entangle.app.domain.ResearchTrailStep
 import dev.entangle.app.domain.RetrievalWeights
@@ -54,6 +59,7 @@ import uniffi.entangle_android.ConceptEquivalenceRecord
 import uniffi.entangle_android.ConceptIdentityRecord
 import uniffi.entangle_android.ConceptRecord
 import uniffi.entangle_android.DocumentIdentifierRecord
+import uniffi.entangle_android.DocumentRecord
 import uniffi.entangle_android.Engine
 import uniffi.entangle_android.EngineStatus
 import uniffi.entangle_android.GraphEdgeSummaryRecord
@@ -67,6 +73,7 @@ import uniffi.entangle_android.RetrievalWeightsRecord
 import uniffi.entangle_android.ScoreBreakdownRecord
 import uniffi.entangle_android.SemanticProgressRecord
 import uniffi.entangle_android.TerminologyMappingRecord
+import uniffi.entangle_android.VaultRestoreReportRecord
 import uniffi.entangle_android.generateLocalAnswer
 import uniffi.entangle_android.validateLocalModel
 import java.io.File
@@ -88,6 +95,27 @@ class LocalLibraryRepository internal constructor(
         val directory = File(context.noBackupFilesDir, "knowledge").apply { mkdirs() }
         val dbPath = File(directory, "library.sqlite").absolutePath
         sharedEngine(dbPath)
+    }
+
+    internal val cloudPreferences: CloudPreferences by lazy { CloudPreferences(context) }
+
+    internal val coverCache: DocumentCoverCache by lazy {
+        DocumentCoverCache(File(context.noBackupFilesDir, "covers"))
+    }
+
+    internal val rangeBlockCache: DiskBlockRangeCache by lazy {
+        DiskBlockRangeCache(File(context.cacheDir, "range_blocks"))
+    }
+
+    internal val cloudCoordinator: CloudLifecycleCoordinator by lazy {
+        CloudLifecycleCoordinator(
+            context = context,
+            engine = engine,
+            sourceStorage = sourceStorage,
+            coverCache = coverCache,
+            rangeCache = rangeBlockCache,
+            preferences = cloudPreferences,
+        )
     }
 
     suspend fun status(): EngineStatus = withContext(Dispatchers.IO) { engine.status() }
@@ -189,23 +217,7 @@ class LocalLibraryRepository internal constructor(
 
     override suspend fun documents(): List<LibraryDocument> =
         withContext(Dispatchers.IO) {
-            engine.documents().map {
-                LibraryDocument(
-                    it.id,
-                    it.title,
-                    it.localPath,
-                    it.mediaType,
-                    it.pageIndex.toInt(),
-                    it.scrollOffset.toInt(),
-                    it.ingestionState,
-                    it.indexedPassages.toInt(),
-                    it.error,
-                    it.categoryId,
-                    it.lastReadAt,
-                    it.suggestedCategoryId,
-                    it.classificationConfidence,
-                )
-            }
+            engine.documents().map(DocumentRecord::toDomain)
         }
 
     suspend fun importDocument(
@@ -232,22 +244,37 @@ class LocalLibraryRepository internal constructor(
             val id = UUID.randomUUID().toString()
             try {
                 val input = resolver.openInputStream(uri) ?: error("The document provider could not open this file.")
-                val destination = input.use { sourceStorage.store(id, it) }
+                val stored = input.use { sourceStorage.storeWithDigest(id, it) }
                 val readOnly = skipIndexing || mediaType in readOnlyByDefaultTypes
                 if (readOnly) {
-                    engine.registerReadOnlyDocument(id, title, destination.absolutePath, mediaType)
+                    engine.registerReadOnlyDocument(id, title, stored.file.absolutePath, mediaType)
                 } else {
-                    engine.registerDocument(id, title, destination.absolutePath, mediaType)
+                    engine.registerDocument(id, title, stored.file.absolutePath, mediaType)
                 }
-                LibraryDocument(
-                    id = id,
-                    title = title,
-                    localPath = destination.absolutePath,
-                    mediaType = mediaType,
-                    ingestionState = if (readOnly) "ready" else "pending",
+                engine.setDocumentSource(
+                    documentId = id,
+                    sourceProvider = "local",
+                    sourceLocator = null,
+                    remoteEtag = null,
+                    contentHash = stored.sha256Hex,
+                    fileSizeBytes = stored.byteCount.toULong(),
                 )
+                val doc =
+                    LibraryDocument(
+                        id = id,
+                        title = title,
+                        localPath = stored.file.absolutePath,
+                        mediaType = mediaType,
+                        ingestionState = if (readOnly) "ready" else "pending",
+                        contentHash = stored.sha256Hex,
+                        fileSizeBytes = stored.byteCount,
+                        cachedLocally = true,
+                    )
+                cloudCoordinator.ensureCoverThumbnail(doc)
+                doc
             } catch (error: Exception) {
                 sourceStorage.remove(id)
+                coverCache.remove(id)
                 throw error
             }
         }
@@ -261,21 +288,36 @@ class LocalLibraryRepository internal constructor(
         withContext(Dispatchers.IO) {
             val id = UUID.randomUUID().toString()
             try {
-                val destination = sourceFile.inputStream().use { sourceStorage.store(id, it) }
+                val stored = sourceFile.inputStream().use { sourceStorage.storeWithDigest(id, it) }
                 if (skipIndexing || mediaType in readOnlyByDefaultTypes) {
-                    engine.registerReadOnlyDocument(id, title, destination.absolutePath, mediaType)
+                    engine.registerReadOnlyDocument(id, title, stored.file.absolutePath, mediaType)
                 } else {
-                    engine.registerDocument(id, title, destination.absolutePath, mediaType)
+                    engine.registerDocument(id, title, stored.file.absolutePath, mediaType)
                 }
-                LibraryDocument(
-                    id = id,
-                    title = title,
-                    localPath = destination.absolutePath,
-                    mediaType = mediaType,
-                    ingestionState = if (skipIndexing || mediaType in readOnlyByDefaultTypes) "ready" else "pending",
+                engine.setDocumentSource(
+                    documentId = id,
+                    sourceProvider = "local",
+                    sourceLocator = null,
+                    remoteEtag = null,
+                    contentHash = stored.sha256Hex,
+                    fileSizeBytes = stored.byteCount.toULong(),
                 )
+                val doc =
+                    LibraryDocument(
+                        id = id,
+                        title = title,
+                        localPath = stored.file.absolutePath,
+                        mediaType = mediaType,
+                        ingestionState = if (skipIndexing || mediaType in readOnlyByDefaultTypes) "ready" else "pending",
+                        contentHash = stored.sha256Hex,
+                        fileSizeBytes = stored.byteCount,
+                        cachedLocally = true,
+                    )
+                cloudCoordinator.ensureCoverThumbnail(doc)
+                doc
             } catch (error: Exception) {
                 sourceStorage.remove(id)
+                coverCache.remove(id)
                 throw error
             }
         }
@@ -490,6 +532,187 @@ class LocalLibraryRepository internal constructor(
         withContext(Dispatchers.IO) {
             engine.removeDocument(document.id)
             sourceStorage.remove(document.id)
+            coverCache.remove(document.id)
+            rangeBlockCache.clearDocument(document.id)
+        }
+
+    fun cloudSettingsSummary(): CloudSettingsSummary = cloudPreferences.summary()
+
+    suspend fun updateCloudLifecycleOptions(
+        cacheBudget: CacheBudgetOption,
+        autoUpload: Boolean,
+        autoEvict: Boolean,
+        remoteStreaming: Boolean,
+        preferredSource: String,
+    ): CloudSettingsSummary =
+        withContext(Dispatchers.IO) {
+            cloudPreferences.saveLifecycleOptions(cacheBudget, autoUpload, autoEvict, remoteStreaming, preferredSource)
+            cloudCoordinator.evictLruCacheIfNeeded()
+            cloudPreferences.summary()
+        }
+
+    fun localPdfCacheBytes(): Long = (sourceStorage as? PrivateDocumentSourceStorage)?.totalStoredBytes() ?: 0L
+
+    suspend fun loadCoverThumbnail(document: LibraryDocument): Bitmap? =
+        withContext(Dispatchers.IO) {
+            coverCache.load(document.id)?.let { return@withContext it }
+            if (File(document.localPath).isFile) {
+                cloudCoordinator.ensureCoverThumbnail(document)
+                return@withContext coverCache.load(document.id)
+            }
+            null
+        }
+
+    suspend fun openPdfDescriptor(document: LibraryDocument): ParcelFileDescriptor =
+        withContext(Dispatchers.IO) {
+            cloudCoordinator.openSeekablePdfDescriptor(document)
+        }
+
+    suspend fun loadCloudPreviewWithFallback(
+        document: LibraryDocument,
+        pageIndex: Int,
+        targetWidth: Int = 1800,
+    ): DocumentPreview =
+        withContext(Dispatchers.IO) {
+            try {
+                loadDocumentPreview(document, pageIndex, targetWidth) { doc ->
+                    cloudCoordinator.openSeekablePdfDescriptor(doc)
+                }
+            } catch (error: Exception) {
+                if (document.isAvailableRemotely && !document.cachedLocally) {
+                    val hydrated = cloudCoordinator.hydrateToLocalCache(document)
+                    loadDocumentPreview(hydrated, pageIndex, targetWidth)
+                } else {
+                    throw error
+                }
+            }
+        }
+
+    suspend fun uploadDocumentToCloud(
+        document: LibraryDocument,
+        providerId: String,
+        evictAfterUpload: Boolean,
+    ): LibraryDocument = cloudCoordinator.uploadDocument(document, providerId, evictAfterUpload)
+
+    suspend fun offloadLocalDocument(document: LibraryDocument): LibraryDocument = cloudCoordinator.offloadLocalCopy(document)
+
+    suspend fun hydrateRemoteDocument(document: LibraryDocument): LibraryDocument = cloudCoordinator.hydrateToLocalCache(document)
+
+    suspend fun evictLruCache(activeDocumentId: String? = null): Int = cloudCoordinator.evictLruCacheIfNeeded(activeDocumentId)
+
+    suspend fun signInGoogleDrive(
+        activityContext: Context,
+        clientId: String,
+    ): String = cloudCoordinator.googleDrive.signInInteractive(activityContext, clientId)
+
+    fun disconnectGoogleDrive(): CloudSettingsSummary {
+        cloudPreferences.clearGoogleDriveSession()
+        return cloudPreferences.summary()
+    }
+
+    fun saveGoogleClientId(clientId: String): CloudSettingsSummary {
+        cloudPreferences.saveGoogleClientId(clientId)
+        return cloudPreferences.summary()
+    }
+
+    fun saveS3Config(
+        enabled: Boolean,
+        endpointUrl: String,
+        region: String,
+        bucket: String,
+        prefix: String,
+        accessKeyId: String,
+        secretAccessKey: String,
+        pathStyle: Boolean,
+    ): CloudSettingsSummary {
+        val current = cloudPreferences.s3Config()
+        cloudPreferences.saveS3Config(
+            S3Config(
+                enabled = enabled,
+                endpointUrl = endpointUrl,
+                region = region,
+                bucket = bucket,
+                prefix = prefix,
+                accessKeyId = accessKeyId.ifBlank { current.accessKeyId },
+                secretAccessKey = secretAccessKey.ifBlank { current.secretAccessKey },
+                pathStyle = pathStyle,
+            ),
+        )
+        return cloudPreferences.summary()
+    }
+
+    fun saveWebDavConfig(
+        enabled: Boolean,
+        baseUrl: String,
+        username: String,
+        password: String,
+        remoteFolder: String,
+    ): CloudSettingsSummary {
+        val current = cloudPreferences.webDavConfig()
+        cloudPreferences.saveWebDavConfig(
+            WebDavConfig(
+                enabled = enabled,
+                baseUrl = baseUrl,
+                username = username,
+                password = password.ifBlank { current.password },
+                remoteFolder = remoteFolder,
+            ),
+        )
+        return cloudPreferences.summary()
+    }
+
+    suspend fun listCloudBooks(providerId: String): List<RemoteCatalogEntry> =
+        withContext(Dispatchers.IO) {
+            val client =
+                cloudCoordinator.clientFor(providerId)
+                    ?: throw IllegalArgumentException("Unsupported provider: $providerId")
+            client.listFiles().filter { entry ->
+                documentTypeForName(entry.name) in supportedTypes
+            }
+        }
+
+    suspend fun importRemoteBook(
+        entry: RemoteCatalogEntry,
+        skipIndexing: Boolean = false,
+    ): LibraryDocument {
+        val mediaType =
+            documentTypeForName(entry.name)
+                ?: entry.mimeType?.takeIf { it in supportedTypes }
+                ?: throw IllegalArgumentException("Unsupported remote file type: ${entry.name}")
+        return cloudCoordinator.registerRemoteAndDownload(entry, mediaType, skipIndexing)
+    }
+
+    suspend fun backupVaultToCloud(
+        targetProvider: String,
+        passphrase: String,
+        includeArtifacts: Boolean = true,
+    ): String = cloudCoordinator.backupEncryptedVault(targetProvider, passphrase, includeArtifacts).message
+
+    suspend fun restoreVaultFromCloud(
+        targetProvider: String,
+        passphrase: String,
+    ): VaultRestoreReportRecord = cloudCoordinator.restoreEncryptedVault(targetProvider, passphrase)
+
+    suspend fun exportEncryptedVaultToUri(
+        uri: Uri,
+        passphrase: String,
+    ) = withContext(Dispatchers.IO) {
+        val json = engine.exportUserVaultJson()
+        val encrypted = CloudVaultCrypto.encryptJson(json, passphrase)
+        val out = context.contentResolver.openOutputStream(uri) ?: error("Could not open destination file.")
+        out.use { it.write(encrypted) }
+    }
+
+    suspend fun importEncryptedVaultFromUri(
+        uri: Uri,
+        passphrase: String,
+    ): VaultRestoreReportRecord =
+        withContext(Dispatchers.IO) {
+            val input = context.contentResolver.openInputStream(uri) ?: error("Could not open vault file.")
+            val bytes = input.use { it.readBytes() }
+            val json = CloudVaultCrypto.decryptJson(bytes, passphrase)
+            val cachePrefix = sourceStorage.fileFor("placeholder").parentFile?.absolutePath ?: context.noBackupFilesDir.absolutePath
+            engine.importUserVaultJson(json, cachePrefix)
         }
 
     suspend fun answer(
@@ -1167,3 +1390,27 @@ private fun RetrievalWeightsRecord.toDomain() = RetrievalWeights(profileKey, lex
 private fun ResearchTrailStepRecord.toDomain() = ResearchTrailStep(stepOrder.toInt(), stepKind, entityId, title, subtitle, note)
 
 private fun ResearchTrailRecord.toDomain() = ResearchTrail(id, title, createdAt, steps.map(ResearchTrailStepRecord::toDomain))
+
+internal fun DocumentRecord.toDomain() =
+    LibraryDocument(
+        id = id,
+        title = title,
+        localPath = localPath,
+        mediaType = mediaType,
+        pageIndex = pageIndex.toInt(),
+        scrollOffset = scrollOffset.toInt(),
+        ingestionState = ingestionState,
+        indexedPassages = indexedPassages.toInt(),
+        error = error,
+        categoryId = categoryId,
+        lastReadAt = lastReadAt,
+        suggestedCategoryId = suggestedCategoryId,
+        classificationConfidence = classificationConfidence,
+        sourceProvider = sourceProvider,
+        sourceLocator = sourceLocator,
+        remoteEtag = remoteEtag,
+        contentHash = contentHash,
+        fileSizeBytes = fileSizeBytes.toLong(),
+        cachedLocally = cachedLocally,
+        lastAccessedAt = lastAccessedAt,
+    )

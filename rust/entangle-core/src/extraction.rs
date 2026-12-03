@@ -35,14 +35,27 @@ pub(crate) fn visit_pdf_pages(
     let mapped = unsafe { memmap2::Mmap::map(&file)? };
     let options = lopdf::LoadOptions::with_filter(|id, object| {
         if let Ok(stream) = object.as_stream_mut() {
-            if stream
+            let subtype = stream
                 .dict
                 .get(b"Subtype")
                 .and_then(lopdf::Object::as_name)
-                .is_ok_and(|value| value == b"Image")
-            {
-                // Keep the referenced XObject and its dictionary. The text interpreter
-                // follows Do operations; image pixels must never become content operators.
+                .ok();
+            let obj_type = stream
+                .dict
+                .get(b"Type")
+                .and_then(lopdf::Object::as_name)
+                .ok();
+            let is_heavy_nontext = subtype.is_some_and(|v| {
+                matches!(
+                    v,
+                    b"Image" | b"Type1C" | b"CIDFontType0C" | b"OpenType" | b"XML"
+                )
+            }) || obj_type
+                .is_some_and(|v| matches!(v, b"Metadata" | b"EmbeddedFile" | b"Thumb"))
+                || stream.dict.has(b"Length1");
+            if is_heavy_nontext {
+                // Keep dictionary metadata; strip heavy image/font/metadata payloads so
+                // 100-300 MB textbooks do not exhaust memory during object graph loading.
                 stream.dict.remove(b"Filter");
                 stream.dict.remove(b"DecodeParms");
                 stream.set_content(vec![b' ']);

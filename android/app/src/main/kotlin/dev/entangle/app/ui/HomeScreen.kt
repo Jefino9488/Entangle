@@ -68,6 +68,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -76,11 +77,13 @@ import androidx.compose.ui.unit.dp
 import dev.entangle.app.core.AppState
 import dev.entangle.app.core.EntangleViewModel
 import dev.entangle.app.data.CbzMangaArchive
+import dev.entangle.app.data.DocumentCoverCache
 import dev.entangle.app.data.loadDocumentPreview
 import dev.entangle.app.domain.LibraryCategory
 import dev.entangle.app.domain.LibraryDocument
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -247,6 +250,17 @@ internal fun HomeScreen(
                                 else -> "$formatLabel · Indexing ${holdBook.indexedPassages} passages…"
                             }
                         Text(statusText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        val lifecycleParts =
+                            listOf(
+                                if (holdBook.isIndexed) "Indexed" else "Indexing",
+                                if (holdBook.isAvailableRemotely) "Cloud (${holdBook.sourceProvider.replace('_', ' ')})" else "Local only",
+                                if (holdBook.cachedLocally) "Cached locally" else "Offloaded",
+                            )
+                        Text(
+                            lifecycleParts.joinToString(" · "),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
                         holdBook.error?.let { msg ->
                             Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, maxLines = 3)
                         }
@@ -318,6 +332,47 @@ internal fun HomeScreen(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text("Index for Knowledge Graph")
+                    }
+                }
+                val anyCloudReady =
+                    state.cloudSettings.googleDriveConnected ||
+                        state.cloudSettings.s3Enabled ||
+                        state.cloudSettings.webDavEnabled
+                if (!holdBook.isAvailableRemotely && holdBook.cachedLocally && anyCloudReady) {
+                    OutlinedButton(
+                        onClick = {
+                            haptics.tap()
+                            viewModel.uploadDocumentToCloud(holdBook)
+                            holdBookId = null
+                        },
+                        enabled = !state.cloudBusy,
+                        modifier = Modifier.fillMaxWidth().testTag("uploadBookToCloudButton"),
+                    ) {
+                        Text("Upload to Cloud")
+                    }
+                } else if (holdBook.isAvailableRemotely && holdBook.cachedLocally && holdBook.isIndexed) {
+                    OutlinedButton(
+                        onClick = {
+                            haptics.tap()
+                            viewModel.offloadLocalDocument(holdBook)
+                            holdBookId = null
+                        },
+                        enabled = !state.cloudBusy,
+                        modifier = Modifier.fillMaxWidth().testTag("offloadLocalBookButton"),
+                    ) {
+                        Text("Offload local file (keep index)")
+                    }
+                } else if (holdBook.isAvailableRemotely && !holdBook.cachedLocally) {
+                    OutlinedButton(
+                        onClick = {
+                            haptics.tap()
+                            viewModel.hydrateRemoteDocument(holdBook)
+                            holdBookId = null
+                        },
+                        enabled = !state.cloudBusy,
+                        modifier = Modifier.fillMaxWidth().testTag("downloadRemoteBookButton"),
+                    ) {
+                        Text("Download PDF for offline reading")
                     }
                 }
                 if (confirmRemoveInSheet) {
@@ -876,22 +931,35 @@ internal fun BookCover(
     book: LibraryDocument,
     compactBadge: Boolean = false,
 ) {
-    val bitmap by produceState<Bitmap?>(null, book.id, book.localPath) {
-        if (book.mediaType == "application/pdf") {
-            value = covers.get(book.localPath) ?: coverSlots.withPermit {
-                covers.get(book.localPath) ?: try {
-                    loadDocumentPreview(book, 0, 280).bitmap?.also { covers.put(book.localPath, it) }
-                } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    null
-                }
-            }
-        } else if (book.mediaType in setOf("application/vnd.comicbook+zip", "application/x-cbz")) {
-            value = covers.get(book.localPath) ?: coverSlots.withPermit {
-                covers.get(book.localPath) ?: CbzMangaArchive.loadCoverBitmap(book.localPath)?.also {
-                    covers.put(book.localPath, it)
-                }
+    val context = LocalContext.current
+    val bitmap by produceState<Bitmap?>(null, book.id, book.cachedLocally) {
+        val coverStore = DocumentCoverCache(File(context.noBackupFilesDir, "covers"))
+        val cachedThumb = covers.get(book.id) ?: coverStore.load(book.id)?.also { covers.put(book.id, it) }
+        if (cachedThumb != null) {
+            value = cachedThumb
+        } else if (book.cachedLocally && File(book.localPath).isFile) {
+            if (book.mediaType == "application/pdf") {
+                value =
+                    coverSlots.withPermit {
+                        covers.get(book.id) ?: try {
+                            loadDocumentPreview(book, 0, 280).bitmap?.also {
+                                covers.put(book.id, it)
+                                coverStore.save(book.id, it)
+                            }
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+            } else if (book.mediaType in setOf("application/vnd.comicbook+zip", "application/x-cbz")) {
+                value =
+                    coverSlots.withPermit {
+                        covers.get(book.id) ?: CbzMangaArchive.loadCoverBitmap(book.localPath)?.also {
+                            covers.put(book.id, it)
+                            coverStore.save(book.id, it)
+                        }
+                    }
             }
         }
     }
@@ -960,6 +1028,20 @@ internal fun BookCover(
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White,
                     )
+                }
+                if (book.isAvailableRemotely) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (book.cachedLocally) Color(0xCC1E5631) else Color(0xCC243B55),
+                        modifier = Modifier.align(Alignment.BottomStart).padding(6.dp),
+                    ) {
+                        Text(
+                            if (book.cachedLocally) "Cloud ✓" else "Cloud",
+                            Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                        )
+                    }
                 }
             }
         }

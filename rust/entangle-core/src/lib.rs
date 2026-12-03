@@ -12,12 +12,14 @@ mod semantic;
 mod semantic_index;
 pub use semantic_index::{SemanticModel, SemanticPassage, SemanticProgress};
 mod terminology;
+mod vault;
 pub use concept_extraction::{
     domain_agnostic_stopwords, extract_keyphrases_legacy, extract_keyphrases_legacy_n,
     extract_keyphrases_upgraded, extract_keyphrases_upgraded_n, resolve_spans_for_candidate,
     BenchmarkKeyphrase,
 };
 pub use models::*;
+pub use vault::VaultRestoreReport;
 
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
 use std::cell::RefCell;
@@ -26,7 +28,7 @@ use std::path::Path;
 use std::time::Duration;
 use thiserror::Error;
 
-const CURRENT_SCHEMA_VERSION: i32 = 12;
+const CURRENT_SCHEMA_VERSION: i32 = 13;
 const PROCESSING_VERSION: &str = "entangle-keyphrases-v4";
 const ASSERTION_INDEX_VERSION: u32 = 2;
 const ASSERTION_PROCESSING_VERSION: &str = "entangle-assertions-v2";
@@ -174,6 +176,48 @@ impl Store {
             if version < 12 {
                 tx.execute_batch(include_str!("migration_v12.sql"))?;
             }
+            if version < 13 {
+                for (col, ddl) in [
+                    (
+                        "source_provider",
+                        "ALTER TABLE documents ADD COLUMN source_provider TEXT NOT NULL DEFAULT 'local'",
+                    ),
+                    (
+                        "source_locator",
+                        "ALTER TABLE documents ADD COLUMN source_locator TEXT",
+                    ),
+                    (
+                        "remote_etag",
+                        "ALTER TABLE documents ADD COLUMN remote_etag TEXT",
+                    ),
+                    (
+                        "content_hash",
+                        "ALTER TABLE documents ADD COLUMN content_hash TEXT",
+                    ),
+                    (
+                        "file_size_bytes",
+                        "ALTER TABLE documents ADD COLUMN file_size_bytes INTEGER NOT NULL DEFAULT 0",
+                    ),
+                    (
+                        "cached_locally",
+                        "ALTER TABLE documents ADD COLUMN cached_locally INTEGER NOT NULL DEFAULT 1 CHECK(cached_locally IN (0,1))",
+                    ),
+                    (
+                        "last_accessed_at",
+                        "ALTER TABLE documents ADD COLUMN last_accessed_at TEXT",
+                    ),
+                ] {
+                    let exists: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('documents') WHERE name=?1)",
+                        [col],
+                        |r| r.get(0),
+                    )?;
+                    if !exists {
+                        tx.execute(ddl, [])?;
+                    }
+                }
+                tx.execute_batch(include_str!("migration_v13.sql"))?;
+            }
             tx.commit()?;
         }
         connection.execute_batch(
@@ -315,9 +359,19 @@ impl Store {
                 "identity and title are required",
             ));
         }
-        if !Path::new(&document.local_path).is_file() {
+        let requires_local_file = document.source_provider == "local" || document.cached_locally;
+        if requires_local_file && !Path::new(&document.local_path).is_file() {
             return Err(CoreError::InvalidDocument("local file is missing"));
         }
+        let file_size_bytes = if document.file_size_bytes > 0 {
+            document.file_size_bytes
+        } else if Path::new(&document.local_path).is_file() {
+            std::fs::metadata(&document.local_path)
+                .map(|m| m.len())
+                .unwrap_or(0)
+        } else {
+            0
+        };
         let is_comic = matches!(
             document.media_type.as_str(),
             "application/vnd.comicbook+zip" | "application/x-cbz"
@@ -329,13 +383,19 @@ impl Store {
         };
         let tx = self.connection.transaction()?;
         tx.execute(
-            "INSERT INTO documents(id,title,local_path,media_type,ingestion_state) VALUES (?1,?2,?3,?4,?5)",
+            "INSERT INTO documents(id,title,local_path,media_type,ingestion_state,source_provider,source_locator,remote_etag,content_hash,file_size_bytes,cached_locally,last_accessed_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
             params![
                 document.id,
                 document.title,
                 document.local_path,
                 document.media_type,
-                initial_state
+                initial_state,
+                document.source_provider,
+                document.source_locator,
+                document.remote_etag,
+                document.content_hash,
+                file_size_bytes as i64,
+                i32::from(document.cached_locally),
             ],
         )?;
         tx.execute(
@@ -363,16 +423,103 @@ impl Store {
         Ok(())
     }
 
-    pub fn documents(&self) -> Result<Vec<Document>, CoreError> {
-        let mut statement = self.connection.prepare("SELECT d.id,d.title,d.local_path,d.media_type,r.page_index,r.scroll_offset,d.ingestion_state,d.indexed_passages,d.error,d.category_id,d.last_read_at,d.suggested_category_id,d.classification_confidence FROM documents d JOIN reading_positions r ON d.id=r.document_id ORDER BY d.imported_at DESC,d.id")?;
+    pub fn set_document_source(
+        &mut self,
+        id: &str,
+        source_provider: &str,
+        source_locator: Option<&str>,
+        remote_etag: Option<&str>,
+        content_hash: Option<&str>,
+        file_size_bytes: u64,
+    ) -> Result<(), CoreError> {
+        self.invalidate_caches();
+        if self.connection.execute(
+            "UPDATE documents SET source_provider=?2,source_locator=?3,remote_etag=?4,content_hash=coalesce(?5,content_hash),file_size_bytes=CASE WHEN ?6>0 THEN ?6 ELSE file_size_bytes END WHERE id=?1",
+            params![
+                id,
+                source_provider,
+                source_locator,
+                remote_etag,
+                content_hash,
+                file_size_bytes as i64,
+            ],
+        )? != 1
+        {
+            return Err(CoreError::InvalidDocument("document does not exist"));
+        }
+        Ok(())
+    }
+
+    pub fn set_document_cached(
+        &mut self,
+        id: &str,
+        local_path: Option<&str>,
+        cached_locally: bool,
+        file_size_bytes: Option<u64>,
+    ) -> Result<(), CoreError> {
+        self.invalidate_caches();
+        let existing = self.document(id)?;
+        let target_path = local_path.unwrap_or(&existing.local_path);
+        if cached_locally && !Path::new(target_path).is_file() {
+            return Err(CoreError::InvalidDocument("cached local file is missing"));
+        }
+        let resolved_size = file_size_bytes.unwrap_or_else(|| {
+            if cached_locally {
+                std::fs::metadata(target_path)
+                    .map(|m| m.len())
+                    .unwrap_or(existing.file_size_bytes)
+            } else {
+                existing.file_size_bytes
+            }
+        });
+        if cached_locally {
+            self.connection.execute(
+                "UPDATE documents SET local_path=?2,cached_locally=1,file_size_bytes=CASE WHEN ?3>0 THEN ?3 ELSE file_size_bytes END,last_accessed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?1",
+                params![id, target_path, resolved_size as i64],
+            )?;
+        } else {
+            self.connection.execute(
+                "UPDATE documents SET local_path=?2,cached_locally=0 WHERE id=?1",
+                params![id, target_path],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn touch_document_access(&self, id: &str) -> Result<(), CoreError> {
+        if self.connection.execute(
+            "UPDATE documents SET last_accessed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?1",
+            [id],
+        )? != 1
+        {
+            return Err(CoreError::InvalidDocument("document does not exist"));
+        }
+        Ok(())
+    }
+
+    pub fn evictable_cached_documents(&self) -> Result<Vec<Document>, CoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT d.id,d.title,d.local_path,d.media_type,r.page_index,r.scroll_offset,d.ingestion_state,d.indexed_passages,d.error,d.category_id,d.last_read_at,d.suggested_category_id,d.classification_confidence,d.source_provider,d.source_locator,d.remote_etag,d.content_hash,d.file_size_bytes,d.cached_locally,d.last_accessed_at \
+             FROM documents d JOIN reading_positions r ON d.id=r.document_id \
+             WHERE d.cached_locally=1 AND d.source_provider<>'local' AND d.source_locator IS NOT NULL AND d.ingestion_state IN ('ready','failed') \
+             ORDER BY coalesce(d.last_accessed_at,d.last_read_at,d.imported_at) ASC,d.id ASC",
+        )?;
         let items = statement
             .query_map([], document_row)?
             .collect::<Result<_, _>>()?;
         Ok(items)
     }
 
-    fn document(&self, id: &str) -> Result<Document, CoreError> {
-        self.connection.query_row("SELECT d.id,d.title,d.local_path,d.media_type,r.page_index,r.scroll_offset,d.ingestion_state,d.indexed_passages,d.error,d.category_id,d.last_read_at,d.suggested_category_id,d.classification_confidence FROM documents d JOIN reading_positions r ON d.id=r.document_id WHERE d.id=?1", [id], document_row).optional()?.ok_or(CoreError::InvalidDocument("document does not exist"))
+    pub fn documents(&self) -> Result<Vec<Document>, CoreError> {
+        let mut statement = self.connection.prepare("SELECT d.id,d.title,d.local_path,d.media_type,r.page_index,r.scroll_offset,d.ingestion_state,d.indexed_passages,d.error,d.category_id,d.last_read_at,d.suggested_category_id,d.classification_confidence,d.source_provider,d.source_locator,d.remote_etag,d.content_hash,d.file_size_bytes,d.cached_locally,d.last_accessed_at FROM documents d JOIN reading_positions r ON d.id=r.document_id ORDER BY d.imported_at DESC,d.id")?;
+        let items = statement
+            .query_map([], document_row)?
+            .collect::<Result<_, _>>()?;
+        Ok(items)
+    }
+
+    pub fn document(&self, id: &str) -> Result<Document, CoreError> {
+        self.connection.query_row("SELECT d.id,d.title,d.local_path,d.media_type,r.page_index,r.scroll_offset,d.ingestion_state,d.indexed_passages,d.error,d.category_id,d.last_read_at,d.suggested_category_id,d.classification_confidence,d.source_provider,d.source_locator,d.remote_etag,d.content_hash,d.file_size_bytes,d.cached_locally,d.last_accessed_at FROM documents d JOIN reading_positions r ON d.id=r.document_id WHERE d.id=?1", [id], document_row).optional()?.ok_or(CoreError::InvalidDocument("document does not exist"))
     }
 
     pub fn categories(&self) -> Result<Vec<Category>, CoreError> {
@@ -450,6 +597,7 @@ impl Store {
     pub fn pdf_extraction_cursor(&self, id: &str) -> Result<Option<(String, u32)>, CoreError> {
         Ok(self.connection.query_row(
             "SELECT local_path,pdf_next_page FROM documents WHERE id=?1 AND media_type='application/pdf'
+             AND cached_locally=1
              AND ingestion_state IN ('pending','extracting','indexing')
              AND ((pdf_page_count=0 AND indexed_passages=0) OR pdf_next_page<pdf_page_count)
              AND NOT EXISTS(SELECT 1 FROM extraction_queue WHERE document_id=?1)",
@@ -556,13 +704,18 @@ impl Store {
             let document = self.document(id)?;
             let mut pages = Vec::with_capacity(16);
             let mut cursor = first;
+            let mut pages_in_slice = 0u32;
             let result = extraction::visit_pdf_pages(&document, first, |page, total, text| {
                 pages.push(text);
-                if pages.len() == 16 || page == total {
+                pages_in_slice += 1;
+                if pages.len() == 16 || page == total || pages_in_slice >= 128 {
                     let progress =
                         self.stage_pdf_pages(id, cursor, total, &pages, "pdf-extract-0.12.1")?;
                     cursor = page;
                     pages.clear();
+                    if pages_in_slice >= 128 {
+                        return Ok(false);
+                    }
                     return Ok(progress.state == "extracting");
                 }
                 Ok(true)
@@ -593,6 +746,15 @@ impl Store {
             |r| r.get(0),
         )?;
         if queue_count == 0 && document.indexed_passages == 0 {
+            if !document.cached_locally || !Path::new(&document.local_path).is_file() {
+                return Err(CoreError::InvalidDocument(
+                    "source file must be cached locally before extraction",
+                ));
+            }
+            if document.media_type == "application/pdf" && self.pdf_extraction_cursor(id)?.is_some()
+            {
+                return self.progress(id);
+            }
             let changed = self.connection.execute(
                 "UPDATE documents SET ingestion_state='extracting',error=NULL WHERE id=?1 AND ingestion_state IN ('pending','extracting','indexing')",
                 [id],
@@ -2281,6 +2443,13 @@ fn document_row(r: &Row<'_>) -> rusqlite::Result<Document> {
         last_read_at: r.get(10)?,
         suggested_category_id: r.get(11)?,
         classification_confidence: r.get(12)?,
+        source_provider: r.get(13)?,
+        source_locator: r.get(14)?,
+        remote_etag: r.get(15)?,
+        content_hash: r.get(16)?,
+        file_size_bytes: r.get::<_, i64>(17)?.max(0) as u64,
+        cached_locally: r.get::<_, i32>(18)? != 0,
+        last_accessed_at: r.get(19)?,
     })
 }
 fn concept_row(r: &Row<'_>) -> rusqlite::Result<Concept> {
@@ -2725,15 +2894,7 @@ pub fn extract_passages_for_benchmark(
         title: path.into(),
         local_path: path.into(),
         media_type: media_type.into(),
-        page_index: 0,
-        scroll_offset: 0,
-        ingestion_state: "pending".into(),
-        indexed_passages: 0,
-        error: None,
-        category_id: None,
-        last_read_at: None,
-        suggested_category_id: None,
-        classification_confidence: 0.0,
+        ..Document::default()
     };
     Ok(extraction::extract(&document)?
         .into_iter()

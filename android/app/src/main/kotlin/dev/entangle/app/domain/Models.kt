@@ -14,6 +14,54 @@ data class LibraryDocument(
     val lastReadAt: String? = null,
     val suggestedCategoryId: String? = null,
     val classificationConfidence: Double = 0.0,
+    val sourceProvider: String = "local",
+    val sourceLocator: String? = null,
+    val remoteEtag: String? = null,
+    val contentHash: String? = null,
+    val fileSizeBytes: Long = 0L,
+    val cachedLocally: Boolean = true,
+    val lastAccessedAt: String? = null,
+) {
+    val isIndexed: Boolean get() = ingestionState == "ready"
+    val isAvailableRemotely: Boolean get() = sourceProvider != "local" && !sourceLocator.isNullOrBlank()
+    val isPdf: Boolean get() = mediaType == "application/pdf"
+}
+
+enum class CacheBudgetOption(
+    val label: String,
+    val maxBytes: Long,
+) {
+    MB_512("512 MB", 512L * 1024L * 1024L),
+    GB_1("1 GB", 1024L * 1024L * 1024L),
+    GB_2("2 GB", 2L * 1024L * 1024L * 1024L),
+    UNLIMITED("Unlimited", Long.MAX_VALUE),
+}
+
+data class CloudSettingsSummary(
+    val cacheBudget: CacheBudgetOption = CacheBudgetOption.GB_1,
+    val autoUploadToSourceProvider: Boolean = false,
+    val autoEvictAfterUpload: Boolean = false,
+    val remotePdfStreamingEnabled: Boolean = true,
+    val preferredSourceProvider: String = "google_drive",
+    val googleClientIdConfigured: Boolean = false,
+    val googleAccountEmail: String? = null,
+    val googleDriveConnected: Boolean = false,
+    val s3Enabled: Boolean = false,
+    val s3BucketSummary: String = "",
+    val webDavEnabled: Boolean = false,
+    val webDavSummary: String = "",
+    val vaultBackupTarget: String = "none",
+    val lastVaultBackupAt: String? = null,
+)
+
+data class RemoteCatalogEntry(
+    val provider: String,
+    val locator: String,
+    val name: String,
+    val sizeBytes: Long,
+    val etag: String? = null,
+    val modifiedAt: String? = null,
+    val mimeType: String? = null,
 )
 
 data class LibraryCategory(

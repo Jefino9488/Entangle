@@ -13,6 +13,40 @@ pub struct Document {
     pub last_read_at: Option<String>,
     pub suggested_category_id: Option<String>,
     pub classification_confidence: f64,
+    pub source_provider: String,
+    pub source_locator: Option<String>,
+    pub remote_etag: Option<String>,
+    pub content_hash: Option<String>,
+    pub file_size_bytes: u64,
+    pub cached_locally: bool,
+    pub last_accessed_at: Option<String>,
+}
+
+impl Default for Document {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            title: String::new(),
+            local_path: String::new(),
+            media_type: String::new(),
+            page_index: 0,
+            scroll_offset: 0,
+            ingestion_state: "pending".into(),
+            indexed_passages: 0,
+            error: None,
+            category_id: None,
+            last_read_at: None,
+            suggested_category_id: None,
+            classification_confidence: 0.0,
+            source_provider: "local".into(),
+            source_locator: None,
+            remote_etag: None,
+            content_hash: None,
+            file_size_bytes: 0,
+            cached_locally: true,
+            last_accessed_at: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
