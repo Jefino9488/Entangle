@@ -79,6 +79,9 @@ internal fun CloudLifecycleSheet(
             state.cloudNotice?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
             }
+            state.error?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
             Text("Local PDF Cache Budget", style = MaterialTheme.typography.titleSmall)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CacheBudgetOption.entries.forEach { option ->
@@ -208,6 +211,9 @@ internal fun GoogleDriveSheet(
             state.cloudNotice?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
             }
+            state.error?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
             if (!cloud.googleBuiltInClient) {
                 OutlinedTextField(
                     value = clientIdInput,
@@ -330,6 +336,9 @@ internal fun S3AndWebDavSheet(
             }
             state.cloudNotice?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            }
+            state.error?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
             if (tab == "s3") {
                 CloudSwitchRow(
@@ -510,6 +519,9 @@ internal fun KnowledgeVaultSheet(
             }
             state.cloudNotice?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            }
+            state.error?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
             OutlinedTextField(
                 value = passphrase,

@@ -2028,8 +2028,10 @@ class EntangleViewModel(
         mutableState.update { it.copy(cloudBusy = true, cloudNotice = initialNotice, error = null) }
         viewModelScope.launch {
             try {
+                var succeeded = false
                 handleErrors {
                     val result = action()
+                    succeeded = true
                     mutableState.update {
                         it.copy(
                             cloudNotice = result,
@@ -2037,6 +2039,9 @@ class EntangleViewModel(
                             localPdfCacheBytes = repository.localPdfCacheBytes(),
                         )
                     }
+                }
+                if (!succeeded) {
+                    mutableState.update { it.copy(cloudNotice = null) }
                 }
             } finally {
                 mutableState.update { it.copy(cloudBusy = false) }

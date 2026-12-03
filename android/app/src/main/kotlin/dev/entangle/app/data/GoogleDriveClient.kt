@@ -5,7 +5,11 @@ import android.net.Uri
 import androidx.browser.customtabs.CustomTabsIntent
 import dev.entangle.app.domain.RemoteCatalogEntry
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
@@ -16,9 +20,25 @@ import java.net.ServerSocket
 import java.net.URL
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.net.UnknownHostException
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
+
+internal object AppForegroundState {
+    private val resumed = MutableStateFlow(true)
+
+    fun setResumed(isResumed: Boolean) {
+        resumed.value = isResumed
+    }
+
+    suspend fun awaitResumed(timeoutMs: Long = 15_000L) {
+        if (resumed.value) return
+        withTimeoutOrNull(timeoutMs) {
+            resumed.first { it }
+        }
+    }
+}
 
 internal data class PkceSession(
     val codeVerifier: String,
@@ -94,6 +114,8 @@ internal class GoogleDriveClient(
                 }
 
                 val code = awaitLoopbackAuthCode(server, pkce.state)
+                // Wait for Entangle to return to foreground so MIUI/Android restores DNS/network.
+                AppForegroundState.awaitResumed(timeoutMs = 15_000L)
                 exchangeCodeForTokens(resolvedId, resolvedSecret, code, pkce)
             }
         }
@@ -117,7 +139,7 @@ internal class GoogleDriveClient(
                 fields["client_secret"] = clientSecret
             }
             val body = formEncode(fields)
-            val json = postForm(TOKEN_ENDPOINT, body)
+            val json = postFormWithForegroundRetry(TOKEN_ENDPOINT, body)
             val accessToken = json.getString("access_token")
             val refreshToken = json.optString("refresh_token").takeIf { it.isNotBlank() }
             val expiresIn = json.optLong("expires_in", 3600L)
@@ -126,6 +148,23 @@ internal class GoogleDriveClient(
             prefs.saveGoogleTokens(accessToken, refreshToken, expiresAt, email)
             email ?: "Connected Google Account"
         }
+
+    private suspend fun postFormWithForegroundRetry(
+        endpoint: String,
+        body: String,
+    ): JSONObject {
+        var lastError: UnknownHostException? = null
+        repeat(8) { attempt ->
+            try {
+                return postForm(endpoint, body)
+            } catch (dnsError: UnknownHostException) {
+                lastError = dnsError
+                AppForegroundState.awaitResumed(timeoutMs = 3_000L)
+                delay(400L * (attempt + 1).coerceAtMost(4))
+            }
+        }
+        throw lastError ?: IOException("Unable to reach Google OAuth server.")
+    }
 
     override suspend fun uploadFile(
         remoteName: String,
@@ -484,30 +523,49 @@ internal class GoogleDriveClient(
         server: ServerSocket,
         expectedState: String,
     ): String {
-        server.accept().use { socket ->
-            val reader = socket.getInputStream().bufferedReader()
-            val requestLine = reader.readLine() ?: throw IOException("Empty OAuth redirect response.")
-            val pathWithQuery = requestLine.split(" ").getOrNull(1) ?: "/"
-            val parsed = parseOAuthRedirectQuery(pathWithQuery.substringAfter('?', ""))
-            val html =
-                if (parsed.error != null) {
-                    "<html><body><h3>Entangle sign-in cancelled</h3><p>${parsed.error}</p></body></html>"
-                } else {
-                    "<html><body><h3>Signed in to Entangle</h3><p>You can close this tab and return to Entangle.</p></body></html>"
+        repeat(10) {
+            server.accept().use { socket ->
+                val reader = socket.getInputStream().bufferedReader()
+                val requestLine = reader.readLine()
+                if (requestLine.isNullOrBlank()) {
+                    return@use
                 }
-            val response =
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${html.toByteArray().size}\r\nConnection: close\r\n\r\n$html"
-            socket.getOutputStream().write(response.toByteArray(Charsets.UTF_8))
-            socket.getOutputStream().flush()
+                val pathWithQuery = requestLine.split(" ").getOrNull(1) ?: "/"
+                val pathOnly = pathWithQuery.substringBefore('?')
+                if (pathOnly != "/oauth2redirect") {
+                    val empty = "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"
+                    socket.getOutputStream().write(empty.toByteArray(Charsets.UTF_8))
+                    socket.getOutputStream().flush()
+                    return@use
+                }
+                val parsed = parseOAuthRedirectQuery(pathWithQuery.substringAfter('?', ""))
+                val html =
+                    if (parsed.error != null) {
+                        "<html><body><h3>Entangle sign-in cancelled</h3><p>${parsed.error}</p>" +
+                            "<p><a href=\"entangle://oauth-return\">Return to Entangle</a></p>" +
+                            "<script>window.location.replace('entangle://oauth-return');</script></body></html>"
+                    } else {
+                        "<html><body><h3>Signed in to Entangle</h3><p>Returning to Entangle…</p>" +
+                            "<p><a href=\"entangle://oauth-return\">Return to Entangle</a></p>" +
+                            "<script>window.location.replace('entangle://oauth-return');</script></body></html>"
+                    }
+                val htmlBytes = html.toByteArray(Charsets.UTF_8)
+                val response =
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${htmlBytes.size}\r\nConnection: close\r\n\r\n"
+                socket.getOutputStream().write(response.toByteArray(Charsets.UTF_8))
+                socket.getOutputStream().write(htmlBytes)
+                socket.getOutputStream().flush()
 
-            if (parsed.error != null) {
-                throw IOException("Google sign-in failed: ${parsed.error}")
+                if (parsed.error != null) {
+                    throw IOException("Google sign-in failed: ${parsed.error}")
+                }
+                if (parsed.state != expectedState) {
+                    throw IOException("OAuth state mismatch during sign-in.")
+                }
+                return parsed.code ?: throw IOException("No authorization code received.")
             }
-            if (parsed.state != expectedState) {
-                throw IOException("OAuth state mismatch during sign-in.")
-            }
-            return parsed.code ?: throw IOException("No authorization code received.")
         }
+        throw IOException("Timed out waiting for Google OAuth redirect.")
     }
 
     private fun fetchUserEmail(accessToken: String): String? =
