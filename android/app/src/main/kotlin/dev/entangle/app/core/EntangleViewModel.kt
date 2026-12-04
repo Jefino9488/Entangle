@@ -22,6 +22,7 @@ import dev.entangle.app.data.LocalModelInfo
 import dev.entangle.app.data.OpenRouterConnector
 import dev.entangle.app.data.OpenRouterPreferences
 import dev.entangle.app.data.PdfPassageBounds
+import dev.entangle.app.data.PdfRendererGate
 import dev.entangle.app.data.ReadingPreferences
 import dev.entangle.app.data.ReviewRequestException
 import dev.entangle.app.data.SemanticIndexWorker
@@ -83,6 +84,8 @@ data class AppState(
     val documents: List<LibraryDocument> = emptyList(),
     val selectedDocument: LibraryDocument? = null,
     val preview: DocumentPreview? = null,
+    val pdfFallbackDocumentId: String? = null,
+    val pdfFallbackPageCount: Int = 1,
     val loading: Boolean = true,
     val importing: Boolean = false,
     val previewLoading: Boolean = false,
@@ -520,30 +523,68 @@ class EntangleViewModel(
                         }
                     val pagePassages =
                         if (document.mediaType == "application/pdf") {
-                            repository.passages(document.id, document.pageIndex + 1).also { passages ->
-                                val current = mutableState.value.selectedDocument
-                                if (current?.id == document.id && current.pageIndex == document.pageIndex) {
-                                    mutableState.update { it.copy(passages = passages) }
-                                }
-                            }
+                            repository.passages(document.id, document.pageIndex + 1)
                         } else {
                             emptyList()
                         }
+                    val fallbackCount =
+                        if (document.mediaType == "application/pdf" &&
+                            !document.cachedLocally &&
+                            mutableState.value.pdfFallbackDocumentId != document.id
+                        ) {
+                            val sectionMax = mutableState.value.sections.maxOfOrNull { it.pageNumber ?: 0 } ?: 0
+                            val passageMax = repository.passages(document.id).maxOfOrNull { it.pageNumber ?: 0 } ?: 0
+                            maxOf(sectionMax, passageMax, document.pageIndex + 1).coerceAtLeast(1)
+                        } else {
+                            null
+                        }
+                    val currentBeforeBounds = mutableState.value.selectedDocument
+                    if (currentBeforeBounds?.id == document.id && currentBeforeBounds.pageIndex == document.pageIndex) {
+                        mutableState.update { state ->
+                            state.copy(
+                                passageLinks = links,
+                                passages = if (document.mediaType == "application/pdf") pagePassages else state.passages,
+                                pdfFallbackDocumentId = if (fallbackCount != null) document.id else state.pdfFallbackDocumentId,
+                                pdfFallbackPageCount = fallbackCount ?: state.pdfFallbackPageCount,
+                            )
+                        }
+                    }
+                    val previewReady =
+                        mutableState.value.preview?.let {
+                            it.pageIndex == document.pageIndex && it.bitmap != null
+                        } == true
                     val bounds =
-                        if (document.mediaType == "application/pdf") {
-                            loadPdfPassageBounds(document, pagePassages) { doc ->
-                                repository.openPdfDescriptor(doc)
-                            }
+                        if (document.mediaType == "application/pdf" &&
+                            pagePassages.isNotEmpty() &&
+                            (document.cachedLocally || previewReady)
+                        ) {
+                            computePdfBoundsSafely(document, pagePassages)
                         } else {
                             emptyList()
                         }
                     val current = mutableState.value.selectedDocument
                     if (current?.id == document.id && current.pageIndex == document.pageIndex) {
-                        mutableState.update { it.copy(passageLinks = links, pdfPassageBounds = bounds) }
+                        mutableState.update { it.copy(pdfPassageBounds = bounds) }
                     }
                 }
             }
     }
+
+    private suspend fun computePdfBoundsSafely(
+        document: LibraryDocument,
+        pagePassages: List<SourcePassage>,
+    ): List<PdfPassageBounds> =
+        try {
+            PdfRendererGate.withReaderPriority {
+                loadPdfPassageBounds(document, pagePassages) { doc ->
+                    repository.openPdfDescriptor(doc)
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            emptyList()
+        }
 
     fun updateOpenRouter(settings: OpenRouterSettings) {
         val selected = mutableState.value.openRouterModels.find { it.id == settings.modelId }
@@ -865,7 +906,14 @@ class EntangleViewModel(
             if (Build.VERSION.SDK_INT < 35) {
                 WordLookupState(loading = false, notice = "Open Text view to look up words on this Android version.")
             } else {
-                val term = loadPdfWord(document, point.x, point.y) { doc -> repository.openPdfDescriptor(doc) }
+                val term =
+                    PdfRendererGate.withReaderPriority {
+                        loadPdfWord(
+                            document,
+                            point.x,
+                            point.y,
+                        ) { doc -> repository.openPdfDescriptor(doc) }
+                    }
                 if (term == null) {
                     WordLookupState(loading = false, notice = "Hold directly on a printed word. Scanned pages need selectable text.")
                 } else {
@@ -1036,7 +1084,11 @@ class EntangleViewModel(
         val document = mutableState.value.selectedDocument ?: return
         val count =
             when (document.mediaType) {
-                "application/pdf" -> mutableState.value.preview?.pageCount ?: 1
+                "application/pdf" ->
+                    maxOf(
+                        mutableState.value.preview?.pageCount ?: 1,
+                        if (mutableState.value.pdfFallbackDocumentId == document.id) mutableState.value.pdfFallbackPageCount else 1,
+                    )
                 "application/vnd.comicbook+zip", "application/x-cbz" ->
                     CbzMangaArchive.listEntries(document.localPath).size.coerceAtLeast(1)
                 else ->
@@ -1602,15 +1654,49 @@ class EntangleViewModel(
             mutableState.update { it.copy(preview = null, previewLoading = false) }
             return
         }
-        previewJob?.cancel()
-        mutableState.update { it.copy(previewLoading = true, error = null) }
+        mutableState.update {
+            it.copy(
+                preview = if (document.cachedLocally) it.preview else null,
+                previewLoading = true,
+                error = null,
+            )
+        }
         previewJob =
             viewModelScope.launch {
-                handleErrors {
+                try {
                     val preview = repository.loadCloudPreviewWithFallback(document, document.pageIndex)
-                    mutableState.update { it.copy(preview = preview, localPdfCacheBytes = repository.localPdfCacheBytes()) }
+                    val current = mutableState.value.selectedDocument
+                    if (current?.id == document.id && current.pageIndex == document.pageIndex) {
+                        mutableState.update { it.copy(preview = preview, localPdfCacheBytes = repository.localPdfCacheBytes()) }
+                        if (!document.cachedLocally &&
+                            mutableState.value.pdfPassageBounds.isEmpty() &&
+                            mutableState.value.passages.isNotEmpty()
+                        ) {
+                            val bounds = computePdfBoundsSafely(document, mutableState.value.passages)
+                            val afterBounds = mutableState.value.selectedDocument
+                            if (afterBounds?.id == document.id && afterBounds.pageIndex == document.pageIndex) {
+                                mutableState.update { it.copy(pdfPassageBounds = bounds) }
+                            }
+                        }
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    val current = mutableState.value.selectedDocument
+                    if (current?.id == document.id && current.pageIndex == document.pageIndex) {
+                        val hasOfflinePassages = mutableState.value.passages.isNotEmpty() || document.indexedPassages > 0
+                        if (!document.cachedLocally && document.isAvailableRemotely && hasOfflinePassages) {
+                            mutableState.update { it.copy(preview = null) }
+                        } else {
+                            mutableState.update { it.copy(preview = null, error = error.localizedMessage ?: "Could not render document.") }
+                        }
+                    }
+                } finally {
+                    val current = mutableState.value.selectedDocument
+                    if (current?.id == document.id && current.pageIndex == document.pageIndex) {
+                        mutableState.update { it.copy(previewLoading = false) }
+                    }
                 }
-                mutableState.update { it.copy(previewLoading = false) }
             }
     }
 

@@ -128,8 +128,8 @@ internal class DiskBlockRangeCache(
     }
 
     companion object {
-        const val DEFAULT_BLOCK_SIZE_BYTES: Int = 128 * 1024
-        const val DEFAULT_MAX_CACHE_BYTES: Long = 32L * 1024L * 1024L
+        const val DEFAULT_BLOCK_SIZE_BYTES: Int = 512 * 1024
+        const val DEFAULT_MAX_CACHE_BYTES: Long = 64L * 1024L * 1024L
     }
 }
 
@@ -148,6 +148,9 @@ internal class RemoteRangeProxyCallback(
     ): Int =
         try {
             blockCache.read(documentId, offset, size, totalSize, data, fetcher)
+        } catch (error: RangeUnsupportedException) {
+            PdfSourceOpener.markRangeUnsupported(documentId)
+            throw ErrnoException("onRead", OsConstants.EIO, error)
         } catch (error: Exception) {
             throw ErrnoException("onRead", OsConstants.EIO, error)
         }
@@ -160,6 +163,13 @@ internal object PdfSourceOpener {
         HandlerThread("entangle-range-proxy").apply { start() }
     }
     private val proxyHandler: Handler by lazy { Handler(proxyThread.looper) }
+    private val rangeUnsupportedDocIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    fun markRangeUnsupported(documentId: String) {
+        rangeUnsupportedDocIds.add(documentId)
+    }
+
+    fun consumeRangeUnsupported(documentId: String): Boolean = rangeUnsupportedDocIds.remove(documentId)
 
     fun openSeekableDescriptor(
         context: Context,
@@ -167,6 +177,7 @@ internal object PdfSourceOpener {
         blockCache: DiskBlockRangeCache,
         fetcherProvider: ((LibraryDocument) -> RemoteByteRangeFetcher?)?,
     ): ParcelFileDescriptor {
+        rangeUnsupportedDocIds.remove(document.id)
         val localFile = File(document.localPath)
         if (localFile.isFile && localFile.length() > 0L) {
             return ParcelFileDescriptor.open(localFile, ParcelFileDescriptor.MODE_READ_ONLY)

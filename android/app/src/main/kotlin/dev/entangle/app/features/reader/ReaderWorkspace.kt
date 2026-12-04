@@ -202,7 +202,11 @@ fun ReaderWorkspace(
     val currentPassage = passages.find { it.id == state.selectedPassage?.id } ?: passages.firstOrNull()
     val count =
         when {
-            pdf -> state.preview?.pageCount ?: 1
+            pdf ->
+                maxOf(
+                    state.preview?.pageCount ?: 1,
+                    if (state.pdfFallbackDocumentId == document.id) state.pdfFallbackPageCount else 1,
+                )
             isComic -> comicEntries.size.coerceAtLeast(1)
             else -> state.passages.size.coerceAtLeast(1)
         }
@@ -221,8 +225,9 @@ fun ReaderWorkspace(
     var neighbors by remember(document.id, document.cachedLocally) { mutableStateOf<Map<Int, Bitmap>>(emptyMap()) }
     LaunchedEffect(document.id, document.cachedLocally, document.pageIndex, showPageImage, fold, count) {
         val wanted = listOf(document.pageIndex + 1, document.pageIndex - 1).filter { it in 0 until count }
-        neighbors = if (pdf && showPageImage && fold) neighbors.filterKeys { it in wanted || it == document.pageIndex } else emptyMap()
-        if (pdf && showPageImage && fold) {
+        val canPrefetch = pdf && showPageImage && fold && document.cachedLocally
+        neighbors = if (canPrefetch) neighbors.filterKeys { it in wanted || it == document.pageIndex } else emptyMap()
+        if (canPrefetch) {
             for (page in wanted) {
                 if (page in neighbors) continue
                 val adjacent =
@@ -359,7 +364,10 @@ fun ReaderWorkspace(
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else if (pdf && showPageImage) {
-                    val bitmap = state.preview?.bitmap
+                    val bitmap =
+                        state.preview?.bitmap?.takeIf {
+                            document.cachedLocally || state.preview?.pageIndex == document.pageIndex
+                        }
                     val pageReady = !state.previewLoading && state.preview?.pageIndex == document.pageIndex
                     if (bitmap != null) {
                         key(document.id) {
@@ -382,20 +390,64 @@ fun ReaderWorkspace(
                             )
                         }
                     } else if (passages.isNotEmpty()) {
-                        key(document.id, document.pageIndex) {
-                            ReaderContent(
-                                state,
-                                passages,
-                                false,
-                                panel != null || state.wordLookup != null,
-                                onPositionChange,
-                                onSelectPassage,
-                                onPassageRelations,
-                                onSaveAnnotation,
-                                Modifier.fillMaxSize(),
-                                onTextWord,
-                                onStartTts,
-                            )
+                        Column(Modifier.fillMaxSize()) {
+                            if (!state.previewLoading && !document.cachedLocally && document.isAvailableRemotely) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                                    shape = RoundedCornerShape(10.dp),
+                                ) {
+                                    Row(
+                                        Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            "Cloud PDF · Offline text view (double-tap text for connections)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        TextButton(onClick = { onHydrateBook(document) }) { Text("Download") }
+                                    }
+                                }
+                            }
+                            key(document.id, document.pageIndex) {
+                                ReaderContent(
+                                    state,
+                                    passages,
+                                    false,
+                                    panel != null || state.wordLookup != null,
+                                    onPositionChange,
+                                    onSelectPassage,
+                                    onPassageRelations,
+                                    onSaveAnnotation,
+                                    Modifier.weight(1f).fillMaxWidth(),
+                                    onTextWord,
+                                    onStartTts,
+                                )
+                            }
+                        }
+                    } else if (!state.previewLoading && !document.cachedLocally && document.isAvailableRemotely) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                        ) {
+                            Column(
+                                Modifier.padding(18.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Text(
+                                    "Page ${document.pageIndex + 1} is stored in Cloud.",
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                                Text(
+                                    "Connect to stream original PDF pages, or download the book for full offline visual reading.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                TextButton(onClick = { onHydrateBook(document) }) { Text("Download offline") }
+                            }
                         }
                     }
                     if (state.previewLoading) {
@@ -423,26 +475,6 @@ fun ReaderWorkspace(
                                     },
                                     style = MaterialTheme.typography.labelMedium,
                                 )
-                            }
-                        }
-                    }
-                    if (!state.previewLoading && bitmap == null && !document.cachedLocally && document.isAvailableRemotely) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
-                        ) {
-                            Row(
-                                Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Text(
-                                    "Original PDF is stored in Cloud.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                                TextButton(onClick = { onHydrateBook(document) }) { Text("Download offline") }
                             }
                         }
                     }

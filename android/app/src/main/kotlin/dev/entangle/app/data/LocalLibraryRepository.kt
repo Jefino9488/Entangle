@@ -47,6 +47,7 @@ import dev.entangle.app.domain.ScoreBreakdown
 import dev.entangle.app.domain.SourceLocation
 import dev.entangle.app.domain.SourcePassage
 import dev.entangle.app.domain.TerminologyMapping
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -98,6 +99,8 @@ class LocalLibraryRepository internal constructor(
     }
 
     internal val cloudPreferences: CloudPreferences by lazy { CloudPreferences(context) }
+
+    private val ingestionMutex = Mutex()
 
     internal val coverCache: DocumentCoverCache by lazy {
         DocumentCoverCache(File(context.noBackupFilesDir, "covers"))
@@ -353,14 +356,16 @@ class LocalLibraryRepository internal constructor(
 
     override suspend fun processDocument(id: String) =
         withContext(Dispatchers.IO) {
-            val cursor = if (Build.VERSION.SDK_INT >= 35) engine.pdfExtractionCursor(id) else null
-            val progress =
-                if (Build.VERSION.SDK_INT >= 35 && cursor != null) {
-                    stagePdfText(engine, id, cursor)
-                } else {
-                    engine.processDocument(id, 64u)
-                }
-            DocumentIngestionProgress(progress.state, progress.processed.toInt(), progress.total.toInt(), progress.error)
+            ingestionMutex.withLock {
+                val cursor = if (Build.VERSION.SDK_INT >= 35) engine.pdfExtractionCursor(id) else null
+                val progress =
+                    if (Build.VERSION.SDK_INT >= 35 && cursor != null) {
+                        stagePdfText(engine, id, cursor)
+                    } else {
+                        engine.processDocument(id, 64u)
+                    }
+                DocumentIngestionProgress(progress.state, progress.processed.toInt(), progress.total.toInt(), progress.error)
+            }
         }
 
     suspend fun setPaused(
@@ -575,13 +580,19 @@ class LocalLibraryRepository internal constructor(
     ): DocumentPreview =
         withContext(Dispatchers.IO) {
             try {
-                loadDocumentPreview(document, pageIndex, targetWidth) { doc ->
-                    cloudCoordinator.openSeekablePdfDescriptor(doc)
+                PdfRendererGate.withReaderPriority {
+                    loadDocumentPreview(document, pageIndex, targetWidth) { doc ->
+                        cloudCoordinator.openSeekablePdfDescriptor(doc)
+                    }
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (error: Exception) {
-                if (document.isAvailableRemotely && !document.cachedLocally) {
+                if (document.isAvailableRemotely && !document.cachedLocally && PdfSourceOpener.consumeRangeUnsupported(document.id)) {
                     val hydrated = cloudCoordinator.hydrateToLocalCache(document)
-                    loadDocumentPreview(hydrated, pageIndex, targetWidth)
+                    PdfRendererGate.withReaderPriority {
+                        loadDocumentPreview(hydrated, pageIndex, targetWidth)
+                    }
                 } else {
                     throw error
                 }

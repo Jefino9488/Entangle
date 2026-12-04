@@ -21,19 +21,22 @@ internal suspend fun stagePdfText(
 ): IngestionProgress {
     val first = cursor.nextPage.toInt()
     return try {
-        ParcelFileDescriptor.open(File(cursor.localPath), ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
-            PdfRenderer(descriptor).use { renderer ->
-                require(renderer.pageCount > first) { "This PDF has no remaining pages." }
-                val pages = mutableListOf<String>()
-                for (index in first until minOf(first + 16, renderer.pageCount)) {
+        PdfRendererGate.withBackgroundLock {
+            ParcelFileDescriptor.open(File(cursor.localPath), ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
+                PdfRenderer(descriptor).use { renderer ->
+                    require(renderer.pageCount > first) { "This PDF has no remaining pages." }
+                    val pages = mutableListOf<String>()
+                    for (index in first until minOf(first + 4, renderer.pageCount)) {
+                        currentCoroutineContext().ensureActive()
+                        if (index > first && PdfRendererGate.isReaderWaiting()) break
+                        pages +=
+                            renderer.openPage(index).use { page ->
+                                page.textContents.joinToString("\n\n") { it.text }
+                            }
+                    }
                     currentCoroutineContext().ensureActive()
-                    pages +=
-                        renderer.openPage(index).use { page ->
-                            page.textContents.joinToString("\n\n") { it.text }
-                        }
+                    engine.stagePdfPages(id, cursor.nextPage, renderer.pageCount.toUInt(), pages)
                 }
-                currentCoroutineContext().ensureActive()
-                engine.stagePdfPages(id, cursor.nextPage, renderer.pageCount.toUInt(), pages)
             }
         }
     } catch (cancelled: CancellationException) {
