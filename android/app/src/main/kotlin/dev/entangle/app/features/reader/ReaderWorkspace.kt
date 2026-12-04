@@ -1,6 +1,5 @@
 package dev.entangle.app.features.reader
 
-import android.graphics.Bitmap
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
@@ -96,7 +95,6 @@ import dev.entangle.app.domain.TtsState
 import dev.entangle.app.features.references.ReferencePanel
 import dev.entangle.app.features.references.ReferenceReadingPane
 import dev.entangle.app.ui.rememberEntangleHaptics
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -222,26 +220,7 @@ fun ReaderWorkspace(
             onPageChange(document.pageIndex + direction)
         }
     }
-    var neighbors by remember(document.id, document.cachedLocally) { mutableStateOf<Map<Int, Bitmap>>(emptyMap()) }
-    LaunchedEffect(document.id, document.cachedLocally, document.pageIndex, showPageImage, fold, count) {
-        val wanted = listOf(document.pageIndex + 1, document.pageIndex - 1).filter { it in 0 until count }
-        val canPrefetch = pdf && showPageImage && fold && document.cachedLocally
-        neighbors = if (canPrefetch) neighbors.filterKeys { it in wanted || it == document.pageIndex } else emptyMap()
-        if (canPrefetch) {
-            for (page in wanted) {
-                if (page in neighbors) continue
-                val adjacent =
-                    try {
-                        loadPdfPage(document, page, 860).bitmap
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        null
-                    }
-                if (adjacent != null) neighbors = neighbors + (page to adjacent)
-            }
-        }
-    }
+    val neighbors = if (pdf && showPageImage && fold) state.windowNeighbors else emptyMap()
     val bottomDockPadding = if (state.bottomReader != null) 74.dp else 0.dp
     Box(Modifier.fillMaxSize().testTag("readerWorkspace")) {
         Column(Modifier.fillMaxSize().padding(bottom = bottomDockPadding)) {

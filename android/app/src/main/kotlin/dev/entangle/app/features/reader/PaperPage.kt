@@ -244,8 +244,8 @@ internal fun PaperPage(
                             val match =
                                 passageBounds.firstOrNull { passage ->
                                     passage.bounds.any { rect ->
-                                        normalized.x in (rect.left - 0.005f)..(rect.right + 0.005f) &&
-                                            normalized.y in (rect.top - 0.004f)..(rect.bottom + 0.004f)
+                                        normalized.x in (rect.left - 0.014f)..(rect.right + 0.014f) &&
+                                            normalized.y in (rect.top - 0.012f)..(rect.bottom + 0.012f)
                                     }
                                 }
                             if (match != null) {
@@ -272,16 +272,19 @@ internal fun PaperPage(
                 val left = (size.width - width) / 2f
                 val top = (size.height - height) / 2f
                 if (showConnections && ready) {
+                    val strokePx = 1.4.dp.toPx()
+                    val dashPx = floatArrayOf(1.6.dp.toPx(), 3.dp.toPx())
+                    val yPadPx = 1.5.dp.toPx()
                     bounds.filter { it.passageId in linkedPassages }.forEach { passage ->
                         passage.bounds.forEach { rect ->
-                            val y = top + rect.bottom * height + 1.2f
+                            val y = top + rect.bottom * height + yPadPx
                             drawLine(
-                                Color(0xFF687C57),
+                                Color(0xFF567442),
                                 Offset(left + rect.left * width, y),
                                 Offset(left + rect.right * width, y),
-                                strokeWidth = 1.3f,
+                                strokeWidth = strokePx,
                                 cap = StrokeCap.Round,
-                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(1.2f, 3.2f)),
+                                pathEffect = PathEffect.dashPathEffect(dashPx),
                             )
                         }
                     }

@@ -76,23 +76,28 @@ suspend fun loadPdfPassageBounds(
         descriptor.use { pfd ->
             PdfRenderer(pfd).use { renderer ->
                 renderer.openPage(document.pageIndex.coerceIn(0, renderer.pageCount - 1)).use { page ->
+                    fun searchRectangles(query: String): List<RectF> =
+                        page.searchText(query).flatMap { it.bounds }.map { rect ->
+                            RectF(
+                                rect.left / page.width,
+                                rect.top / page.height,
+                                rect.right / page.width,
+                                rect.bottom / page.height,
+                            )
+                        }
                     passages.map { passage ->
                         val lines =
                             passage.text
                                 .lines()
-                                .map { it.trim().trimStart('•', '○', ' ', '\t') }
-                                .filter { it.length >= 8 }
+                                .map { it.trim().trimStart('•', '○', '-', ' ', '\t') }
+                                .filter { it.length >= 6 }
                                 .distinct()
+                        val directRects = lines.flatMap(::searchRectangles)
                         val rectangles =
-                            lines.flatMap { line ->
-                                page.searchText(line).flatMap { it.bounds }.map { rect ->
-                                    RectF(
-                                        rect.left / page.width,
-                                        rect.top / page.height,
-                                        rect.right / page.width,
-                                        rect.bottom / page.height,
-                                    )
-                                }
+                            if (directRects.isNotEmpty()) {
+                                directRects
+                            } else {
+                                fallbackSearchPhrases(passage.text).flatMap(::searchRectangles)
                             }
                         PdfPassageBounds(passage.id, rectangles)
                     }
@@ -100,6 +105,26 @@ suspend fun loadPdfPassageBounds(
             }
         }
     }
+
+private fun fallbackSearchPhrases(text: String): List<String> {
+    val words =
+        text
+            .replace("-\n", "")
+            .replace("\n", " ")
+            .trim()
+            .split(Regex("\\s+"))
+            .filter { it.isNotBlank() }
+    if (words.size < 3) return listOfNotNull(words.joinToString(" ").takeIf { it.length >= 6 })
+    val anchors = linkedSetOf<String>()
+    val step = maxOf(1, words.size / 4)
+    var index = 0
+    while (index < words.size && anchors.size < 5) {
+        val slice = words.subList(index, minOf(index + 4, words.size)).joinToString(" ")
+        if (slice.length >= 8) anchors.add(slice)
+        index += step
+    }
+    return anchors.toList()
+}
 
 /** One bounded PDF bitmap or a temporary text preview while native extraction runs. */
 suspend fun loadDocumentPreview(

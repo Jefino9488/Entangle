@@ -107,7 +107,8 @@ class LocalLibraryRepository internal constructor(
     }
 
     internal val rangeBlockCache: DiskBlockRangeCache by lazy {
-        DiskBlockRangeCache(File(context.cacheDir, "range_blocks"))
+        File(context.cacheDir, "range_blocks").takeIf { it.exists() }?.deleteRecursively()
+        DiskBlockRangeCache(File(context.cacheDir, "range_blocks_v2"))
     }
 
     internal val cloudCoordinator: CloudLifecycleCoordinator by lazy {

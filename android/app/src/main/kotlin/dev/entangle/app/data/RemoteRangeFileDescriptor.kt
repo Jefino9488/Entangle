@@ -34,8 +34,12 @@ internal class DiskBlockRangeCache(
     private val rootDir: File,
     val blockSizeBytes: Int = DEFAULT_BLOCK_SIZE_BYTES,
     private val maxTotalBytes: Long = DEFAULT_MAX_CACHE_BYTES,
+    private val maxMemoryBytes: Long = DEFAULT_MAX_MEMORY_BYTES,
 ) {
     private val lock = Any()
+    private val memoryCache =
+        object : LinkedHashMap<String, ByteArray>(32, 0.75f, true) {}
+    private var currentMemoryBytes: Long = 0L
 
     fun read(
         documentId: String,
@@ -68,6 +72,15 @@ internal class DiskBlockRangeCache(
 
     fun clearDocument(documentId: String) {
         synchronized(lock) {
+            val prefix = "$documentId/"
+            val iterator = memoryCache.entries.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next()
+                if (entry.key.startsWith(prefix)) {
+                    currentMemoryBytes -= entry.value.size
+                    iterator.remove()
+                }
+            }
             File(rootDir, documentId).deleteRecursively()
         }
     }
@@ -75,6 +88,23 @@ internal class DiskBlockRangeCache(
     fun totalBytes(): Long {
         synchronized(lock) {
             return rootDir.walkTopDown().filter { it.isFile && !it.name.endsWith(".part") }.sumOf { it.length() }
+        }
+    }
+
+    private fun putMemoryLocked(
+        cacheKey: String,
+        bytes: ByteArray,
+    ) {
+        if (maxMemoryBytes <= 0L || bytes.size > maxMemoryBytes) return
+        val existing = memoryCache.remove(cacheKey)
+        if (existing != null) currentMemoryBytes -= existing.size
+        memoryCache[cacheKey] = bytes
+        currentMemoryBytes += bytes.size
+        val iterator = memoryCache.entries.iterator()
+        while (currentMemoryBytes > maxMemoryBytes && iterator.hasNext()) {
+            val evicted = iterator.next()
+            currentMemoryBytes -= evicted.value.size
+            iterator.remove()
         }
     }
 
@@ -86,12 +116,19 @@ internal class DiskBlockRangeCache(
         expectedLen: Int,
         fetcher: RemoteByteRangeFetcher,
     ): ByteArray {
+        val fileName = "blk_$blockIndex.bin"
+        val cacheKey = "$documentId/$fileName"
+        synchronized(lock) {
+            memoryCache[cacheKey]?.takeIf { it.size == expectedLen }?.let { return it }
+        }
         val docDir = File(rootDir, documentId)
-        val blockFile = File(docDir, "blk_$blockIndex.bin")
+        val blockFile = File(docDir, fileName)
         synchronized(lock) {
             if (blockFile.isFile && blockFile.length() == expectedLen.toLong()) {
                 blockFile.setLastModified(System.currentTimeMillis())
-                return blockFile.readBytes()
+                val bytes = blockFile.readBytes()
+                putMemoryLocked(cacheKey, bytes)
+                return bytes
             }
         }
         val fetched = fetcher.fetchRange(blockStart, blockEndInclusive)
@@ -100,11 +137,12 @@ internal class DiskBlockRangeCache(
         }
         synchronized(lock) {
             docDir.mkdirs()
-            val part = File(docDir, "blk_$blockIndex.bin.part")
+            val part = File(docDir, "$fileName.part")
             part.writeBytes(fetched)
             if (!part.renameTo(blockFile)) {
                 part.delete()
             }
+            putMemoryLocked(cacheKey, fetched)
             trimIfNeededLocked()
         }
         return fetched
@@ -123,6 +161,12 @@ internal class DiskBlockRangeCache(
             val len = file.length()
             if (file.delete()) {
                 currentTotal -= len
+                val docId = file.parentFile?.name
+                if (docId != null) {
+                    memoryCache.remove("$docId/${file.name}")?.let { evicted ->
+                        currentMemoryBytes -= evicted.size
+                    }
+                }
             }
         }
     }
@@ -130,6 +174,7 @@ internal class DiskBlockRangeCache(
     companion object {
         const val DEFAULT_BLOCK_SIZE_BYTES: Int = 512 * 1024
         const val DEFAULT_MAX_CACHE_BYTES: Long = 64L * 1024L * 1024L
+        const val DEFAULT_MAX_MEMORY_BYTES: Long = 8L * 1024L * 1024L
     }
 }
 
