@@ -117,3 +117,14 @@ adb -s DEVICE_SERIAL shell am instrument -w -r -e class dev.entangle.app.LocalMo
 ```
 
 See `docs/local-inference.md` for admission limits, cancellation, citation validation and memory ownership. Regenerate dependency audits with `android/gradlew -p android dependencyInventory` followed by `python3 infrastructure/android-build/inventory-licenses.py`.
+
+## Enable Google Drive for an Android build
+
+1. Create or select a Google Cloud project, enable the Google Drive API, and configure its OAuth consent screen and test users as applicable.
+2. Create an **Android** OAuth client for package `dev.entangle.app`. Register the SHA-1 for the certificate that actually signs the APK on the device. Debug, release, and Play App Signing certificates can require distinct Android clients in the same project.
+3. Set `ENTANGLE_GOOGLE_DRIVE_ENABLED=true` in `android/local.properties` or your build environment, or pass `-PgoogleDriveEnabled=true`. The release workflow also reads the repository variable `ENTANGLE_GOOGLE_DRIVE_ENABLED`.
+4. Install on a device with current Google Play services. Connect a test account in Settings or onboarding, then select a book.
+
+Google Play services identifies the build using its Android package and certificate. Entangle uses the `drive.file` scope and Android Picker. The setting confirms that an Android client was registered for the build. Configuration omissions and authorization failures show up in onboarding and Settings. [Android authorization](https://developer.android.com/identity/authorization) · [Android Google Picker](https://developers.google.com/workspace/drive/picker/guides/desktop-mobile-picker)
+
+Run the release size check with `./gradlew :app:checkReleaseApkSize -PrustAbis=arm64-v8a` from `android/`. The check measures an arm64-only APK against 100,000,000 bytes. Release builds use R8 and resource shrinking. MiniLM is an optional user import. A release build can include it explicitly through `-PbundleSemanticModel=true`.

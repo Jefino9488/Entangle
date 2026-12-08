@@ -1,4 +1,5 @@
 import java.util.Properties
+import java.util.zip.ZipFile
 
 plugins {
     id("com.android.application")
@@ -51,6 +52,17 @@ val buildRust by tasks.registering(Exec::class) {
     outputs.dir("src/main/kotlin/uniffi")
 }
 
+val bundleSemanticModel = providers.gradleProperty("bundleSemanticModel").map { it.toBooleanStrict() }.orElse(false)
+val generatedEmbeddingAssets = layout.buildDirectory.dir("generated/entangleEmbedding/assets")
+val stageBundledEmbedding by tasks.registering(Exec::class) {
+    val script = rootProject.file("../infrastructure/android-build/stage-embedding-model.py")
+    val asset = generatedEmbeddingAssets.map { it.file("embeddings/all-MiniLM-L6-v2.zip") }
+    commandLine("python3", script, asset.get().asFile)
+    inputs.file(script)
+    inputs.file(rootProject.file("../docs/local-inference.md"))
+    outputs.file(asset)
+}
+
 android {
     namespace = "dev.entangle.app"
     compileSdk = 36
@@ -63,8 +75,8 @@ android {
         versionCode = resolvedVersionCode
         versionName = resolvedVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        ndk { abiFilters += nativeAbis.get().split(",") }
         buildConfigField("boolean", "GOOGLE_DRIVE_ENABLED", googleDriveEnabled.get().toString())
+        ndk { abiFilters += nativeAbis.get().split(",") }
     }
     signingConfigs {
         create("release") {
@@ -82,13 +94,17 @@ android {
             versionNameSuffix = "-debug"
         }
         release {
-            isMinifyEnabled = false
-            isShrinkResources = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             val hasReleaseKeystore = !System.getenv("ANDROID_KEYSTORE_PATH").isNullOrBlank()
             if (hasReleaseKeystore) {
                 signingConfig = signingConfigs.getByName("release")
             }
         }
+    }
+    if (bundleSemanticModel.get()) {
+        sourceSets.getByName("release").assets.srcDir(files(generatedEmbeddingAssets).builtBy(stageBundledEmbedding))
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -103,6 +119,43 @@ android {
 }
 kotlin { jvmToolchain(17) }
 tasks.named("preBuild") { dependsOn(buildRust) }
+if (bundleSemanticModel.get()) {
+    tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn(stageBundledEmbedding) }
+}
+
+tasks.register("checkReleaseApkSize") {
+    dependsOn("assembleRelease")
+    doLast {
+        check(nativeAbis.get() == "arm64-v8a") { "Run this size check with -PrustAbis=arm64-v8a." }
+        val existing =
+            layout.buildDirectory
+                .dir("outputs/apk/release")
+                .get()
+                .asFile
+                .resolve("app-release.apk")
+                .takeIf { it.isFile && !System.getenv("ANDROID_KEYSTORE_PATH").isNullOrBlank() }
+        val apk =
+            existing ?: layout.buildDirectory
+                .file("outputs/apk/release/app-release-unsigned.apk")
+                .get()
+                .asFile
+        check(apk.isFile) { "The arm64 release APK is missing." }
+        val abi =
+            ZipFile(apk).use { zip ->
+                zip
+                    .entries()
+                    .asSequence()
+                    .map { it.name }
+                    .filter { it.startsWith("lib/") && it.endsWith(".so") }
+                    .map { it.split('/')[1] }
+                    .toSet()
+            }
+        check(abi == setOf("arm64-v8a")) { "Expected an arm64-only APK, got $abi." }
+        logger.lifecycle("arm64 release APK: ${apk.length()} bytes")
+        check(apk.length() < 100_000_000L) { "Release APK must be under 100 MB." }
+    }
+}
+
 tasks.matching { it.name.startsWith("compile") && it.name.endsWith("Kotlin") }.configureEach {
     dependsOn(buildRust)
 }

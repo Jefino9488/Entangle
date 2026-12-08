@@ -56,7 +56,7 @@ jobs:
       - name: Lint, unit test, and verify debug + release builds
         working-directory: android
         run: |
-          ./gradlew ktlintCheck testDebugUnitTest compileDebugAndroidTestKotlin assembleDebug assembleRelease --no-daemon
+          ./gradlew ktlintCheck testDebugUnitTest compileDebugAndroidTestKotlin assembleDebug lintDebug checkReleaseApkSize -PrustAbis=arm64-v8a --no-daemon
       - name: Upload CI verification debug APK (never published as Release)
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v7

@@ -1,5 +1,43 @@
 # Working MVP validation results
 
+## Drive originals and the connected-book dock, 2026-12-08
+
+The Redmi K50i was absent from ADB. The current Android checks used the API 35 x86_64 emulator. The historical phone results remain below and in the [retrieval benchmark](knowledge-engine-benchmark.md).
+
+### Retrieval and storage
+
+The Linux host indexed the same seven PDF originals used for the historical corpus (8,486 pages). The Rust PDF extractor produced 49,809 passages, where the historical Android corpus had 67,397. The fresh host database contained no imported neural vectors. The host profile used 21 passage anchors from the fresh index and 63 subsequent calls with the grouped-result cache disabled. The grouped query peaked at 62,928 KiB RSS. Times are p50 / p95.
+
+| Grouped retrieval stage | Cold host | Warm host |
+| --- | ---: | ---: |
+| All channels | 52.45 / 94.57 ms | 50.05 / 92.43 ms |
+| Typed relationships | 0.25 / 0.36 ms | 0.24 / 0.36 ms |
+| Same concept | 1.61 / 4.47 ms | 1.36 / 3.98 ms |
+| Semantic channel | 13.49 / 24.18 ms | 13.39 / 24.01 ms |
+| Wording FTS | 13.02 / 33.99 ms | 13.05 / 34.25 ms |
+| Wording phrases | 20.79 / 39.26 ms | 20.52 / 39.56 ms |
+| BM25 | 12.51 / 27.55 ms | 12.46 / 28.26 ms |
+| Bibliography | 0.10 / 0.14 ms | 0.09 / 0.15 ms |
+| Context hydration | 0.21 / 0.27 ms | 0.21 / 0.28 ms |
+
+The host database used 949,141,504 bytes, including 26,009,600 for the passages table, 9,052,160 for FTS tables, and 150,515,712 for evidence rows. The source PDFs are separate. The historical 67,397-passage Redmi run with neural vectors measured 173.7 / 222.0 ms warm grouped retrieval. The extraction method, model, and hardware differ between the runs.
+
+For the PDF text fallback, a SQLite probe across these same seven books measured 6.42 / 14.61 ms to materialize the former full-passage query and 0.002 / 0.003 ms to read stored page counts. `EXPLAIN QUERY PLAN` used the existing document primary-key index and the edition/page index for older rows without a stored page count. The dock's bounded ordinal query used the existing `passages_edition_ordinal` index. The primary and dock readers use indexed page or ordinal windows without adding an index.
+
+### PDF reading and ingestion
+
+The API 35 emulator profiled original PDFs of 187 and 356 pages with two renderer sessions. Rendering at 1,100 pixels wide measured 52.0 / 136.7 ms for the first page with a fresh renderer, 24.9 / 31.8 ms for sequential page turns, and 30.6 / 151.5 ms for random pages. Peak process RSS was 286,456 KiB during the test. The profile includes local PDF reads.
+
+An isolated 12,540,600-byte PDF produced 188 passages and reported one skipped page in each run. The pre-change emulator package took 1.749 s in one run. The updated package took 1.144, 1.387, and 1.449 s in three runs. These samples describe one local import. Bulk Drive throughput remains unmeasured.
+
+### Release validation
+
+The unsigned core arm64 release APK was 53,675,252 bytes and passed the 100 MB build gate. It uses R8 and resource shrinking, with the MiniLM model available as a separate import by default. The preceding local arm64 release build with MiniLM bundled was 76,844,043 bytes.
+
+Rust formatting and all-features Clippy passed. The Rust workspace ran 162 passing tests and skipped the optional GGUF test that needs local weights. The 15 Android JVM tests, ktlint, Android lint, and the 30-test emulator suite passed. The suite includes the library import and History flow after an in-place schema-13 upgrade. Hardware, benchmark, and model-specific cases in the suite use opt-in arguments. Five Google Drive transfer fixtures exercised a 401 followed by renewal, folder access, missing files, upload, interrupted download and resume, edition-bound Range caching, and offload/rehydration with indexed data and position intact. Tablet-size checks used a 1,600 × 2,560 emulator surface at 240 dpi.
+
+Live Picker authorization and transfers against a real account, the physical-device measurements, and a 200-book Drive run still require a signed build registered with Google and a connected physical device. Imports using the legacy parser retain the 64 MiB source limit. OCR remains outside the indexing pipeline.
+
 ## Human relevance annotation & benchmark v2 workflow, 2026-12-02
 
 Added the offline-first human relevance annotation and versioned qrels pipeline in `docs/benchmarks/` without modifying production retrieval algorithms in `rust/entangle-core/src/`:
