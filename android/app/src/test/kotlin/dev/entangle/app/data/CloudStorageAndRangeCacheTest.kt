@@ -1,5 +1,6 @@
 package dev.entangle.app.data
 
+import com.google.android.gms.auth.api.identity.AuthorizationRequest.Prompt
 import dev.entangle.app.domain.LibraryDocument
 import dev.entangle.app.domain.RemoteCatalogEntry
 import org.junit.Assert.assertArrayEquals
@@ -97,6 +98,18 @@ class CloudStorageAndRangeCacheTest {
             rejected = true
         }
         assertTrue(rejected)
+    }
+
+    @Test
+    fun driveConsentPromptIsReservedForPickerRequests() {
+        assertEquals(Prompt.NOT_SET, driveAuthorizationPrompt(pickBooks = false, switchAccount = false, hasAccount = false))
+        assertEquals(Prompt.NOT_SET, driveAuthorizationPrompt(pickBooks = false, switchAccount = false, hasAccount = true))
+        assertEquals(Prompt.SELECT_ACCOUNT, driveAuthorizationPrompt(pickBooks = false, switchAccount = true, hasAccount = false))
+        assertEquals(Prompt.CONSENT, driveAuthorizationPrompt(pickBooks = true, switchAccount = false, hasAccount = true))
+        assertEquals(
+            Prompt.CONSENT or Prompt.SELECT_ACCOUNT,
+            driveAuthorizationPrompt(pickBooks = true, switchAccount = false, hasAccount = false),
+        )
     }
 
     @Test

@@ -41,17 +41,13 @@ internal class GoogleDriveAuthorization(
         runInterruptible(Dispatchers.IO) {
             requireConfigured()
             val email = preferences.accountEmail.takeUnless { switchAccount }
-            val request = request(email)
-            when {
-                pickBooks ->
-                    request
-                        .setPrompt(Prompt.CONSENT or if (email == null) Prompt.SELECT_ACCOUNT else 0)
-                        .addResourceParameter(ResourceParameter.PICKER_OAUTH_TRIGGER, "true")
-                        .addResourceParameter(ResourceParameter.PICKER_ALLOW_MULTIPLE, "true")
-                        .addResourceParameter(ResourceParameter.PICKER_MIMETYPES, driveBookMimeTypes.joinToString(","))
-                        .addResourceParameter(ResourceParameter.PICKER_ALLOW_FOLDER_SELECTION, "true")
-                email == null -> request.setPrompt(Prompt.SELECT_ACCOUNT or Prompt.CONSENT)
-                preferences.needsAuthorization -> request.setPrompt(Prompt.CONSENT)
+            val request = request(email).setPrompt(driveAuthorizationPrompt(pickBooks, switchAccount, hasAccount = email != null))
+            if (pickBooks) {
+                request
+                    .addResourceParameter(ResourceParameter.PICKER_OAUTH_TRIGGER, "true")
+                    .addResourceParameter(ResourceParameter.PICKER_ALLOW_MULTIPLE, "true")
+                    .addResourceParameter(ResourceParameter.PICKER_MIMETYPES, driveBookMimeTypes.joinToString(","))
+                    .addResourceParameter(ResourceParameter.PICKER_ALLOW_FOLDER_SELECTION, "true")
             }
             waitFor(client.authorize(request.build()))
         }
@@ -190,6 +186,17 @@ internal class GoogleDriveAuthorization(
         }
     }
 }
+
+internal fun driveAuthorizationPrompt(
+    pickBooks: Boolean,
+    switchAccount: Boolean,
+    hasAccount: Boolean,
+): Int =
+    when {
+        pickBooks -> Prompt.CONSENT or if (switchAccount || !hasAccount) Prompt.SELECT_ACCOUNT else Prompt.NOT_SET
+        switchAccount -> Prompt.SELECT_ACCOUNT
+        else -> Prompt.NOT_SET
+    }
 
 internal fun pickedDriveIds(value: String?): List<String> =
     value
