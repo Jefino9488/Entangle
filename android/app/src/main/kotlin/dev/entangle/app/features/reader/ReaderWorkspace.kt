@@ -78,6 +78,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.entangle.app.core.AppState
 import dev.entangle.app.data.CbzMangaArchive
@@ -102,7 +103,6 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 
-@Suppress("UNUSED_PARAMETER")
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ReaderWorkspace(
@@ -139,8 +139,9 @@ fun ReaderWorkspace(
     loadReferenceWindow: suspend (String) -> List<SourcePassage> = { emptyList() },
     onBottomReaderDetent: (BottomReaderDetent) -> Unit = {},
     onBottomReaderIndex: (Int) -> Unit = {},
+    onBottomReaderPdfPage: (Int) -> Unit = {},
+    onRetryOriginalPdf: () -> Unit = {},
     onBottomReaderBack: () -> Unit = {},
-    onBottomReaderFullscreen: () -> Unit = {},
     onBottomReaderClose: () -> Unit = {},
     onStartTts: (String?) -> Unit = {},
     onToggleTts: () -> Unit = {},
@@ -173,11 +174,12 @@ fun ReaderWorkspace(
         }
         return
     }
-    var showPageImage by rememberSaveable(document.id) {
+    var showLocalPdfImage by rememberSaveable(document.id) {
         mutableStateOf(
             state.readingSettings.originalPdf && document.mediaType == "application/pdf",
         )
     }
+    val showPageImage = showLocalPdfImage || document.mediaType == "application/pdf" && document.isAvailableRemotely
     var mangaMode by rememberSaveable(document.id) { mutableStateOf(MangaReadMode.WEBTOON) }
     var htmlFormatted by rememberSaveable(document.id) { mutableStateOf(true) }
     var menu by remember { mutableStateOf(false) }
@@ -221,7 +223,7 @@ fun ReaderWorkspace(
         }
     }
     val neighbors = if (pdf && showPageImage && fold) state.windowNeighbors else emptyMap()
-    val bottomDockPadding = if (state.bottomReader != null) 74.dp else 0.dp
+    val bottomDockPadding = if (state.bottomReader != null) bottomReaderDockHeight else 0.dp
     Box(Modifier.fillMaxSize().testTag("readerWorkspace")) {
         Column(Modifier.fillMaxSize().padding(bottom = bottomDockPadding)) {
             if (controls) {
@@ -271,12 +273,15 @@ fun ReaderWorkspace(
                                     modifier = Modifier.testTag("currentPassageConnections"),
                                 )
                             }
-                            if (pdf) {
-                                DropdownMenuItem(text = { Text(if (showPageImage) "Read as text" else "Original PDF page") }, onClick = {
-                                    menu =
-                                        false
-                                    ; showPageImage = !showPageImage
-                                }, modifier = Modifier.testTag("toggleReaderView"))
+                            if (pdf && !document.isAvailableRemotely) {
+                                DropdownMenuItem(
+                                    text = { Text(if (showPageImage) "Read as text" else "Original PDF page") },
+                                    onClick = {
+                                        menu = false
+                                        showLocalPdfImage = !showLocalPdfImage
+                                    },
+                                    modifier = Modifier.testTag("toggleReaderView"),
+                                )
                             }
                             if (isComic) {
                                 DropdownMenuItem(
@@ -368,64 +373,31 @@ fun ReaderWorkspace(
                                 onTurnPage = { direction -> if (!state.previewLoading) onPageChange(document.pageIndex + direction) },
                             )
                         }
-                    } else if (passages.isNotEmpty()) {
+                    } else if (!state.previewLoading && state.pdfReaderError != null) {
                         Column(Modifier.fillMaxSize()) {
-                            if (!state.previewLoading && !document.cachedLocally && document.isAvailableRemotely) {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.secondaryContainer,
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                                    shape = RoundedCornerShape(10.dp),
-                                ) {
-                                    Row(
-                                        Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Text(
-                                            "Cloud PDF · Offline text view (double-tap text for connections)",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        TextButton(onClick = { onHydrateBook(document) }) { Text("Download") }
-                                    }
-                                }
-                            }
-                            key(document.id, document.pageIndex) {
-                                ReaderContent(
-                                    state,
-                                    passages,
-                                    false,
-                                    panel != null || state.wordLookup != null,
-                                    onPositionChange,
-                                    onSelectPassage,
-                                    onPassageRelations,
-                                    onSaveAnnotation,
-                                    Modifier.weight(1f).fillMaxWidth(),
-                                    onTextWord,
-                                    onStartTts,
-                                )
-                            }
-                        }
-                    } else if (!state.previewLoading && !document.cachedLocally && document.isAvailableRemotely) {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            modifier = Modifier.align(Alignment.Center).padding(24.dp),
-                        ) {
                             Column(
-                                Modifier.padding(18.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
+                                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                Text(
-                                    "Page ${document.pageIndex + 1} is stored in Cloud.",
-                                    style = MaterialTheme.typography.titleSmall,
-                                )
-                                Text(
-                                    "Connect to stream original PDF pages, or download the book for full offline visual reading.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                                TextButton(onClick = { onHydrateBook(document) }) { Text("Download offline") }
+                                Text(state.pdfReaderError, style = MaterialTheme.typography.bodySmall)
+                                TextButton(onClick = onRetryOriginalPdf) { Text("Retry original PDF") }
+                            }
+                            if (passages.isNotEmpty()) {
+                                key(document.id, document.pageIndex) {
+                                    ReaderContent(
+                                        state,
+                                        passages,
+                                        false,
+                                        panel != null || state.wordLookup != null,
+                                        onPositionChange,
+                                        onSelectPassage,
+                                        onPassageRelations,
+                                        onSaveAnnotation,
+                                        Modifier.weight(1f).fillMaxWidth(),
+                                        onTextWord,
+                                        onStartTts,
+                                    )
+                                }
                             }
                         }
                     }
@@ -447,8 +419,10 @@ fun ReaderWorkspace(
                             ) {
                                 CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                                 Text(
-                                    if (!document.cachedLocally && document.isAvailableRemotely) {
-                                        "Streaming page ${document.pageIndex + 1} from ${document.sourceProvider.replace('_', ' ')}…"
+                                    if (state.pdfDownloadingOriginal) {
+                                        "Downloading original PDF…"
+                                    } else if (!document.cachedLocally && document.isAvailableRemotely) {
+                                        "Streaming page ${document.pageIndex + 1} from Google Drive…"
                                     } else {
                                         "Rendering page ${document.pageIndex + 1}…"
                                     },
@@ -538,23 +512,22 @@ fun ReaderWorkspace(
         }
         state.bottomReader?.let { bottomState ->
             BackHandler(enabled = bottomState.detent != BottomReaderDetent.PEEK && panel == null) {
-                when {
-                    bottomState.detent == BottomReaderDetent.EXPANDED -> onBottomReaderDetent(BottomReaderDetent.HALF)
-                    bottomState.returnPanel != null -> onBottomReaderBack()
-                    else -> onBottomReaderDetent(BottomReaderDetent.PEEK)
-                }
+                onBottomReaderDetent(BottomReaderDetent.PEEK)
             }
-            BottomBookReaderDock(
-                state = bottomState,
-                settings = state.readingSettings,
-                onDetentChange = onBottomReaderDetent,
-                onCurrentIndexChange = onBottomReaderIndex,
-                onBack = onBottomReaderBack,
-                onConnections = onPassageRelations,
-                onFullscreen = onBottomReaderFullscreen,
-                onClose = onBottomReaderClose,
-                loadPdfPage = loadPdfPage,
-            )
+            key(bottomState.sessionId) {
+                BottomBookReaderDock(
+                    state = bottomState,
+                    settings = state.readingSettings,
+                    onDetentChange = onBottomReaderDetent,
+                    onCurrentIndexChange = onBottomReaderIndex,
+                    onPdfPageChanged = onBottomReaderPdfPage,
+                    onBack = onBottomReaderBack,
+                    onConnections = onPassageRelations,
+                    onClose = onBottomReaderClose,
+                    dockMaxWidth = if (widthClass == WindowWidthSizeClass.Expanded) 760.dp else Dp.Unspecified,
+                    loadPdfPage = loadPdfPage,
+                )
+            }
         }
     }
     if (panel != null) {

@@ -19,7 +19,7 @@ class ReadingPreferences(
             originalPdf = preferences.getBoolean("originalPdf", true),
             showConnections = preferences.getBoolean("showConnections", true),
             pageFold = preferences.getBoolean("pageFold", true),
-            otherBooksOnly = preferences.getBoolean("otherBooksOnly", false),
+            otherBooksOnly = preferences.getBoolean("otherBooksOnly", true),
             onboardingCompleted = preferences.getBoolean("onboardingCompleted", false),
             activeDomainId = preferences.getString("activeDomainId", "general") ?: "general",
             aiOptInEnabled = preferences.getBoolean("aiOptInEnabled", false),

@@ -42,7 +42,7 @@ class DiscoverTest {
         val model = compose.runOnIdle { ViewModelProvider(compose.activity)[EntangleViewModel::class.java] }
         compose.waitUntil(15_000) { !model.state.value.loading }
         if (compose.onAllNodesWithTag("onboardingNext").fetchSemanticsNodes().isNotEmpty()) {
-            repeat(2) { compose.onNodeWithTag("onboardingNext").performClick() }
+            repeat(3) { compose.onNodeWithTag("onboardingNext").performClick() }
             compose.onNodeWithTag("onboardingFinish").performClick()
         }
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("nav-Discover").fetchSemanticsNodes().isNotEmpty() }

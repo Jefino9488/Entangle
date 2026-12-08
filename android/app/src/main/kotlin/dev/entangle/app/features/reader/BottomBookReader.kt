@@ -2,10 +2,8 @@ package dev.entangle.app.features.reader
 
 import android.util.LruCache
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
@@ -22,13 +20,17 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -37,11 +39,13 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -53,12 +57,12 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -70,7 +74,9 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -84,295 +90,291 @@ import dev.entangle.app.domain.ReadingSettings
 import dev.entangle.app.domain.SourcePassage
 import dev.entangle.app.ui.rememberEntangleHaptics
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import java.io.IOException
+
+internal val bottomReaderDockHeight = 72.dp
 
 private val bottomPdfPageCache =
-    object : LruCache<String, DocumentPreview>(18) {
+    object : LruCache<Triple<String, String?, Int>, DocumentPreview>(20 * 1024 * 1024) {
         override fun sizeOf(
-            key: String,
+            key: Triple<String, String?, Int>,
             value: DocumentPreview,
-        ): Int = 1
+        ): Int = value.bitmap?.allocationByteCount ?: 0
     }
 
-/**
- * Expandable/contractible parallel bottom-sheet reader for connected books and citations.
- * Swiping down contracts cleanly to a persistent mini dock ([BottomReaderDetent.PEEK]) so the user can
- * keep reading the primary book above and swipe back up anytime; only the explicit Close button dismisses it.
- */
+internal fun clearBottomReaderPageCache() = bottomPdfPageCache.evictAll()
+
 @Composable
 internal fun BottomBookReaderDock(
     state: BottomReaderState,
     settings: ReadingSettings,
     onDetentChange: (BottomReaderDetent) -> Unit,
     onCurrentIndexChange: (Int) -> Unit,
+    onPdfPageChanged: (Int) -> Unit,
     onBack: () -> Unit,
     onConnections: (SourcePassage) -> Unit,
-    onFullscreen: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
-    loadPdfPage: suspend (LibraryDocument, Int, Int) -> DocumentPreview = { doc, pageIndex, width ->
-        loadDocumentPreview(doc, pageIndex, targetWidth = width)
+    dockMaxWidth: Dp = Dp.Unspecified,
+    loadPdfPage: suspend (LibraryDocument, Int, Int) -> DocumentPreview = { doc, page, width ->
+        loadDocumentPreview(doc, page, targetWidth = width)
     },
 ) {
+    val document = state.document
+    val isPdf = document?.isPdf == true
+    val visible = state.detent != BottomReaderDetent.PEEK
     val haptics = rememberEntangleHaptics(settings.hapticsEnabled)
     val scope = rememberCoroutineScope()
-    val current = state.currentPassage
-    val listState = rememberLazyListState()
-    val doc = state.document
-    val isPdf = doc?.mediaType == "application/pdf"
-    var originalPage by rememberSaveable(doc?.id) { mutableStateOf(isPdf && settings.originalPdf) }
-    var activePdfPage by remember(doc?.id, current?.pageNumber) {
-        mutableIntStateOf(((current?.pageNumber ?: 1) - 1).coerceAtLeast(0))
-    }
-    var pdfTotalPages by remember(doc?.id) { mutableIntStateOf(1) }
+    // Keep the two lists and zoom state in composition while the dock is collapsed.
+    val pdfList = rememberLazyListState(state.pdfPageIndex)
+    val textList = rememberLazyListState(state.currentIndex)
+    var zoom by rememberSaveable { mutableFloatStateOf(1f) }
+    var panX by rememberSaveable { mutableFloatStateOf(0f) }
+    var panY by rememberSaveable { mutableFloatStateOf(0f) }
+    var totalPages by remember(document?.id, document?.remoteEtag) { mutableIntStateOf(0) }
+    var openingError by remember(document?.id, document?.remoteEtag) { mutableStateOf<String?>(null) }
+    var attempt by remember { mutableIntStateOf(0) }
+    var jumpOpen by rememberSaveable { mutableStateOf(false) }
+    val pdfVisible = isPdf && totalPages > 0 && openingError == null
+    val position = if (isPdf) state.pdfPageIndex else state.currentIndex
+    val count =
+        when {
+            pdfVisible -> totalPages
+            isPdf -> maxOf(state.indexedPdfPageCount, position + 1)
+            else -> document?.indexedPassages ?: 0
+        }
+    val selectPdfPage by rememberUpdatedState(onPdfPageChanged)
+    val selectTextPassage by rememberUpdatedState(onCurrentIndexChange)
+    val textPassages = remember(state.passages) { state.passages.associateBy { it.ordinal } }
+    val current =
+        state.currentPassage ?: state.openedPassage?.takeIf {
+            document == null || (isPdf && it.pageNumber == state.pdfPageIndex + 1)
+        }
 
-    LaunchedEffect(state.passages.size, state.currentIndex, originalPage) {
-        if (!originalPage && state.passages.isNotEmpty() && state.currentIndex in state.passages.indices) {
-            listState.scrollToItem(state.currentIndex)
+    LaunchedEffect(document?.id, document?.remoteEtag, document?.localPath, visible, attempt) {
+        if (document?.isPdf != true || !visible || totalPages > 0) return@LaunchedEffect
+        openingError = null
+        try {
+            val page = getBottomPdfPage(document, state.pdfPageIndex, loadPdfPage)
+            if (pdfList.firstVisibleItemIndex != page.pageIndex) pdfList.requestScrollToItem(page.pageIndex)
+            totalPages = page.pageCount
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            openingError = error.message ?: "Could not open the original PDF."
         }
     }
-    LaunchedEffect(listState, state.passages.size, originalPage) {
-        if (!originalPage) {
-            snapshotFlow { listState.firstVisibleItemIndex }
-                .distinctUntilChanged()
-                .collect { idx ->
-                    if (idx in state.passages.indices && idx != state.currentIndex) {
-                        onCurrentIndexChange(idx)
-                    }
-                }
+
+    LaunchedEffect(pdfVisible, visible, document?.id) {
+        if (pdfVisible && visible) {
+            snapshotFlow { pdfList.firstVisibleItemIndex.takeIf { pdfList.layoutInfo.totalItemsCount > 0 } }
+                .collect { index -> if (index != null) selectPdfPage(index) }
+        }
+    }
+
+    LaunchedEffect(isPdf, visible, document?.id, count) {
+        if (!isPdf && visible && count > 0) {
+            snapshotFlow { textList.firstVisibleItemIndex.takeIf { textList.layoutInfo.totalItemsCount > 0 } }
+                .collect { index -> if (index != null) selectTextPassage(index) }
+        }
+    }
+
+    fun navigateTo(index: Int) {
+        if (index !in 0 until count || index == position) return
+        if (isPdf) {
+            if (pdfVisible) scope.launch { pdfList.scrollToItem(index) } else onPdfPageChanged(index)
+        } else {
+            scope.launch { textList.scrollToItem(index) }
         }
     }
 
     BoxWithConstraints(modifier.fillMaxSize()) {
-        val peekHeight = 72.dp
-        val halfHeight = (maxHeight * 0.56f).coerceAtLeast(240.dp)
-        val expandedHeight = (maxHeight * 0.90f).coerceAtLeast(320.dp)
         val targetHeight =
             when (state.detent) {
-                BottomReaderDetent.PEEK -> peekHeight
-                BottomReaderDetent.HALF -> halfHeight
-                BottomReaderDetent.EXPANDED -> expandedHeight
-            }
-        val animatedHeight by animateDpAsState(targetHeight, animationSpec = tween(220), label = "bottomReaderHeight")
-        var accumulatedDrag by remember { mutableFloatStateOf(0f) }
-
+                BottomReaderDetent.PEEK -> bottomReaderDockHeight
+                BottomReaderDetent.HALF -> (maxHeight * 0.57f).coerceAtLeast(minOf(maxHeight, 224.dp))
+                BottomReaderDetent.EXPANDED -> maxHeight * 0.94f
+            }.coerceAtMost(maxHeight)
+        val height by animateDpAsState(targetHeight, label = "Connected reader height")
+        val dockWidth = if (dockMaxWidth == Dp.Unspecified) Modifier else Modifier.widthIn(max = dockMaxWidth)
         Surface(
             shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
             tonalElevation = 6.dp,
-            shadowElevation = 12.dp,
-            color = MaterialTheme.colorScheme.surface,
+            shadowElevation = 8.dp,
             modifier =
                 Modifier
                     .align(Alignment.BottomCenter)
+                    .then(dockWidth)
                     .fillMaxWidth()
-                    .height(animatedHeight)
+                    .height(height)
                     .testTag("referenceReader"),
         ) {
             Column(Modifier.fillMaxSize()) {
-                // Drag handle & persistent mini header (never closes on swipe down!)
                 Column(
                     Modifier
                         .fillMaxWidth()
                         .background(MaterialTheme.colorScheme.surfaceContainerLow)
                         .pointerInput(state.detent) {
+                            var distance = 0f
                             detectVerticalDragGestures(
-                                onDragStart = { accumulatedDrag = 0f },
-                                onVerticalDrag = { _, dragAmount ->
-                                    accumulatedDrag += dragAmount
-                                },
+                                onDragStart = { distance = 0f },
+                                onVerticalDrag = { _, delta -> distance += delta },
                                 onDragEnd = {
-                                    when {
-                                        accumulatedDrag < -48f -> {
-                                            val next =
-                                                when (state.detent) {
-                                                    BottomReaderDetent.PEEK -> BottomReaderDetent.HALF
-                                                    BottomReaderDetent.HALF -> BottomReaderDetent.EXPANDED
-                                                    BottomReaderDetent.EXPANDED -> BottomReaderDetent.EXPANDED
-                                                }
-                                            if (next != state.detent) {
-                                                haptics.confirm()
-                                                onDetentChange(next)
-                                            }
-                                        }
-                                        accumulatedDrag > 48f -> {
-                                            val next =
-                                                when (state.detent) {
-                                                    BottomReaderDetent.EXPANDED -> BottomReaderDetent.HALF
-                                                    BottomReaderDetent.HALF -> BottomReaderDetent.PEEK
-                                                    BottomReaderDetent.PEEK -> BottomReaderDetent.PEEK
-                                                }
-                                            if (next != state.detent) {
-                                                haptics.confirm()
-                                                onDetentChange(next)
-                                            }
-                                        }
+                                    if (distance < -40.dp.toPx()) {
+                                        onDetentChange(
+                                            if (state.detent == BottomReaderDetent.PEEK) {
+                                                BottomReaderDetent.HALF
+                                            } else {
+                                                BottomReaderDetent.EXPANDED
+                                            },
+                                        )
+                                    } else if (distance > 40.dp.toPx()) {
+                                        onDetentChange(
+                                            if (state.detent == BottomReaderDetent.EXPANDED) {
+                                                BottomReaderDetent.HALF
+                                            } else {
+                                                BottomReaderDetent.PEEK
+                                            },
+                                        )
                                     }
-                                    accumulatedDrag = 0f
                                 },
                             )
-                        }.clickable(enabled = state.detent == BottomReaderDetent.PEEK) {
-                            haptics.tap()
-                            onDetentChange(BottomReaderDetent.HALF)
                         },
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Box(
                         Modifier
-                            .padding(top = 8.dp, bottom = 4.dp)
-                            .size(width = 36.dp, height = 4.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.outlineVariant),
+                            .padding(
+                                top = 8.dp,
+                                bottom = 3.dp,
+                            ).size(36.dp, 4.dp)
+                            .background(MaterialTheme.colorScheme.outline, CircleShape),
                     )
                     Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
+                        Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (state.detent != BottomReaderDetent.PEEK && state.returnPanel != null) {
-                            IconButton(
-                                onClick = {
-                                    haptics.tap()
-                                    onBack()
-                                },
-                                modifier = Modifier.testTag("referenceBack"),
-                            ) {
+                        if (visible && state.returnPanel != null) {
+                            IconButton(onClick = onBack, modifier = Modifier.testTag("referenceBack")) {
                                 Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to connections")
                             }
-                        } else {
-                            IconButton(
-                                onClick = {
-                                    haptics.tap()
-                                    val next =
-                                        when (state.detent) {
-                                            BottomReaderDetent.PEEK -> BottomReaderDetent.HALF
-                                            BottomReaderDetent.HALF -> BottomReaderDetent.EXPANDED
-                                            BottomReaderDetent.EXPANDED -> BottomReaderDetent.HALF
-                                        }
-                                    onDetentChange(next)
-                                },
-                            ) {
-                                Icon(
-                                    if (state.detent == BottomReaderDetent.EXPANDED) {
-                                        Icons.Default.KeyboardArrowDown
-                                    } else {
-                                        Icons.Default.KeyboardArrowUp
-                                    },
-                                    contentDescription = "Resize bottom reader",
-                                )
-                            }
                         }
-                        Column(Modifier.weight(1f)) {
+                        Column(Modifier.weight(1f).padding(start = 12.dp)) {
                             Text(
-                                current?.documentTitle ?: doc?.title ?: "Connected book",
+                                document?.title ?: state.openedPassage?.documentTitle.orEmpty(),
                                 style = MaterialTheme.typography.titleSmall,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            val loc =
-                                if (originalPage && isPdf) {
-                                    "PDF Page ${activePdfPage + 1} of ${pdfTotalPages.coerceAtLeast(1)}"
-                                } else {
-                                    listOfNotNull(
-                                        current?.pageNumber?.let { "Page $it" },
-                                        "Passage ${(current?.ordinal ?: state.currentIndex) + 1} of ${state.passages.size.coerceAtLeast(
-                                            1,
-                                        )}",
-                                    ).joinToString(" · ")
+                            val location =
+                                when {
+                                    isPdf && totalPages > 0 -> "PDF page ${position + 1} of $totalPages"
+                                    isPdf -> "PDF page ${position + 1}"
+                                    count > 0 -> "Passage ${position + 1} of $count"
+                                    else ->
+                                        state.openedPassage
+                                            ?.pageNumber
+                                            ?.let { "Page $it" }
+                                            .orEmpty()
                                 }
                             Text(
-                                if (state.detent == BottomReaderDetent.PEEK) "Swipe up to resume · $loc" else loc,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
+                                location,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        IconButton(
-                            onClick = {
-                                haptics.confirm()
-                                onFullscreen()
-                            },
-                            enabled = doc != null && current != null,
-                            modifier = Modifier.testTag("referenceFullscreen"),
-                        ) {
-                            Icon(painterResource(R.drawable.ic_fullscreen), "Open full screen")
+                        if (state.detent == BottomReaderDetent.HALF) {
+                            IconButton(
+                                onClick = { onDetentChange(BottomReaderDetent.EXPANDED) },
+                                modifier = Modifier.testTag("referenceFullscreen"),
+                            ) {
+                                Icon(painterResource(R.drawable.ic_fullscreen), "Expand connected book")
+                            }
                         }
                         IconButton(
                             onClick = {
                                 haptics.tap()
-                                onClose()
+                                onDetentChange(if (visible) BottomReaderDetent.PEEK else BottomReaderDetent.HALF)
                             },
-                            modifier = Modifier.testTag("closeBottomReader"),
+                            modifier = Modifier.testTag("toggleBottomReader"),
                         ) {
+                            if (visible) {
+                                Icon(Icons.Default.KeyboardArrowDown, "Collapse bottom reader")
+                            } else {
+                                Icon(Icons.Default.KeyboardArrowUp, "Expand bottom reader")
+                            }
+                        }
+                        IconButton(onClick = onClose, modifier = Modifier.testTag("closeBottomReader")) {
                             Icon(Icons.Default.Close, "Close bottom reader")
                         }
                     }
                 }
 
-                if (state.detent != BottomReaderDetent.PEEK) {
+                if (visible) {
                     HorizontalDivider()
-
                     Box(Modifier.weight(1f).fillMaxWidth()) {
-                        if (originalPage && isPdf) {
-                            BottomReaderPdfPages(
-                                document = doc,
-                                initialPage = ((current?.pageNumber ?: 1) - 1).coerceAtLeast(0),
-                                currentPage = activePdfPage,
-                                onPageChanged = { pageIdx, total ->
-                                    activePdfPage = pageIdx
-                                    pdfTotalPages = total
-                                    val match = state.passages.indexOfFirst { (it.pageNumber ?: 0) == pageIdx + 1 }
-                                    if (match >= 0 && match != state.currentIndex) {
-                                        onCurrentIndexChange(match)
+                        when {
+                            openingError != null || (document == null && !state.loading) -> {
+                                LazyColumn(Modifier.fillMaxSize()) {
+                                    item {
+                                        IndexedDockPage(
+                                            passages = state.passages,
+                                            settings = settings,
+                                            message = openingError ?: state.error.orEmpty(),
+                                            retry = if (isPdf) ({ attempt++ }) else null,
+                                        )
                                     }
-                                },
-                                haptics = haptics,
-                                loadPdfPage = loadPdfPage,
-                            )
-                        } else {
-                            LazyColumn(
-                                state = listState,
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
-                                verticalArrangement = Arrangement.spacedBy(14.dp),
-                            ) {
-                                itemsIndexed(state.passages, key = { _, item -> item.id }) { idx, item ->
-                                    val isCurrent = idx == state.currentIndex
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color =
-                                            if (isCurrent) {
-                                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
-                                            } else {
-                                                MaterialTheme.colorScheme.surface
-                                            },
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) {
-                                        SelectionContainer {
-                                            Text(
-                                                item.text,
-                                                Modifier.padding(8.dp).testTag("sheetPassage-${item.id}"),
-                                                fontFamily = if (settings.serif) FontFamily.Serif else FontFamily.SansSerif,
-                                                fontSize = settings.fontSize.sp,
-                                                lineHeight = (settings.fontSize * settings.lineSpacing).sp,
-                                            )
+                                }
+                            }
+                            pdfVisible -> {
+                                ZoomableBottomPdfPages(
+                                    document = document,
+                                    count = totalPages,
+                                    listState = pdfList,
+                                    zoom = zoom,
+                                    pan = Offset(panX, panY),
+                                    onTransform = { scale, pan ->
+                                        zoom = scale
+                                        panX = pan.x
+                                        panY = pan.y
+                                    },
+                                    excerpts = state.passages,
+                                    activePage = state.pdfPageIndex,
+                                    settings = settings,
+                                    loadPdfPage = loadPdfPage,
+                                )
+                            }
+                            state.loading || isPdf -> {
+                                Column(
+                                    Modifier.align(Alignment.Center),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    CircularProgressIndicator(Modifier.size(24.dp))
+                                    Text(if (document?.isAvailableRemotely == true) "Opening Drive original…" else "Opening book…")
+                                }
+                            }
+                            else -> {
+                                LazyColumn(
+                                    state = textList,
+                                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                                    modifier = Modifier.fillMaxSize(),
+                                ) {
+                                    if (count == 0) {
+                                        items(state.passages, key = { it.id }) { PassageText(it, settings) }
+                                    } else {
+                                        items(count, key = { it }) { ordinal ->
+                                            val passage = textPassages[ordinal]
+                                            if (passage != null) PassageText(passage, settings) else Box(Modifier.height(170.dp))
                                         }
                                     }
                                 }
                             }
                         }
-                        if (state.loading) {
-                            CircularProgressIndicator(Modifier.align(Alignment.TopEnd).padding(12.dp).size(18.dp), strokeWidth = 2.dp)
-                        }
-                    }
-
-                    state.error?.let { msg ->
-                        Text(
-                            msg,
-                            Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
                     }
 
                     HorizontalDivider()
@@ -382,57 +384,23 @@ internal fun BottomBookReaderDock(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         IconButton(
-                            onClick = {
-                                haptics.tap()
-                                if (originalPage && isPdf) {
-                                    activePdfPage = (activePdfPage - 1).coerceAtLeast(0)
-                                } else {
-                                    val prev = (state.currentIndex - 1).coerceAtLeast(0)
-                                    onCurrentIndexChange(prev)
-                                    scope.launch { listState.animateScrollToItem(prev) }
-                                }
-                            },
-                            enabled = if (originalPage && isPdf) activePdfPage > 0 else state.currentIndex > 0,
+                            onClick = { navigateTo(position - 1) },
+                            enabled = position > 0 && (pdfVisible || openingError != null || !isPdf),
                             modifier = Modifier.testTag("sheetPreviousPassage"),
                         ) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Previous page") }
-
-                        if (isPdf) {
-                            TextButton(onClick = {
-                                haptics.tap()
-                                originalPage = !originalPage
-                            }) {
-                                Text(if (originalPage) "Book text" else "Original PDF")
+                        if (count > 1) {
+                            TextButton(onClick = { jumpOpen = true }, modifier = Modifier.testTag("dockJump")) {
+                                Text("Go to")
                             }
                         }
-
                         TextButton(
-                            onClick = {
-                                current?.let { p ->
-                                    haptics.tap()
-                                    onConnections(p)
-                                }
-                            },
-                            enabled = current != null && !state.loading,
+                            onClick = { current?.let(onConnections) },
+                            enabled = current != null,
                             modifier = Modifier.testTag("sheetConnections"),
-                        ) { Text("Connections") }
-
+                        ) { Text("Connections", maxLines = 1, overflow = TextOverflow.Ellipsis) }
                         IconButton(
-                            onClick = {
-                                haptics.tap()
-                                if (originalPage && isPdf) {
-                                    activePdfPage = (activePdfPage + 1).coerceAtMost((pdfTotalPages - 1).coerceAtLeast(0))
-                                } else {
-                                    val next = (state.currentIndex + 1).coerceAtMost(state.passages.lastIndex.coerceAtLeast(0))
-                                    onCurrentIndexChange(next)
-                                    scope.launch { listState.animateScrollToItem(next) }
-                                }
-                            },
-                            enabled =
-                                if (originalPage && isPdf) {
-                                    activePdfPage + 1 < pdfTotalPages
-                                } else {
-                                    state.currentIndex + 1 < state.passages.size
-                                },
+                            onClick = { navigateTo(position + 1) },
+                            enabled = position + 1 < count && (pdfVisible || openingError != null || !isPdf),
                             modifier = Modifier.testTag("sheetNextPassage"),
                         ) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Next page") }
                     }
@@ -440,55 +408,57 @@ internal fun BottomBookReaderDock(
             }
         }
     }
+
+    if (jumpOpen && visible) {
+        var input by rememberSaveable { mutableStateOf((position + 1).toString()) }
+        val destination = input.toIntOrNull()?.takeIf { it in 1..count }
+        AlertDialog(
+            onDismissRequest = { jumpOpen = false },
+            title = { Text(if (isPdf) "Go to page" else "Go to passage") },
+            text = {
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it.take(9) },
+                    label = { Text("1 to $count") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
+            },
+            confirmButton = {
+                TextButton(enabled = destination != null, onClick = {
+                    jumpOpen = false
+                    destination?.let { navigateTo(it - 1) }
+                }) { Text("Go") }
+            },
+            dismissButton = { TextButton(onClick = { jumpOpen = false }) { Text("Cancel") } },
+        )
+    }
 }
 
 @Composable
-private fun BottomReaderPdfPages(
+private fun ZoomableBottomPdfPages(
     document: LibraryDocument,
-    initialPage: Int,
-    currentPage: Int,
-    onPageChanged: (Int, Int) -> Unit,
-    haptics: dev.entangle.app.ui.EntangleHaptics,
+    count: Int,
+    listState: LazyListState,
+    zoom: Float,
+    pan: Offset,
+    onTransform: (Float, Offset) -> Unit,
+    excerpts: List<SourcePassage>,
+    activePage: Int,
+    settings: ReadingSettings,
     loadPdfPage: suspend (LibraryDocument, Int, Int) -> DocumentPreview,
 ) {
-    var totalPages by remember(document.id, document.cachedLocally) { mutableIntStateOf(1) }
-    var scale by remember(document.id) { mutableFloatStateOf(1f) }
-    var pan by remember(document.id) { mutableStateOf(Offset.Zero) }
     var viewport by remember { mutableStateOf(IntSize.Zero) }
-    val pdfListState = rememberLazyListState()
-
-    LaunchedEffect(document.id, document.cachedLocally) {
-        val meta =
-            runCatching { loadPdfPage(document, initialPage.coerceAtLeast(0), 400) }.getOrNull()
-        totalPages = (meta?.pageCount ?: 1).coerceAtLeast(1)
-        val clamped = initialPage.coerceIn(0, totalPages - 1)
-        pdfListState.scrollToItem(clamped)
-        onPageChanged(clamped, totalPages)
-    }
-
-    LaunchedEffect(currentPage, totalPages) {
-        if (totalPages > 1 && currentPage in 0 until totalPages && pdfListState.firstVisibleItemIndex != currentPage) {
-            pdfListState.animateScrollToItem(currentPage)
-        }
-    }
-
-    LaunchedEffect(pdfListState, totalPages) {
-        snapshotFlow { pdfListState.firstVisibleItemIndex }
-            .distinctUntilChanged()
-            .collect { visible ->
-                if (visible in 0 until totalPages) {
-                    onPageChanged(visible, totalPages)
-                }
-            }
-    }
+    val currentZoom by rememberUpdatedState(zoom)
+    val currentPan by rememberUpdatedState(pan)
+    val transform by rememberUpdatedState(onTransform)
 
     fun clampPan(
         candidate: Offset,
-        zoom: Float,
+        scale: Float,
     ): Offset {
-        if (zoom <= 1.02f || viewport == IntSize.Zero) return Offset.Zero
-        val maxX = viewport.width * (zoom - 1f) / 2f
-        val maxY = viewport.height * (zoom - 1f) / 2f
+        val maxX = viewport.width * (scale - 1f) / 2f
+        val maxY = viewport.height * (scale - 1f) / 2f
         return Offset(candidate.x.coerceIn(-maxX, maxX), candidate.y.coerceIn(-maxY, maxY))
     }
 
@@ -498,81 +468,62 @@ private fun BottomReaderPdfPages(
             .clipToBounds()
             .onSizeChanged { viewport = it }
             .pointerInput(document.id) {
-                detectTapGestures(
-                    onDoubleTap = { tap ->
-                        haptics.tap()
-                        if (scale > 1.2f) {
-                            scale = 1f
-                            pan = Offset.Zero
-                        } else {
-                            scale = 2.3f
-                            val center = Offset(viewport.width / 2f, viewport.height / 2f)
-                            pan = clampPan((center - tap) * 1.3f, scale)
-                        }
-                    },
-                )
+                detectTapGestures(onDoubleTap = { tap ->
+                    if (currentZoom > 1.2f) {
+                        transform(1f, Offset.Zero)
+                    } else {
+                        val target = 2.3f
+                        val center = Offset(viewport.width / 2f, viewport.height / 2f)
+                        transform(target, clampPan((center - tap) * (target - 1f), target))
+                    }
+                })
             }.pointerInput(document.id) {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
+                    var scale = currentZoom
+                    var translation = currentPan
                     do {
                         val event = awaitPointerEvent()
                         val zoomChange = event.calculateZoom()
                         val panChange = event.calculatePan()
                         val pointers = event.changes.count { it.pressed }
-                        if (pointers >= 2 || zoomChange != 1f) {
-                            val nextScale = (scale * zoomChange).coerceIn(1f, 4f)
-                            val nextPan = clampPan(pan * (nextScale / scale) + panChange, nextScale)
-                            scale = nextScale
-                            pan = nextPan
-                            event.changes.forEach { it.consume() }
-                        } else if (scale > 1.02f && panChange != Offset.Zero) {
-                            pan = clampPan(pan + panChange, scale)
+                        if (zoomChange != 1f || pointers >= 2 || (scale > 1.02f && panChange != Offset.Zero)) {
+                            val target = (scale * zoomChange).coerceIn(1f, 4f)
+                            translation = clampPan(translation * (target / scale) + panChange, target)
+                            scale = target
+                            transform(scale, translation)
                             event.changes.forEach { it.consume() }
                         }
                     } while (event.changes.any { it.pressed })
                 }
-            },
+            }.testTag("dockPdfPages"),
     ) {
         LazyColumn(
-            state = pdfListState,
-            userScrollEnabled = scale <= 1.02f,
+            state = listState,
+            userScrollEnabled = zoom <= 1.02f,
             modifier =
                 Modifier.fillMaxSize().graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                    translationX = pan.x
-                    translationY = pan.y
+                    scaleX = zoom
+                    scaleY = zoom
+                    val clamped = clampPan(pan, zoom)
+                    translationX = clamped.x
+                    translationY = clamped.y
                 },
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            itemsIndexed(List(totalPages) { it }, key = { _, page -> page }) { _, pageIdx ->
-                BottomReaderSinglePdfPage(document, pageIdx, loadPdfPage)
+            items(count, key = { it }) { index ->
+                BottomReaderSinglePdfPage(document, index, if (index == activePage) excerpts else emptyList(), settings, loadPdfPage)
             }
         }
-        Row(
-            Modifier
-                .align(Alignment.BottomEnd)
-                .padding(10.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            if (scale > 1.05f) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = Color(0xCC181A18),
-                    modifier =
-                        Modifier.clip(RoundedCornerShape(14.dp)).clickable {
-                            haptics.tap()
-                            scale = 1f
-                            pan = Offset.Zero
-                        },
-                ) {
-                    Text(
-                        "${"%.1f".format(scale)}x · Reset",
-                        Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
-                    )
+        if (zoom > 1.05f) {
+            Surface(
+                modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp),
+                shape = RoundedCornerShape(14.dp),
+                tonalElevation = 3.dp,
+            ) {
+                TextButton(onClick = { onTransform(1f, Offset.Zero) }, modifier = Modifier.testTag("resetDockZoom")) {
+                    Text("Reset zoom")
                 }
             }
         }
@@ -583,49 +534,94 @@ private fun BottomReaderPdfPages(
 private fun BottomReaderSinglePdfPage(
     document: LibraryDocument,
     pageIndex: Int,
+    passages: List<SourcePassage>,
+    settings: ReadingSettings,
     loadPdfPage: suspend (LibraryDocument, Int, Int) -> DocumentPreview,
 ) {
-    val cacheKey = "${document.id}#${document.cachedLocally}#$pageIndex"
-    var preview by remember(cacheKey) { mutableStateOf(bottomPdfPageCache.get(cacheKey)) }
-    LaunchedEffect(cacheKey) {
-        if (preview == null) {
-            preview =
-                try {
-                    loadPdfPage(document, pageIndex, 1400).also {
-                        bottomPdfPageCache.put(cacheKey, it)
-                    }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    DocumentPreview(message = "Could not display page ${pageIndex + 1}.")
-                }
+    val key = bottomPdfKey(document, pageIndex)
+    var preview by remember(key) { mutableStateOf(bottomPdfPageCache.get(key)) }
+    var attempt by remember(key) { mutableIntStateOf(0) }
+    var error by remember(key) { mutableStateOf<String?>(null) }
+    LaunchedEffect(key, attempt) {
+        if (preview != null) return@LaunchedEffect
+        error = null
+        try {
+            preview = getBottomPdfPage(document, pageIndex, loadPdfPage)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            error = failure.message ?: "Could not display this page."
         }
     }
-    Surface(
-        shape = RoundedCornerShape(6.dp),
-        shadowElevation = 2.dp,
-        color = Color.White,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        val result = preview
-        when {
-            result == null ->
-                Box(
-                    Modifier.fillMaxWidth().aspectRatio(0.75f),
-                    contentAlignment = Alignment.Center,
-                ) { CircularProgressIndicator(Modifier.size(24.dp)) }
-            result.bitmap != null ->
+    val bitmap = preview?.bitmap
+    val failure = error
+    when {
+        bitmap != null ->
+            Surface(shape = RoundedCornerShape(6.dp), color = Color.White, modifier = Modifier.fillMaxWidth()) {
                 Image(
-                    bitmap = result.bitmap.asImageBitmap(),
+                    bitmap.asImageBitmap(),
                     contentDescription = "Original PDF page ${pageIndex + 1}",
                     contentScale = ContentScale.FillWidth,
                     modifier = Modifier.fillMaxWidth(),
                 )
-            else ->
-                Box(
-                    Modifier.fillMaxWidth().padding(20.dp),
-                    contentAlignment = Alignment.Center,
-                ) { Text(result.message.orEmpty(), color = Color.DarkGray) }
-        }
+            }
+        failure != null -> IndexedDockPage(passages, settings, failure, retry = { attempt++ })
+        else ->
+            Box(Modifier.fillMaxWidth().aspectRatio(0.75f), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(Modifier.size(24.dp))
+            }
     }
+}
+
+@Composable
+private fun IndexedDockPage(
+    passages: List<SourcePassage>,
+    settings: ReadingSettings,
+    message: String,
+    retry: (() -> Unit)?,
+) {
+    // Later pages can fail individually inside the original PDF's scrolling list.
+    Column(Modifier.fillMaxWidth().heightIn(min = 144.dp).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(message, style = MaterialTheme.typography.bodyMedium)
+        if (retry != null) TextButton(onClick = retry) { Text("Retry") }
+        if (passages.isNotEmpty()) Text("Indexed text", style = MaterialTheme.typography.titleSmall)
+        passages.forEach { PassageText(it, settings) }
+    }
+}
+
+@Composable
+private fun PassageText(
+    passage: SourcePassage,
+    settings: ReadingSettings,
+) {
+    SelectionContainer {
+        Text(
+            passage.text,
+            Modifier.fillMaxWidth().testTag("sheetPassage-${passage.id}"),
+            fontFamily = if (settings.serif) FontFamily.Serif else FontFamily.SansSerif,
+            fontSize = settings.fontSize.sp,
+            lineHeight = (settings.fontSize * settings.lineSpacing).sp,
+        )
+    }
+}
+
+private fun bottomPdfKey(
+    document: LibraryDocument,
+    page: Int,
+) = Triple(document.id, document.contentHash ?: document.remoteEtag ?: document.localPath, page)
+
+private suspend fun getBottomPdfPage(
+    document: LibraryDocument,
+    page: Int,
+    loadPdfPage: suspend (LibraryDocument, Int, Int) -> DocumentPreview,
+): DocumentPreview {
+    val key = bottomPdfKey(document, page)
+    bottomPdfPageCache.get(key)?.let { return it }
+    val preview = loadPdfPage(document, page, 1100)
+    if (preview.bitmap == null || preview.pageCount < 1) {
+        throw IOException(preview.message ?: "Could not display the original PDF.")
+    }
+    if (preview.pageIndex != page) throw IOException("Page ${page + 1} is missing from this original.")
+    bottomPdfPageCache.put(key, preview)
+    return preview
 }

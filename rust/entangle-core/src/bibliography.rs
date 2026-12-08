@@ -523,7 +523,7 @@ pub(crate) fn resolve_bibliographic_links_tx(tx: &Transaction<'_>) -> Result<u32
     let mut id_lookup: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
     {
         let mut stmt =
-            tx.prepare("SELECT document_id, id_type, normalized_value FROM document_identifiers")?;
+            tx.prepare("SELECT i.document_id, i.id_type, i.normalized_value FROM document_identifiers i JOIN documents d ON d.id=i.document_id WHERE d.source_provider NOT IN ('google_drive_pending','google_drive_archive')")?;
         let rows = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,

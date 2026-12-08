@@ -70,6 +70,8 @@ import dev.entangle.app.diagnostics.DebugDiagnosticsSettingsSection
 internal fun SettingsScreen(
     state: AppState,
     viewModel: EntangleViewModel,
+    onConnectDrive: (Boolean) -> Unit,
+    onPickDrive: () -> Unit,
 ) {
     val settings = state.readingSettings
     val haptics = rememberEntangleHaptics(settings.hapticsEnabled)
@@ -364,13 +366,10 @@ internal fun SettingsScreen(
             CloudLifecycleSheet(state, viewModel) { activeSheet = null }
         }
         "googleDrive" -> {
-            GoogleDriveSheet(state, viewModel) { activeSheet = null }
-        }
-        "s3Webdav" -> {
-            S3AndWebDavSheet(state, viewModel) { activeSheet = null }
+            GoogleDriveSheet(state, viewModel, onConnectDrive, onPickDrive) { activeSheet = null }
         }
         "knowledgeVault" -> {
-            KnowledgeVaultSheet(state, viewModel) { activeSheet = null }
+            RecoveryFileSheet(state, viewModel, onDismiss = { activeSheet = null })
         }
     }
 
@@ -456,10 +455,10 @@ internal fun SettingsScreen(
             val cloud = state.cloudSettings
             val pdfMb = state.localPdfCacheBytes / (1024.0 * 1024.0)
             val streamText = if (cloud.remotePdfStreamingEnabled) "on" else "off"
-            SettingsGroup("CLOUD & STORAGE LIFECYCLE") {
+            SettingsGroup("DRIVE & STORAGE") {
                 SettingsRow(
                     icon = Icons.Default.Build,
-                    title = "PDF Cache & Streaming",
+                    title = "Storage & offline reading",
                     subtitle = "${"%.1f".format(pdfMb)} MB cached · Budget ${cloud.cacheBudget.label} · Streaming $streamText",
                     onClick = {
                         haptics.tap()
@@ -470,13 +469,8 @@ internal fun SettingsScreen(
                 HorizontalDivider(Modifier.padding(start = 56.dp))
                 SettingsRow(
                     icon = Icons.Default.Settings,
-                    title = "Google Drive (Books)",
-                    subtitle =
-                        if (cloud.googleDriveConnected) {
-                            "Signed in · ${cloud.googleAccountEmail ?: "drive.file"}"
-                        } else {
-                            "Sign in with Google to upload & stream books"
-                        },
+                    title = "Google Drive",
+                    subtitle = driveConnectionStatus(cloud),
                     onClick = {
                         haptics.tap()
                         activeSheet = "googleDrive"
@@ -485,25 +479,9 @@ internal fun SettingsScreen(
                 )
                 HorizontalDivider(Modifier.padding(start = 56.dp))
                 SettingsRow(
-                    icon = Icons.Default.Settings,
-                    title = "S3-Compatible & WebDAV",
-                    subtitle =
-                        listOfNotNull(
-                            if (cloud.s3Enabled) "S3: ${cloud.s3BucketSummary}" else null,
-                            if (cloud.webDavEnabled) "WebDAV: ${cloud.webDavSummary}" else null,
-                        ).ifEmpty { listOf("Configure Cloudflare R2, B2, S3, or Nextcloud") }.joinToString(" · "),
-                    onClick = {
-                        haptics.tap()
-                        activeSheet = "s3Webdav"
-                    },
-                    tag = "settingsS3Webdav",
-                )
-                HorizontalDivider(Modifier.padding(start = 56.dp))
-                SettingsRow(
                     icon = Icons.Default.Info,
-                    title = "Encrypted Knowledge Vault",
-                    subtitle =
-                        cloud.lastVaultBackupAt?.let { "Backed up · $it" } ?: "Back up notes, highlights, ratings & extraction artifacts",
+                    title = "Recovery files",
+                    subtitle = "Export or import an encrypted library snapshot",
                     onClick = {
                         haptics.tap()
                         activeSheet = "knowledgeVault"

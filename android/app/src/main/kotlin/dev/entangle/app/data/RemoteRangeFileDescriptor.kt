@@ -40,6 +40,7 @@ internal class DiskBlockRangeCache(
     private val memoryCache =
         object : LinkedHashMap<String, ByteArray>(32, 0.75f, true) {}
     private var currentMemoryBytes: Long = 0L
+    private var diskCapacity = maxTotalBytes
 
     fun read(
         documentId: String,
@@ -132,15 +133,15 @@ internal class DiskBlockRangeCache(
             }
         }
         val fetched = fetcher.fetchRange(blockStart, blockEndInclusive)
-        if (fetched.isEmpty()) {
-            throw IOException("Empty range response for bytes $blockStart-$blockEndInclusive")
+        if (fetched.size != expectedLen) {
+            throw IOException("Invalid range response for bytes $blockStart-$blockEndInclusive")
         }
         synchronized(lock) {
-            docDir.mkdirs()
-            val part = File(docDir, "$fileName.part")
-            part.writeBytes(fetched)
-            if (!part.renameTo(blockFile)) {
-                part.delete()
+            if (fetched.size <= diskCapacity) {
+                docDir.mkdirs()
+                val part = File(docDir, "$fileName.part")
+                part.writeBytes(fetched)
+                if (!part.renameTo(blockFile)) part.delete()
             }
             putMemoryLocked(cacheKey, fetched)
             trimIfNeededLocked()
@@ -148,7 +149,15 @@ internal class DiskBlockRangeCache(
         return fetched
     }
 
-    private fun trimIfNeededLocked() {
+    fun trimToBytes(bytes: Long) = synchronized(lock) { trimIfNeededLocked(bytes) }
+
+    fun setDiskCapacity(bytes: Long) =
+        synchronized(lock) {
+            diskCapacity = minOf(maxTotalBytes, bytes)
+            trimIfNeededLocked()
+        }
+
+    private fun trimIfNeededLocked(limit: Long = diskCapacity) {
         val files =
             rootDir
                 .walkTopDown()
@@ -157,22 +166,18 @@ internal class DiskBlockRangeCache(
                 .toList()
         var currentTotal = files.sumOf { it.length() }
         for (file in files) {
-            if (currentTotal <= maxTotalBytes) break
+            if (currentTotal <= limit) break
             val len = file.length()
             if (file.delete()) {
                 currentTotal -= len
-                val docId = file.parentFile?.name
-                if (docId != null) {
-                    memoryCache.remove("$docId/${file.name}")?.let { evicted ->
-                        currentMemoryBytes -= evicted.size
-                    }
-                }
+                val cacheKey = file.relativeTo(rootDir).invariantSeparatorsPath
+                memoryCache.remove(cacheKey)?.let { evicted -> currentMemoryBytes -= evicted.size }
             }
         }
     }
 
     companion object {
-        const val DEFAULT_BLOCK_SIZE_BYTES: Int = 512 * 1024
+        const val DEFAULT_BLOCK_SIZE_BYTES: Int = 128 * 1024
         const val DEFAULT_MAX_CACHE_BYTES: Long = 64L * 1024L * 1024L
         const val DEFAULT_MAX_MEMORY_BYTES: Long = 8L * 1024L * 1024L
     }
@@ -193,9 +198,6 @@ internal class RemoteRangeProxyCallback(
     ): Int =
         try {
             blockCache.read(documentId, offset, size, totalSize, data, fetcher)
-        } catch (error: RangeUnsupportedException) {
-            PdfSourceOpener.markRangeUnsupported(documentId)
-            throw ErrnoException("onRead", OsConstants.EIO, error)
         } catch (error: Exception) {
             throw ErrnoException("onRead", OsConstants.EIO, error)
         }
@@ -208,13 +210,6 @@ internal object PdfSourceOpener {
         HandlerThread("entangle-range-proxy").apply { start() }
     }
     private val proxyHandler: Handler by lazy { Handler(proxyThread.looper) }
-    private val rangeUnsupportedDocIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
-
-    fun markRangeUnsupported(documentId: String) {
-        rangeUnsupportedDocIds.add(documentId)
-    }
-
-    fun consumeRangeUnsupported(documentId: String): Boolean = rangeUnsupportedDocIds.remove(documentId)
 
     fun openSeekableDescriptor(
         context: Context,
@@ -222,7 +217,6 @@ internal object PdfSourceOpener {
         blockCache: DiskBlockRangeCache,
         fetcherProvider: ((LibraryDocument) -> RemoteByteRangeFetcher?)?,
     ): ParcelFileDescriptor {
-        rangeUnsupportedDocIds.remove(document.id)
         val localFile = File(document.localPath)
         if (localFile.isFile && localFile.length() > 0L) {
             return ParcelFileDescriptor.open(localFile, ParcelFileDescriptor.MODE_READ_ONLY)

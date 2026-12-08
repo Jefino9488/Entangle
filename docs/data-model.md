@@ -1,14 +1,14 @@
 # Persistent source and knowledge data model
 
-The Rust-owned SQLite schema has transactional migrations through v12. The library starts empty.
+The Rust-owned SQLite schema has transactional migrations through v14. The library starts empty.
 
 | Entity | Persistent responsibility |
 | --- | --- |
-| Document | UUID, title, private path, media type, import timestamp, ingestion status/error, indexed count, optional category and last-read timestamp |
+| Document | UUID, title, private path, media type, import timestamp, ingestion status/error, indexed count, category and last-read timestamp. Source fields record the provider, Drive file ID, revision signature, original SHA-256, size and local cache state. |
 | Category | User-created, case-insensitively unique name; deleting a category keeps its books uncategorized |
 | DocumentEdition | Specific imported edition identity, separate from logical document |
 | Passage | Exact extracted text, section, actual PDF page or nullable reflow page, ordinal, offsets, extraction method and independent assertion-index version |
-| ReadingPosition | Zero-based PDF page or reflow passage ordinal, independent scroll offset |
+| ReadingPosition | Primary reader's zero-based PDF page or reflow passage ordinal and scroll offset. The secondary dock saves its active citation, page and detent separately in Android saved state. |
 | ExtractionQueue | Staged extraction rows and remaining indexing checkpoint |
 | Concept | Canonical Unicode-normalized identity and display label |
 | ConceptAlias | Actual alternative spelling observed in source text |
@@ -53,3 +53,7 @@ Different source explanations retain their own passages and assertions. Reader-s
 OpenRouter review responses can refer only to client-supplied source/candidate IDs. Every accepted connection carries two exact source quotations, each at least four distinct words, from different passages. Citation records contain the actual SourcePassage, reading/related-source role and exact original extracted-text UTF-8 start/end offsets. Whitespace-normalized matching maps back to original character/byte positions. A quote cannot silently drop nearby preceding negation. A book/page/passage action opens the actual cited location.
 
 Generated relationship types and explanations remain machine-reviewed suggestions, separate from persisted observed co-occurrence assertions. Review caching is private Android cache storage keyed by prompt version, selected model, excerpt/context contents and edition identities; the Rust-owned library database remains authoritative for source locations.
+
+## Remote source compatibility
+
+Earlier source provider values and locators are retained. Schema v14 adds missing source columns to early schema-13 databases. S3 and WebDAV locators are archival metadata. Entangle can read their cached files and indexed passages. Existing Drive MD5 or revision fingerprints remain valid when they identify the same bytes. New imports record the current revision and Drive checksum when available, along with a locally computed SHA-256.

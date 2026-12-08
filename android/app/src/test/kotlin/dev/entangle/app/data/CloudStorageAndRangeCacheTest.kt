@@ -1,11 +1,15 @@
 package dev.entangle.app.data
 
+import dev.entangle.app.domain.LibraryDocument
+import dev.entangle.app.domain.RemoteCatalogEntry
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.net.URL
+import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.nio.file.Files
 
 class CloudStorageAndRangeCacheTest {
@@ -96,45 +100,56 @@ class CloudStorageAndRangeCacheTest {
     }
 
     @Test
-    fun s3SigV4BuildsExpectedAuthorizationAndUrls() {
-        val cfg =
-            S3Config(
-                enabled = true,
-                endpointUrl = "https://s3.example.com",
-                region = "us-east-1",
-                bucket = "my-books",
-                prefix = "entangle/",
-                accessKeyId = "AKIAEXAMPLE",
-                secretAccessKey = "secret-key-example",
-                pathStyle = true,
-            )
-        val url = S3Client.buildObjectUrl(cfg, "entangle/books/neuro book.pdf")
-        assertEquals("https://s3.example.com/my-books/entangle/books/neuro%20book.pdf", url.toString())
-
-        val signed =
-            S3Client.signRequest(
-                cfg = cfg,
-                method = "GET",
-                url = URL("https://s3.example.com/my-books/entangle/books/test.pdf"),
-                queryParams = emptyMap(),
-                payloadSha256 = "UNSIGNED-PAYLOAD",
-                extraHeaders = mapOf("range" to "bytes=0-1023"),
-                nowMillis = 1_700_000_000_000L,
-            )
-        val auth = signed["authorization"].orEmpty()
-        assertTrue(auth.startsWith("AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/"))
-        assertTrue(auth.contains("SignedHeaders=host;range;x-amz-content-sha256;x-amz-date"))
+    fun pickerKeepsUniqueFileAndFolderIdsInSelectionOrder() {
+        assertEquals(listOf("first", "folder", "third"), pickedDriveIds(" first,folder,first,,third "))
+        assertTrue(pickedDriveIds(null).isEmpty())
     }
 
     @Test
-    fun googleDriveOAuthParsesRedirectAndPkceChallenge() {
-        val result = GoogleDriveClient.parseOAuthRedirectQuery("code=4%2Fabc123&state=xyz_99")
-        assertEquals("4/abc123", result.code)
-        assertEquals("xyz_99", result.state)
-        assertEquals(null, result.error)
+    fun interruptedDownloadRetainsBytesAndCanResumeFromTheExactOffset() {
+        val destination = ByteArrayOutputStream()
+        assertThrows(IOException::class.java) { copyDriveBytes("abc".byteInputStream(), destination, 6) }
+        assertEquals(3, destination.size())
+        validateRange("bytes 3-5/6", destination.size().toLong(), 5, 6)
+        copyDriveBytes("def".byteInputStream(), destination, 3)
+        assertEquals("abcdef", destination.toString())
+        assertThrows(RangeUnsupportedException::class.java) { validateRange("bytes 0-5/6", 3, 5, 6) }
+        assertThrows(RangeUnsupportedException::class.java) { validateRange(null, 3, 5, 6) }
+    }
 
-        val errResult = GoogleDriveClient.parseOAuthRedirectQuery("error=access_denied&state=xyz_99")
-        assertEquals("access_denied", errResult.error)
+    @Test
+    fun uploadUsesTheBytesDriveAcknowledged() {
+        assertEquals(256L, uploadedOffset("bytes=0-255"))
+        assertEquals(0L, uploadedOffset(null))
+        assertEquals(0L, uploadedOffset("bytes=1-255"))
+    }
+
+    @Test
+    fun driveEditionAcceptsExistingChecksumsAndRejectsChangedRevisions() {
+        val current = RemoteCatalogEntry("google_drive", "id", "Title", 6, "revision:r2:abcdef", checksum = "abcdef", revision = "r2")
+        assertTrue(current.matchesDriveEdition("abcdef"))
+        assertTrue(current.matchesDriveEdition("revision:r2:abcdef"))
+        assertTrue(!current.matchesDriveEdition("revision:r1:abcdef"))
+        assertTrue(!current.matchesDriveEdition(null))
+    }
+
+    @Test
+    fun legacySourceKeepsOriginalMetadataAndIsIneligibleForRemoteReading() {
+        for (provider in listOf("s3", "webdav")) {
+            val book =
+                LibraryDocument(
+                    "legacy",
+                    "Legacy book",
+                    "/cached.pdf",
+                    "application/pdf",
+                    sourceProvider = provider,
+                    sourceLocator = "original.pdf",
+                )
+            assertTrue(book.isLegacyCloudSource)
+            assertTrue(!book.isAvailableRemotely)
+            assertTrue(book.cachedLocally)
+            assertEquals("original.pdf", book.sourceLocator)
+        }
     }
 
     @Test

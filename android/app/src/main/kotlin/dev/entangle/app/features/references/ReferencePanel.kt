@@ -510,7 +510,7 @@ private fun RelatedPassage(
                 onClick = { onOpenSource(reference.asPassage()) },
                 modifier = Modifier.testTag("readRelated-${reference.id}"),
             ) {
-                Text("Read book")
+                Text("Read Book")
             }
         }
     }

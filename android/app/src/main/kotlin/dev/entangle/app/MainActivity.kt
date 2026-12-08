@@ -9,7 +9,6 @@ import androidx.activity.viewModels
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
 import dev.entangle.app.core.EntangleViewModel
-import dev.entangle.app.data.AppForegroundState
 import dev.entangle.app.diagnostics.AppDiagnostics
 import dev.entangle.app.ui.EntangleApp
 
@@ -26,13 +25,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        AppForegroundState.setResumed(true)
         AppDiagnostics.onAppResume(applicationContext)
         viewModel.resumePreview()
     }
 
     override fun onPause() {
-        AppForegroundState.setResumed(false)
         AppDiagnostics.onAppPause(applicationContext)
         super.onPause()
     }

@@ -1101,6 +1101,16 @@ impl Engine {
         self.lock()?.touch_document_access(&document_id)?;
         Ok(())
     }
+    pub fn rename_remote_document(
+        &self,
+        document_id: String,
+        title: String,
+        revision: String,
+    ) -> Result<(), EngineError> {
+        Ok(self
+            .lock()?
+            .rename_remote_document(&document_id, &title, &revision)?)
+    }
     pub fn evictable_cached_documents(&self) -> Result<Vec<DocumentRecord>, EngineError> {
         Ok(self
             .lock()?
@@ -1131,6 +1141,22 @@ impl Engine {
     pub fn export_user_vault_json(&self) -> Result<String, EngineError> {
         Ok(self.lock()?.export_user_vault_json()?)
     }
+    pub fn export_library_snapshot(&self, path: String) -> Result<(), EngineError> {
+        Ok(self.lock()?.export_library_snapshot(&path)?)
+    }
+    pub fn restore_library_snapshot(
+        &self,
+        path: String,
+    ) -> Result<VaultRestoreReportRecord, EngineError> {
+        let r = self.lock()?.restore_library_snapshot(&path)?;
+        Ok(VaultRestoreReportRecord {
+            categories_restored: r.categories_restored,
+            documents_restored: r.documents_restored,
+            annotations_restored: r.annotations_restored,
+            feedback_restored: r.feedback_restored,
+            assertions_restored: r.assertions_restored,
+        })
+    }
     pub fn import_user_vault_json(
         &self,
         vault_json: String,
@@ -1159,6 +1185,17 @@ impl Engine {
             .map(Into::into)
             .collect())
     }
+    pub fn find_document(
+        &self,
+        document_id: String,
+    ) -> Result<Option<DocumentRecord>, EngineError> {
+        Ok(self.lock()?.find_document(&document_id)?.map(Into::into))
+    }
+
+    pub fn indexed_pdf_page_count(&self, document_id: String) -> Result<u32, EngineError> {
+        Ok(self.lock()?.indexed_pdf_page_count(&document_id)?)
+    }
+
     pub fn save_position(
         &self,
         document_id: String,
@@ -1370,6 +1407,20 @@ impl Engine {
             .map(Into::into)
             .collect())
     }
+    pub fn passage_range(
+        &self,
+        document_id: String,
+        first_ordinal: u32,
+        count: u32,
+    ) -> Result<Vec<PassageRecord>, EngineError> {
+        Ok(self
+            .lock()?
+            .passage_range(&document_id, first_ordinal, count)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
     pub fn sections(&self, document_id: String) -> Result<Vec<SectionRecord>, EngineError> {
         Ok(self
             .lock()?
@@ -1948,7 +1999,7 @@ mod tests {
         .unwrap();
 
         let engine = Engine::open(db.to_string_lossy().into_owned()).unwrap();
-        assert_eq!(engine.status().unwrap().schema_version, 13);
+        assert_eq!(engine.status().unwrap().schema_version, 14);
 
         engine
             .register_document(

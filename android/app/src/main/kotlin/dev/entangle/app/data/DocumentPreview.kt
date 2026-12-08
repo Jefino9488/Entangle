@@ -140,18 +140,7 @@ suspend fun loadDocumentPreview(
                     descriptorOpener?.invoke(document)
                         ?: ParcelFileDescriptor.open(File(document.localPath), ParcelFileDescriptor.MODE_READ_ONLY)
                 descriptor.use { pfd ->
-                    PdfRenderer(pfd).use { renderer ->
-                        require(renderer.pageCount > 0) { "This PDF has no pages." }
-                        renderer.openPage(pageIndex.coerceIn(0, renderer.pageCount - 1)).use { page ->
-                            val scale = min(targetWidth.toDouble() / page.width, sqrt(4_500_000.0 / (page.width.toDouble() * page.height)))
-                            val width = (page.width * scale).toInt().coerceAtLeast(1)
-                            val height = (page.height * scale).toInt().coerceAtLeast(1)
-                            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                            bitmap.eraseColor(Color.WHITE)
-                            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                            DocumentPreview(bitmap = bitmap, pageCount = renderer.pageCount, pageIndex = page.index)
-                        }
-                    }
+                    PdfRenderer(pfd).use { renderer -> renderer.renderPage(pageIndex, targetWidth) }
                 }
             }
             "text/plain", "text/markdown" -> {
@@ -173,3 +162,75 @@ suspend fun loadDocumentPreview(
             else -> error("Use the extracted passage reader for this document format.")
         }
     }
+
+private fun PdfRenderer.renderPage(
+    pageIndex: Int,
+    targetWidth: Int,
+): DocumentPreview {
+    require(pageCount > 0) { "This PDF has no pages." }
+    return openPage(pageIndex.coerceIn(0, pageCount - 1)).use { page ->
+        val scale = min(targetWidth.toDouble() / page.width, sqrt(4_500_000.0 / (page.width.toDouble() * page.height)))
+        val width = (page.width * scale).toInt().coerceAtLeast(1)
+        val height = (page.height * scale).toInt().coerceAtLeast(1)
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(Color.WHITE)
+        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+        DocumentPreview(bitmap = bitmap, pageCount = pageCount, pageIndex = page.index)
+    }
+}
+
+/** Keep the current and reference books open. Each native page is closed immediately after rendering. */
+internal class ReaderPdfSessions {
+    private class Session {
+        lateinit var renderer: PdfRenderer
+
+        @Volatile var deadline = Long.MAX_VALUE
+    }
+
+    private val sessions = LinkedHashMap<String, Session>(4, 0.75f, true)
+
+    @Synchronized
+    fun render(
+        key: String,
+        page: Int,
+        width: Int,
+        budgetMillis: Long,
+        open: (() -> Long) -> ParcelFileDescriptor,
+    ): DocumentPreview {
+        val deadline = if (budgetMillis > 0) android.os.SystemClock.elapsedRealtime() + budgetMillis else Long.MAX_VALUE
+        val session =
+            sessions[key] ?: Session().also { new ->
+                if (sessions.size == 2) {
+                    val oldest = sessions.entries.iterator()
+                    oldest
+                        .next()
+                        .value.renderer
+                        .close()
+                    oldest.remove()
+                }
+                new.deadline = deadline
+                val descriptor = open { new.deadline }
+                new.renderer =
+                    try {
+                        PdfRenderer(descriptor)
+                    } catch (error: Exception) {
+                        descriptor.close()
+                        throw error
+                    }
+                sessions[key] = new
+            }
+        session.deadline = deadline
+        return try {
+            session.renderer.renderPage(page, width)
+        } catch (error: Exception) {
+            sessions.remove(key)?.renderer?.close()
+            throw error
+        }
+    }
+
+    @Synchronized
+    fun close() {
+        for (session in sessions.values) session.renderer.close()
+        sessions.clear()
+    }
+}

@@ -66,6 +66,22 @@ impl Engine {
         self: Arc<Self>,
         archive_path: String,
     ) -> Result<String, EngineError> {
+        self.install_semantic_model(archive_path, true)?
+            .ok_or_else(Self::semantic_lock_error)
+    }
+
+    pub fn install_bundled_semantic_model(
+        self: Arc<Self>,
+        archive_path: String,
+    ) -> Result<Option<String>, EngineError> {
+        self.install_semantic_model(archive_path, false)
+    }
+
+    fn install_semantic_model(
+        &self,
+        archive_path: String,
+        replace: bool,
+    ) -> Result<Option<String>, EngineError> {
         let _guard = self
             .semantic_files
             .lock()
@@ -73,6 +89,14 @@ impl Engine {
         fs::create_dir_all(&self.semantic_models).map_err(file_error)?;
         let staged = tempfile::tempdir_in(&self.semantic_models).map_err(file_error)?;
         let bundle = EmbeddingBundle::unpack(archive_path.as_ref(), staged.path())?;
+        if !replace
+            && self
+                .lock()?
+                .semantic_model()?
+                .is_some_and(|m| m.fingerprint != bundle.fingerprint)
+        {
+            return Ok(None);
+        }
         // Verify the actual graph, tokenizer and output before publishing a selection.
         EmbeddingSession::load(staged.path(), &bundle, 2)?
             .embed(&["Entangle validates the local embedding model.", "Water"])?;
@@ -95,7 +119,7 @@ impl Engine {
         if let Some(old) = old {
             let _ = fs::remove_dir_all(self.semantic_models.join(old));
         }
-        Ok(bundle.fingerprint)
+        Ok(Some(bundle.fingerprint))
     }
 
     pub fn remove_semantic_model(&self) -> Result<(), EngineError> {

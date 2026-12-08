@@ -61,7 +61,7 @@ class NativeIntegrationTest {
         NativeSourceFixture().use { fixture ->
             val engine = fixture.engine
             assertTrue(engine.status().fts5Enabled)
-            assertEquals(12u, engine.status().schemaVersion)
+            assertEquals(14u, engine.status().schemaVersion)
             assertEquals(2u, engine.status().documentCount)
             val primary = engine.passages(fixture.primaryId, null)
             assertTrue(primary.isNotEmpty())

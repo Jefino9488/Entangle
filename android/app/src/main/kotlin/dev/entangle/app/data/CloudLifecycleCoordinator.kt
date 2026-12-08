@@ -10,16 +10,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import uniffi.entangle_android.Engine
-import uniffi.entangle_android.VaultRestoreReportRecord
 import java.io.File
 import java.io.IOException
 import java.util.UUID
-
-internal data class VaultSyncResult(
-    val uploadedDocuments: Int = 0,
-    val artifactsUploaded: Int = 0,
-    val message: String,
-)
 
 internal class CloudLifecycleCoordinator(
     private val context: Context,
@@ -28,28 +21,8 @@ internal class CloudLifecycleCoordinator(
     val coverCache: DocumentCoverCache,
     val rangeCache: DiskBlockRangeCache,
     val preferences: CloudPreferences,
+    val googleDrive: GoogleDriveClient = GoogleDriveClient(context, preferences),
 ) {
-    val googleDrive = GoogleDriveClient(preferences)
-    val s3Client = S3Client { preferences.s3Config() }
-    val webDavClient = WebDavClient { preferences.webDavConfig() }
-
-    private val transferMutex = Mutex()
-
-    fun clientFor(provider: String): RemoteSourceClient? =
-        when (provider) {
-            "google_drive" -> googleDrive
-            "s3" -> s3Client
-            "webdav" -> webDavClient
-            else -> null
-        }
-
-    fun vaultClientFor(target: String): VaultObjectStorageClient? =
-        when (target) {
-            "s3" -> s3Client
-            "webdav" -> webDavClient
-            else -> null
-        }
-
     suspend fun ensureCoverThumbnail(document: LibraryDocument) {
         withContext(Dispatchers.IO) {
             if (coverCache.fileFor(document.id).isFile) return@withContext
@@ -76,32 +49,34 @@ internal class CloudLifecycleCoordinator(
 
     suspend fun uploadDocument(
         document: LibraryDocument,
-        providerId: String,
         evictAfterUpload: Boolean = false,
     ): LibraryDocument =
         withContext(Dispatchers.IO) {
-            val client =
-                clientFor(providerId)
-                    ?: throw IllegalArgumentException("Unsupported cloud storage provider: $providerId")
-            val localFile = File(document.localPath)
-            require(localFile.isFile) { "Download or cache this book locally before uploading it." }
+            val localFile = cachedSource(document) ?: throw IOException("Select an available local original first.")
 
             ensureCoverThumbnail(document)
-            val hash = document.contentHash?.takeIf { it.isNotBlank() } ?: sha256File(localFile)
+            val hash = sha256File(localFile)
+            if (document.contentHash != null && document.contentHash != hash) {
+                throw IOException("This original does not match the indexed edition.")
+            }
             val remoteName = buildRemoteFileName(document)
-            val uploaded = client.uploadFile(remoteName, localFile, document.mediaType)
+            val uploaded = googleDrive.uploadFile(remoteName, localFile, document.mediaType)
+            require(
+                uploaded.etag != null &&
+                    uploaded.sizeBytes == localFile.length() &&
+                    uploaded.checksum == digestFile(localFile, "MD5"),
+            ) { "Could not verify the uploaded Drive edition." }
 
             engine.setDocumentSource(
                 documentId = document.id,
-                sourceProvider = providerId,
+                sourceProvider = "google_drive",
                 sourceLocator = uploaded.locator,
                 remoteEtag = uploaded.etag,
                 contentHash = hash,
                 fileSizeBytes = (uploaded.sizeBytes.takeIf { it > 0L } ?: localFile.length()).toULong(),
             )
 
-            if (evictAfterUpload && document.isIndexed) {
-                localFile.delete()
+            if (evictAfterUpload && document.isIndexed && localFile.delete()) {
                 rangeCache.clearDocument(document.id)
                 engine.setDocumentCached(document.id, null, false, uploaded.sizeBytes.toULong())
             } else {
@@ -112,86 +87,191 @@ internal class CloudLifecycleCoordinator(
         }
 
     suspend fun offloadLocalCopy(document: LibraryDocument): LibraryDocument =
-        withContext(Dispatchers.IO) {
-            require(document.isAvailableRemotely) { "Upload this book to cloud storage before removing its local copy." }
-            require(document.isIndexed) { "Finish indexing this book before offloading its local copy." }
-            ensureCoverThumbnail(document)
-            File(document.localPath).delete()
-            rangeCache.clearDocument(document.id)
-            engine.setDocumentCached(document.id, null, false, document.fileSizeBytes.takeIf { it > 0L }?.toULong())
-            engine.documents().first { it.id == document.id }.toDomain()
+        transferMutex.withLock {
+            withContext(Dispatchers.IO) {
+                require(document.isAvailableRemotely && document.isIndexed && document.remoteEtag != null) {
+                    "A verified Drive original and a finished index are required before offloading."
+                }
+                verifiedDriveSource(document)
+                ensureCoverThumbnail(document)
+                val local = cachedSource(document)
+                if (local != null && !local.delete()) throw IOException("Could not remove this cached original.")
+                preferences.setPinned(document.id, false)
+                rangeCache.clearDocument(document.id)
+                engine.setDocumentCached(document.id, null, false, document.fileSizeBytes.takeIf { it > 0L }?.toULong())
+                engine.documents().first { it.id == document.id }.toDomain()
+            }
         }
 
     suspend fun hydrateToLocalCache(document: LibraryDocument): LibraryDocument =
         transferMutex.withLock {
             withContext(Dispatchers.IO) {
-                val existing = File(document.localPath)
-                if (document.cachedLocally && existing.isFile && existing.length() > 0L) {
+                val existing = cachedSource(document)
+                if (existing != null) {
+                    if (!document.cachedLocally) {
+                        engine.setDocumentCached(document.id, existing.absolutePath, true, existing.length().toULong())
+                    }
                     engine.touchDocumentAccess(document.id)
                     return@withContext engine.documents().first { it.id == document.id }.toDomain()
                 }
-                val locator =
-                    document.sourceLocator?.takeIf { it.isNotBlank() }
-                        ?: throw IOException("No remote file location is recorded for '${document.title}'.")
-                val client =
-                    clientFor(document.sourceProvider)
-                        ?: throw IOException("Remote provider '${document.sourceProvider}' is not configured.")
+
+                val remote = verifiedDriveSource(document)
+                reserveSourceBytes(remote.sizeBytes, document.id)
                 val dest = sourceStorage.fileFor(document.id)
-                client.downloadFile(locator, dest)
+                val staged = File(dest.parentFile, "${dest.name}.fetching")
+                try {
+                    googleDrive.downloadFile(remote, staged)
+                    if (document.contentHash != null && sha256File(staged) != document.contentHash) {
+                        throw DriveEditionChangedException()
+                    }
+                    if (!staged.renameTo(dest)) throw IOException("Could not cache the original.")
+                } finally {
+                    staged.delete()
+                }
                 engine.setDocumentCached(document.id, dest.absolutePath, true, dest.length().toULong())
                 val updated = engine.documents().first { it.id == document.id }.toDomain()
                 ensureCoverThumbnail(updated)
-                evictLruCacheIfNeeded(activeDocumentId = updated.id)
                 updated
             }
         }
 
-    suspend fun registerRemoteAndDownload(
+    suspend fun registerDriveBook(
         entry: RemoteCatalogEntry,
         mediaType: String,
-        skipIndexing: Boolean = false,
-    ): LibraryDocument =
-        withContext(Dispatchers.IO) {
-            val id = UUID.randomUUID().toString()
-            val dest = sourceStorage.fileFor(id)
-            val client =
-                clientFor(entry.provider)
-                    ?: throw IOException("Provider '${entry.provider}' is not available.")
-            client.downloadFile(entry.locator, dest)
+        onProgress: (Long, Long) -> Unit,
+    ): LibraryDocument = transferMutex.withLock { withContext(Dispatchers.IO) { stageDriveDocument(entry, mediaType, onProgress) } }
+
+    private suspend fun stageDriveDocument(
+        entry: RemoteCatalogEntry,
+        mediaType: String,
+        onProgress: (Long, Long) -> Unit,
+    ): LibraryDocument {
+        val records = engine.documents().map { it.toDomain() }
+        val current = records.firstOrNull { it.sourceProvider == "google_drive" && it.sourceLocator == entry.locator }
+        val revision = entry.etag ?: throw IOException("Drive did not provide an edition signature for this book.")
+        if (current != null && entry.matchesDriveEdition(current.remoteEtag)) {
+            if (current.title != entry.name || current.remoteEtag != revision) {
+                engine.renameRemoteDocument(current.id, entry.name, revision)
+            }
+            return engine.documents().first { it.id == current.id }.toDomain()
+        }
+        val pending =
+            records.firstOrNull {
+                it.sourceProvider == "google_drive_pending" && it.sourceLocator == entry.locator && it.remoteEtag == revision
+            }
+        if (pending != null && File(pending.localPath).isFile) return pending
+        if (mediaType != "application/pdf" || android.os.Build.VERSION.SDK_INT < 35) {
+            require(entry.sizeBytes in 1..MAX_LEGACY_PARSE_BYTES) { "This format or Android version has a 64 MiB import limit." }
+        }
+        val id = pending?.id ?: UUID.nameUUIDFromBytes("google_drive:${entry.locator}:$revision".toByteArray()).toString()
+        val dest = sourceStorage.fileFor(id)
+        reserveSourceBytes(entry.sizeBytes, id)
+        try {
+            googleDrive.downloadFile(entry, dest, onProgress)
             val hash = sha256File(dest)
-            engine.registerRemoteDocument(
-                id = id,
-                title = entry.name,
-                localCachePath = dest.absolutePath,
-                mediaType = mediaType,
-                sourceProvider = entry.provider,
-                sourceLocator = entry.locator,
-                remoteEtag = entry.etag,
-                contentHash = hash,
-                fileSizeBytes = dest.length().toULong(),
-                cachedLocally = true,
-                skipIndexing = skipIndexing,
-            )
-            val doc = engine.documents().first { it.id == id }.toDomain()
-            ensureCoverThumbnail(doc)
-            evictLruCacheIfNeeded(activeDocumentId = doc.id)
-            doc
+            if (current != null && current.contentHash == hash) {
+                engine.renameRemoteDocument(current.id, entry.name, revision)
+                dest.delete()
+                return engine.documents().first { it.id == current.id }.toDomain()
+            }
+            if (pending == null) {
+                engine.registerRemoteDocument(
+                    id = id,
+                    title = entry.name,
+                    localCachePath = dest.absolutePath,
+                    mediaType = mediaType,
+                    sourceProvider = "google_drive_pending",
+                    sourceLocator = entry.locator,
+                    remoteEtag = revision,
+                    contentHash = hash,
+                    fileSizeBytes = dest.length().toULong(),
+                    cachedLocally = true,
+                    skipIndexing = false,
+                )
+            } else {
+                check(pending.contentHash == hash) { "Staged edition changed before indexing." }
+                engine.setDocumentCached(id, dest.absolutePath, true, dest.length().toULong())
+            }
+        } catch (error: Exception) {
+            dest.delete()
+            throw error
+        }
+        val registered = checkNotNull(engine.findDocument(id)).toDomain()
+        ensureCoverThumbnail(registered)
+        return registered
+    }
+
+    suspend fun pinRemoteDocument(
+        document: LibraryDocument,
+        pin: Boolean,
+    ): LibraryDocument {
+        if (!pin) {
+            preferences.setPinned(document.id, false)
+            evictLruCacheIfNeeded()
+            return document
+        }
+        val updated = hydrateToLocalCache(document)
+        preferences.setPinned(updated.id, true)
+        return updated
+    }
+
+    private suspend fun reserveSourceBytes(
+        bytes: Long,
+        activeId: String,
+    ) {
+        require(bytes > 0) { "Drive did not return the source size." }
+        require(bytes <= context.noBackupFilesDir.usableSpace) { "Free some device storage before downloading this book." }
+        val limit = preferences.cacheBudget().maxBytes
+        if (limit == Long.MAX_VALUE) return
+        require(bytes <= limit) { "This book does not fit the selected source cache budget." }
+        evictLruCacheIfNeeded(activeId, bytes)
+        require(sourceCacheBytes() <= limit - bytes) { "Free some cached space or increase the source cache budget." }
+    }
+
+    private fun sourceCacheBytes(): Long = cachedCloudSourceBytes() + rangeCache.totalBytes()
+
+    private fun cachedCloudSourceBytes(): Long =
+        engine.documents().sumOf { book ->
+            if (book.sourceProvider in setOf("google_drive", "google_drive_pending") &&
+                book.cachedLocally
+            ) {
+                File(book.localPath).length()
+            } else {
+                0L
+            }
         }
 
-    suspend fun evictLruCacheIfNeeded(activeDocumentId: String? = null): Int =
+    suspend fun evictLruCacheIfNeeded(
+        activeDocumentId: String? = null,
+        reserve: Long = 0,
+    ): Int =
         withContext(Dispatchers.IO) {
             val budget = preferences.cacheBudget()
             if (budget == CacheBudgetOption.UNLIMITED) return@withContext 0
-            val evictable = engine.evictableCachedDocuments().map { it.toDomain() }
-            var totalBytes =
-                evictable.sumOf { doc ->
-                    val f = File(doc.localPath)
-                    if (f.isFile) f.length() else doc.fileSizeBytes
-                }
+            val pinned = preferences.pinnedDocuments()
+            val evictable =
+                engine
+                    .evictableCachedDocuments()
+                    .map { it.toDomain() }
+                    .filter { it.isAvailableRemotely && it.isIndexed && it.remoteEtag != null }
+            rangeCache.trimToBytes(
+                minOf(
+                    DiskBlockRangeCache.DEFAULT_MAX_CACHE_BYTES,
+                    (budget.maxBytes - reserve - cachedCloudSourceBytes()).coerceAtLeast(0),
+                ),
+            )
+            var totalBytes = sourceCacheBytes()
             var evicted = 0
             for (doc in evictable) {
-                if (totalBytes <= budget.maxBytes) break
-                if (doc.id == activeDocumentId) continue
+                if (totalBytes <= budget.maxBytes - reserve) break
+                if (doc.id == activeDocumentId || doc.id in activeReaderIds || doc.id in pinned) continue
+                if (!preferences.summary().googleDriveConnected) break
+                try {
+                    verifiedDriveSource(doc)
+                } catch (_: IOException) {
+                    // An inaccessible or replaced Drive file cannot recover this cached edition.
+                    continue
+                }
                 ensureCoverThumbnail(doc)
                 val f = File(doc.localPath)
                 val len = if (f.isFile) f.length() else doc.fileSizeBytes
@@ -205,106 +285,68 @@ internal class CloudLifecycleCoordinator(
             evicted
         }
 
-    fun openSeekablePdfDescriptor(document: LibraryDocument): ParcelFileDescriptor {
+    fun cachedSource(document: LibraryDocument): File? {
+        val stored = File(document.localPath)
+        if (stored.isFile && stored.length() > 0L) return stored
+        return if (document.isAvailableRemotely) {
+            sourceStorage.fileFor(document.id).takeIf { it.isFile && it.length() > 0L }
+        } else {
+            null
+        }
+    }
+
+    private suspend fun verifiedDriveSource(document: LibraryDocument): RemoteCatalogEntry {
+        if (!document.isAvailableRemotely) throw IOException(document.unavailableOriginalMessage)
+        if (context.getSystemService(android.net.ConnectivityManager::class.java)?.activeNetwork == null) {
+            throw IOException("Connect to the internet to open this book's Drive original.")
+        }
+        val remote =
+            googleDrive.head(requireNotNull(document.sourceLocator))
+                ?: throw IOException("This original has been removed or is no longer shared in Google Drive.")
+        if (document.remoteEtag != null && !remote.matchesDriveEdition(document.remoteEtag)) {
+            throw DriveEditionChangedException()
+        }
+        if (document.remoteEtag == null && document.contentHash == null) {
+            throw IOException("This edition has no recorded checksum. Select the original again in Google Drive.")
+        }
+        return remote
+    }
+
+    fun openSeekablePdfDescriptor(
+        document: LibraryDocument,
+        rangeDeadline: () -> Long = { Long.MAX_VALUE },
+    ): ParcelFileDescriptor {
         runCatching { engine.touchDocumentAccess(document.id) }
-        val localFile = File(document.localPath)
-        if (localFile.isFile && localFile.length() > 0L) {
+        val localFile = cachedSource(document)
+        if (localFile != null) {
             return ParcelFileDescriptor.open(localFile, ParcelFileDescriptor.MODE_READ_ONLY)
         }
-        val streamingEnabled = preferences.summary().remotePdfStreamingEnabled
-        if (!streamingEnabled || !document.isAvailableRemotely) {
-            throw IOException("This PDF is not cached locally. Download it first or enable remote streaming.")
-        }
+        if (!document.isAvailableRemotely) throw IOException(document.unavailableOriginalMessage)
+        if (!preferences.remoteStreamingEnabled) throw RangeUnsupportedException("PDF streaming is off.")
+        val locator = requireNotNull(document.sourceLocator)
+        val edition = document.remoteEtag ?: throw RangeUnsupportedException("A verified download is required for this edition.")
+        val remainingCache = (preferences.cacheBudget().maxBytes - cachedCloudSourceBytes()).coerceAtLeast(0)
+        rangeCache.setDiskCapacity(minOf(DiskBlockRangeCache.DEFAULT_MAX_CACHE_BYTES, remainingCache))
         return PdfSourceOpener.openSeekableDescriptor(
             context = context,
             document = document,
             blockCache = rangeCache,
-            fetcherProvider = { doc ->
-                val locator = doc.sourceLocator ?: return@openSeekableDescriptor null
-                clientFor(doc.sourceProvider)?.rangeFetcher(
-                    locator,
-                    doc.fileSizeBytes.takeIf { it > 0L },
-                )
+            fetcherProvider = {
+                val upstream = googleDrive.rangeFetcher(locator, document.fileSizeBytes, edition)
+                object : RemoteByteRangeFetcher by upstream {
+                    override fun fetchRange(
+                        startInclusive: Long,
+                        endInclusive: Long,
+                    ): ByteArray {
+                        if (android.os.SystemClock.elapsedRealtime() >= rangeDeadline()) {
+                            throw RangeUnsupportedException("PDF streaming exceeded the page time budget.")
+                        }
+                        return upstream.fetchRange(startInclusive, endInclusive)
+                    }
+                }
             },
         )
     }
-
-    suspend fun backupEncryptedVault(
-        targetProvider: String,
-        passphrase: String,
-        includeExtractionArtifacts: Boolean = true,
-    ): VaultSyncResult =
-        withContext(Dispatchers.IO) {
-            val client =
-                vaultClientFor(targetProvider)
-                    ?: throw IllegalArgumentException(
-                        "Encrypted Knowledge Vault backups use S3-compatible or WebDAV storage (Google Drive is for user books only).",
-                    )
-            val vaultJson = engine.exportUserVaultJson()
-            val encryptedVault = CloudVaultCrypto.encryptJson(vaultJson, passphrase)
-            client.putBytes(VAULT_OBJECT_PATH, encryptedVault, "application/octet-stream")
-
-            var artifactsUploaded = 0
-            if (includeExtractionArtifacts) {
-                val readyDocs = engine.documents().map { it.toDomain() }.filter { it.isIndexed && it.indexedPassages > 0 }
-                for (doc in readyDocs) {
-                    val key = artifactObjectPath(doc.contentHash ?: doc.id)
-                    if (!client.exists(key)) {
-                        val artifactJson = engine.exportExtractionArtifact(doc.id)
-                        val encryptedArtifact = CloudVaultCrypto.encryptJson(artifactJson, passphrase)
-                        client.putBytes(key, encryptedArtifact, "application/octet-stream")
-                        artifactsUploaded++
-                    }
-                }
-            }
-            val now =
-                java.time.Instant
-                    .now()
-                    .toString()
-            preferences.saveVaultOptions(targetProvider, passphrase)
-            preferences.markVaultBackedUp(now)
-            VaultSyncResult(
-                artifactsUploaded = artifactsUploaded,
-                message = "Encrypted vault backed up ($artifactsUploaded extraction artifacts uploaded).",
-            )
-        }
-
-    suspend fun restoreEncryptedVault(
-        targetProvider: String,
-        passphrase: String,
-    ): VaultRestoreReportRecord =
-        withContext(Dispatchers.IO) {
-            val client =
-                vaultClientFor(targetProvider)
-                    ?: throw IllegalArgumentException("Select S3-compatible or WebDAV storage to restore your Vault.")
-            val encrypted = client.getBytes(VAULT_OBJECT_PATH)
-            val vaultJson = CloudVaultCrypto.decryptJson(encrypted, passphrase)
-            val cachePrefix = sourceStorage.fileFor("placeholder").parentFile?.absolutePath ?: context.noBackupFilesDir.absolutePath
-            val report = engine.importUserVaultJson(vaultJson, cachePrefix)
-
-            // Fetch encrypted extraction artifacts for remote books that are not yet indexed locally.
-            val docs = engine.documents().map { it.toDomain() }
-            for (doc in docs) {
-                if (doc.indexedPassages == 0 && doc.isAvailableRemotely) {
-                    val key = artifactObjectPath(doc.contentHash ?: doc.id)
-                    if (runCatching { client.exists(key) }.getOrDefault(false)) {
-                        runCatching {
-                            val artEncrypted = client.getBytes(key)
-                            val artJson = CloudVaultCrypto.decryptJson(artEncrypted, passphrase)
-                            engine.importExtractionArtifact(
-                                artifactJson = artJson,
-                                localCachePath = sourceStorage.fileFor(doc.id).absolutePath,
-                                sourceProvider = doc.sourceProvider,
-                                sourceLocator = doc.sourceLocator,
-                                remoteEtag = doc.remoteEtag,
-                            )
-                        }
-                    }
-                }
-            }
-            preferences.saveVaultOptions(targetProvider, passphrase)
-            report
-        }
 
     private fun buildRemoteFileName(document: LibraryDocument): String {
         val ext =
@@ -328,8 +370,9 @@ internal class CloudLifecycleCoordinator(
     }
 
     companion object {
-        const val VAULT_OBJECT_PATH = "vault/entangle-vault.enc"
+        private val transferMutex = Mutex()
+        private const val MAX_LEGACY_PARSE_BYTES = 64L * 1024 * 1024
 
-        fun artifactObjectPath(hashOrId: String): String = "artifacts/$hashOrId.entangle-art"
+        @Volatile var activeReaderIds: Set<String> = emptySet()
     }
 }

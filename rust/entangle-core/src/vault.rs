@@ -3,7 +3,7 @@ use crate::{
     auto_classification, ensure_concept, ensure_relationship, fnv1a_64, models::RelationshipType,
     resolve_quote_span, CoreError, Store, INSERT_QUEUED_PASSAGE, PROCESSING_VERSION,
 };
-use rusqlite::{params, OptionalExtension, TransactionBehavior};
+use rusqlite::{backup::Backup, params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
@@ -120,6 +120,61 @@ pub struct VaultRestoreReport {
 }
 
 impl Store {
+    /// Copy the committed library, including the FTS, graph and vector tables, without source bytes.
+    pub fn export_library_snapshot(&self, path: &str) -> Result<(), CoreError> {
+        let mut copy = Connection::open(path)?;
+        {
+            let backup = Backup::new(&self.connection, &mut copy)?;
+            backup.run_to_completion(128, std::time::Duration::from_millis(1), None)?;
+        }
+        copy.execute_batch(
+            "PRAGMA journal_mode=DELETE;
+             UPDATE documents SET local_path='/entangle-offline/' || id,cached_locally=0,last_accessed_at=NULL;",
+        )?;
+        Ok(())
+    }
+
+    /// Validate and install a recovered snapshot in one SQLite backup transaction.
+    pub fn restore_library_snapshot(
+        &mut self,
+        path: &str,
+    ) -> Result<VaultRestoreReport, CoreError> {
+        if self.status()?.document_count > 0 {
+            return Err(CoreError::Validation(
+                "Restore the backup into an empty Entangle library".into(),
+            ));
+        }
+        let snapshot = Store::open(path)?;
+        let db = &snapshot.connection;
+        let integrity: String = db.pragma_query_value(None, "quick_check", |row| row.get(0))?;
+        if integrity != "ok" || db.prepare("PRAGMA foreign_key_check")?.exists([])? {
+            return Err(CoreError::Validation(
+                "Library backup failed integrity checks".into(),
+            ));
+        }
+        let report = db.query_row(
+            "SELECT (SELECT count(*) FROM categories), (SELECT count(*) FROM documents),
+                    (SELECT count(*) FROM annotations), (SELECT count(*) FROM connection_feedback),
+                    (SELECT count(*) FROM assertions)",
+            [],
+            |row| {
+                Ok(VaultRestoreReport {
+                    categories_restored: row.get(0)?,
+                    documents_restored: row.get(1)?,
+                    annotations_restored: row.get(2)?,
+                    feedback_restored: row.get(3)?,
+                    assertions_restored: row.get(4)?,
+                })
+            },
+        )?;
+        {
+            let backup = Backup::new(db, &mut self.connection)?;
+            backup.run_to_completion(128, std::time::Duration::from_millis(1), None)?;
+        }
+        self.invalidate_caches();
+        Ok(report)
+    }
+
     /// Serializes a document's immutable extracted passages and source metadata.
     pub fn export_extraction_artifact(&self, document_id: &str) -> Result<String, CoreError> {
         let doc = self.document(document_id)?;

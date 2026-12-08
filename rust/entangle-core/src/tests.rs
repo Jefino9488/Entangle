@@ -261,7 +261,7 @@ fn migration_preserves_foundation_documents_and_unknown_schema_is_rejected() {
     old.execute_batch("INSERT INTO documents(id,title,local_path,media_type) VALUES ('d','Original','/original','text/plain'); INSERT INTO document_editions(id,document_id) VALUES ('d:initial','d'); INSERT INTO reading_positions(document_id,page_index,scroll_offset) VALUES ('d',8,321);").unwrap();
     drop(old);
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, 13);
+    assert_eq!(store.status().unwrap().schema_version, 14);
     assert_eq!(store.documents().unwrap()[0].scroll_offset, 321);
     let future = Connection::open(dir.path().join("future.sqlite")).unwrap();
     future.execute_batch("PRAGMA user_version=99;").unwrap();
@@ -282,7 +282,7 @@ fn concurrent_first_opens_migrate_the_same_database_once() {
                 scope.spawn(|| {
                     barrier.wait();
                     let store = Store::open(&path).unwrap();
-                    assert_eq!(store.status().unwrap().schema_version, 13);
+                    assert_eq!(store.status().unwrap().schema_version, 14);
                 })
             })
             .collect();
@@ -793,7 +793,7 @@ fn upgrading_and_backfilling_assertions_preserves_passages_and_annotations() {
     drop(store);
 
     let mut upgraded = Store::open(&db).unwrap();
-    assert_eq!(upgraded.status().unwrap().schema_version, 13);
+    assert_eq!(upgraded.status().unwrap().schema_version, 14);
     assert_eq!(upgraded.backfill_passage_assertions(1).unwrap(), 1);
     assert_eq!(upgraded.backfill_passage_assertions(1).unwrap(), 0);
     assert_eq!(
@@ -904,7 +904,7 @@ fn migration_v5_to_v6_preserves_existing_graph_and_populates_defaults() {
     drop(old);
 
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, 13);
+    assert_eq!(store.status().unwrap().schema_version, 14);
     assert_eq!(store.graph("c:solar flares").unwrap().len(), 1);
 
     let assertions = store
@@ -2551,7 +2551,7 @@ fn populated_schema_v9_gains_current_assertions_and_embeddings() {
     drop(legacy);
 
     let mut store = Store::open(&db).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, 13);
+    assert_eq!(store.status().unwrap().schema_version, 14);
     assert_eq!(store.backfill_passage_assertions(32).unwrap(), 1);
     assert_eq!(
         store.passages("book", None).unwrap()[0].id,
@@ -2749,7 +2749,7 @@ fn migration_from_v11_preserves_data_and_isolates_partial_semantic_coverage() {
     drop(store);
 
     let mut store = Store::open(&db).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, 13);
+    assert_eq!(store.status().unwrap().schema_version, 14);
     assert_eq!(store.documents().unwrap().len(), 3);
     assert_eq!(store.embedding_stats().unwrap().neural_passages, 2);
 
@@ -3373,7 +3373,7 @@ fn cloud_lifecycle_eviction_preserves_search_connections_and_backfill() {
     .unwrap();
 
     let mut store = Store::open(&db).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, 13);
+    assert_eq!(store.status().unwrap().schema_version, 14);
 
     register_file(&mut store, &file_a, "doc_a", "text/plain");
     register_file(&mut store, &file_b, "doc_b", "text/plain");
@@ -3521,4 +3521,210 @@ fn extraction_artifact_and_user_vault_restore_across_devices_and_hashes() {
     assert_eq!(restored_anns[0].note, "Key sleep finding");
     let hits = s2.search("hippocampus", None, 5).unwrap();
     assert_eq!(hits.len(), 1);
+}
+
+#[test]
+fn portable_sqlite_snapshot_preserves_cross_book_evidence_and_vectors() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut source = Store::open(dir.path().join("source.sqlite")).unwrap();
+    for (id, content) in [
+        (
+            "first",
+            "The radial nerve crosses the spiral groove behind the humerus.",
+        ),
+        (
+            "second",
+            "The spiral groove carries the radial nerve behind the humerus.",
+        ),
+    ] {
+        register(&mut source, dir.path(), id, content);
+        finish(&mut source, id);
+    }
+    let anchor = source.passages("first", None).unwrap().remove(0);
+    source.save_position("first", 2, 51).unwrap();
+    source
+        .save_annotation(&Annotation {
+            id: "a1".into(),
+            document_id: "first".into(),
+            passage_id: Some(anchor.id.clone()),
+            page_index: 2,
+            kind: "highlight".into(),
+            quote: "radial nerve".into(),
+            note: "verify anatomy".into(),
+            color: "amber".into(),
+            created_at: "2026-12-05T00:00:00Z".into(),
+        })
+        .unwrap();
+    source
+        .select_semantic_model(&"1".repeat(64), "test", "v1", 2)
+        .unwrap();
+    let model = source.semantic_model().unwrap().unwrap();
+    let batch = source.semantic_batch(&model, i64::MIN, 32).unwrap();
+    source
+        .persist_semantic_batch(&model, &batch, &vec![vec![0.6, 0.8]; batch.len()])
+        .unwrap();
+    let original_concepts = source.concepts_for_passage(&anchor.id).unwrap();
+
+    let snapshot = dir.path().join("snapshot.sqlite");
+    source
+        .export_library_snapshot(snapshot.to_str().unwrap())
+        .unwrap();
+    for name in ["first.txt", "second.txt"] {
+        std::fs::remove_file(dir.path().join(name)).unwrap();
+    }
+
+    let target_path = dir.path().join("target.sqlite");
+    let mut target = Store::open(&target_path).unwrap();
+    let report = target
+        .restore_library_snapshot(snapshot.to_str().unwrap())
+        .unwrap();
+    assert_eq!(report.documents_restored, 2);
+    assert_eq!(report.annotations_restored, 1);
+    assert!(target
+        .restore_library_snapshot(snapshot.to_str().unwrap())
+        .is_err());
+    drop(target);
+    let target = Store::open(target_path).unwrap();
+    let first = target.document("first").unwrap();
+    assert!(!first.cached_locally);
+    assert_eq!((first.page_index, first.scroll_offset), (2, 51));
+    assert_eq!(
+        target.annotations("first").unwrap()[0].note,
+        "verify anatomy"
+    );
+    assert_eq!(target.passages("first", None).unwrap()[0].text, anchor.text);
+    assert_eq!(target.search("humerus", None, 8).unwrap().len(), 2);
+    assert_eq!(target.semantic_progress().unwrap().embedded_passages, 2);
+    assert_eq!(
+        target.dense_neighbors(&anchor.id, true, 5).unwrap()[0]
+            .0
+            .document_id,
+        "second"
+    );
+    assert_eq!(
+        target.concepts_for_passage(&anchor.id).unwrap().len(),
+        original_concepts.len()
+    );
+}
+
+#[test]
+fn upgrades_early_schema_thirteen_without_cloud_columns_and_keeps_existing_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.sqlite");
+    let mut original = Store::open(&path).unwrap();
+    register(
+        &mut original,
+        dir.path(),
+        "existing",
+        "Evidence on the radial nerve.",
+    );
+    finish(&mut original, "existing");
+    original.save_position("existing", 3, 41).unwrap();
+    let passage = original.passages("existing", None).unwrap().remove(0);
+    original
+        .connection
+        .execute_batch(
+            "DROP INDEX idx_documents_provider_locator;
+         DROP INDEX idx_documents_content_hash;
+         DROP INDEX idx_documents_cache_lru;
+         ALTER TABLE documents DROP COLUMN source_provider;
+         ALTER TABLE documents DROP COLUMN source_locator;
+         ALTER TABLE documents DROP COLUMN remote_etag;
+         ALTER TABLE documents DROP COLUMN content_hash;
+         ALTER TABLE documents DROP COLUMN file_size_bytes;
+         ALTER TABLE documents DROP COLUMN cached_locally;
+         ALTER TABLE documents DROP COLUMN last_accessed_at;
+         PRAGMA user_version=13;",
+        )
+        .unwrap();
+    drop(original);
+
+    let reopened = Store::open(&path).unwrap();
+    assert_eq!(reopened.status().unwrap().schema_version, 14);
+    let book = reopened.document("existing").unwrap();
+    assert_eq!(book.source_provider, "local");
+    assert!(book.cached_locally);
+    assert_eq!((book.page_index, book.scroll_offset), (3, 41));
+    assert_eq!(
+        reopened.search("radial", None, 5).unwrap()[0].id,
+        passage.id
+    );
+}
+
+#[test]
+fn drive_replacement_preserves_older_passage_anchors() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path().join("library.sqlite")).unwrap();
+    register(
+        &mut store,
+        dir.path(),
+        "old",
+        "The original passage mentions hippocampal consolidation.",
+    );
+    finish(&mut store, "old");
+    store
+        .set_document_source(
+            "old",
+            "google_drive",
+            Some("drive-id"),
+            Some("a"),
+            Some("a"),
+            55,
+        )
+        .unwrap();
+    let original = store.passages("old", None).unwrap().remove(0);
+    let revised = dir.path().join("revised.pdf");
+    std::fs::write(&revised, b"Fixture for staged PDF extraction").unwrap();
+    store
+        .register(&Document {
+            id: "new".into(),
+            title: "Revised edition".into(),
+            local_path: revised.to_string_lossy().into_owned(),
+            media_type: "application/pdf".into(),
+            ..Document::default()
+        })
+        .unwrap();
+    store
+        .set_document_source(
+            "new",
+            "google_drive_pending",
+            Some("drive-id"),
+            Some("b"),
+            Some("b"),
+            50,
+        )
+        .unwrap();
+    assert!(store.search("declarative", None, 8).unwrap().is_empty());
+    store
+        .stage_pdf_pages(
+            "new",
+            0,
+            2,
+            &[
+                "The revised passage mentions declarative memories.".into(),
+                "A separate paragraph describes a controlled experiment.".into(),
+            ],
+            "android-test",
+        )
+        .unwrap();
+    assert_eq!(store.process_document("new", 1).unwrap().state, "indexing");
+    assert_eq!(
+        store.document("old").unwrap().source_provider,
+        "google_drive"
+    );
+    assert_eq!(
+        store.document("new").unwrap().source_provider,
+        "google_drive_pending"
+    );
+    assert_eq!(store.process_document("new", 1).unwrap().state, "ready");
+    assert_eq!(
+        store.document("new").unwrap().source_provider,
+        "google_drive"
+    );
+    let old = store.document("old").unwrap();
+    assert_eq!(old.source_provider, "google_drive_archive");
+    assert_eq!(old.source_locator.as_deref(), Some("drive-id"));
+    assert_eq!(store.passages("old", None).unwrap()[0].id, original.id);
+    assert_eq!(store.search("hippocampal", None, 8).unwrap().len(), 1);
+    assert_eq!(store.search("declarative", None, 8).unwrap().len(), 1);
 }

@@ -21,10 +21,12 @@ val localProps =
             localPropsFile.inputStream().use(::load)
         }
     }
-val googleDriveClientId =
-    (localProps.getProperty("GOOGLE_DRIVE_CLIENT_ID") ?: System.getenv("GOOGLE_DRIVE_CLIENT_ID") ?: "").trim()
-val googleDriveClientSecret =
-    (localProps.getProperty("GOOGLE_DRIVE_CLIENT_SECRET") ?: System.getenv("GOOGLE_DRIVE_CLIENT_SECRET") ?: "").trim()
+val googleDriveEnabled =
+    providers
+        .gradleProperty("googleDriveEnabled")
+        .orElse(providers.environmentVariable("ENTANGLE_GOOGLE_DRIVE_ENABLED"))
+        .orElse(localProps.getProperty("ENTANGLE_GOOGLE_DRIVE_ENABLED", "false"))
+        .map { it.toBooleanStrict() }
 val resolvedVersionName =
     providers
         .gradleProperty("versionName")
@@ -62,8 +64,7 @@ android {
         versionName = resolvedVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += nativeAbis.get().split(",") }
-        buildConfigField("String", "GOOGLE_DRIVE_CLIENT_ID", "\"${googleDriveClientId.replace("\"", "\\\"")}\"")
-        buildConfigField("String", "GOOGLE_DRIVE_CLIENT_SECRET", "\"${googleDriveClientSecret.replace("\"", "\\\"")}\"")
+        buildConfigField("boolean", "GOOGLE_DRIVE_ENABLED", googleDriveEnabled.get().toString())
     }
     signingConfigs {
         create("release") {
@@ -126,6 +127,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.4")
     implementation("androidx.navigation:navigation-compose:2.9.4")
     implementation("androidx.work:work-runtime-ktx:2.10.4")
+    implementation("com.google.android.gms:play-services-auth:22.0.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("net.java.dev.jna:jna:5.17.0@aar")
     debugImplementation("androidx.compose.ui:ui-tooling")

@@ -1,11 +1,14 @@
 package dev.entangle.app.core
 
+import android.app.Activity
 import android.app.Application
-import android.content.Context
+import android.app.PendingIntent
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
+import android.os.SystemClock
 import androidx.compose.ui.geometry.Offset
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
@@ -14,9 +17,11 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import dev.entangle.app.data.CbzMangaArchive
 import dev.entangle.app.data.DocumentPreview
+import dev.entangle.app.data.DriveImportWorker
 import dev.entangle.app.data.EntangleTtsController
 import dev.entangle.app.data.FolderScanner
 import dev.entangle.app.data.IngestionWorker
+import dev.entangle.app.data.LibraryRecoveryFile
 import dev.entangle.app.data.LocalLibraryRepository
 import dev.entangle.app.data.LocalModelInfo
 import dev.entangle.app.data.OpenRouterConnector
@@ -44,6 +49,7 @@ import dev.entangle.app.domain.ConnectionGroup
 import dev.entangle.app.domain.ContextualReference
 import dev.entangle.app.domain.DocumentIdentifier
 import dev.entangle.app.domain.DocumentSection
+import dev.entangle.app.domain.DriveImportProgress
 import dev.entangle.app.domain.KnowledgeConcept
 import dev.entangle.app.domain.KnowledgeRelation
 import dev.entangle.app.domain.LibraryCategory
@@ -56,13 +62,13 @@ import dev.entangle.app.domain.ReaderAnnotation
 import dev.entangle.app.domain.ReaderRelationship
 import dev.entangle.app.domain.ReadingSettings
 import dev.entangle.app.domain.ReferencePanelState
-import dev.entangle.app.domain.RemoteCatalogEntry
 import dev.entangle.app.domain.ResearchTrail
 import dev.entangle.app.domain.ResearchTrailStep
 import dev.entangle.app.domain.RetrievalWeights
 import dev.entangle.app.domain.SourcePassage
 import dev.entangle.app.domain.TtsState
 import dev.entangle.app.domain.WordLookupState
+import dev.entangle.app.features.reader.clearBottomReaderPageCache
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -71,10 +77,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import uniffi.entangle_android.SemanticProgressRecord
 import uniffi.entangle_android.cancelLocalGeneration
@@ -139,10 +148,21 @@ data class AppState(
     val importStatus: String? = null,
     val cacheBytes: Long = 0L,
     val localPdfCacheBytes: Long = 0L,
+    val installedPackageBytes: Long = 0L,
+    val libraryIndexBytes: Long = 0L,
+    val optionalModelBytes: Long = 0L,
+    val offlinePins: Set<String> = emptySet(),
+    val pdfDownloadingOriginal: Boolean = false,
+    val pdfReaderError: String? = null,
     val cloudSettings: CloudSettingsSummary = CloudSettingsSummary(),
     val cloudBusy: Boolean = false,
+    val driveImportsQueued: Int = 0,
+    val driveImportsRunning: Int = 0,
+    val driveImportIssue: String? = null,
+    val activeDriveImport: DriveImportProgress? = null,
+    val stoppedDriveImports: List<DriveImportProgress> = emptyList(),
+    val onboardingInProgress: Boolean = false,
     val cloudNotice: String? = null,
-    val remoteCatalog: List<RemoteCatalogEntry> = emptyList(),
     val bottomReader: BottomReaderState? = null,
     val tts: TtsState = TtsState(),
 )
@@ -181,6 +201,7 @@ class EntangleViewModel(
     private val slidingPageCache = linkedMapOf<Pair<String, Int>, DocumentPreview>()
     private var openRouterJob: Job? = null
     private var bottomReaderJob: Job? = null
+    private var primaryPageDirection = 1
     private val positionMutex = Mutex()
     private val connectionMutex = Mutex()
     private val feedbackWrites = mutableSetOf<Set<String>>()
@@ -218,6 +239,7 @@ class EntangleViewModel(
                 val trails = repository.researchTrails()
                 val cacheBytes = repository.temporaryCacheBytes()
                 val localPdfCacheBytes = repository.localPdfCacheBytes()
+                repository.migrateCloudPreferences()
                 val cloudSummary = repository.cloudSettingsSummary()
                 mutableState.update {
                     it.copy(
@@ -231,7 +253,13 @@ class EntangleViewModel(
                         researchTrails = trails,
                         cacheBytes = cacheBytes,
                         localPdfCacheBytes = localPdfCacheBytes,
+                        installedPackageBytes = repository.coreAppBytes(),
+                        libraryIndexBytes = repository.libraryIndexBytes(),
+                        optionalModelBytes = repository.optionalModelBytes(),
+                        offlinePins = repository.pinnedDocuments(),
                         cloudSettings = cloudSummary,
+                        cloudBusy = savedState.get<String>("driveAuthorization") != null,
+                        onboardingInProgress = savedState.get<Boolean>("onboardingInProgress") ?: documents.isEmpty(),
                         bookFolders = preferences.readFolders(),
                         model = model,
                         loading = false,
@@ -240,13 +268,25 @@ class EntangleViewModel(
                                 "FTS5 ${if (status.fts5Enabled) "ready" else "unavailable"}",
                     )
                 }
-                documents.filter { it.ingestionState in setOf("pending", "extracting", "indexing") }.forEach {
-                    IngestionWorker.enqueue(application, it.id)
-                }
+                documents
+                    .filter {
+                        it.cachedLocally &&
+                            it.sourceProvider != "google_drive_pending" &&
+                            it.ingestionState in setOf("pending", "extracting", "indexing")
+                    }.forEach {
+                        IngestionWorker.enqueue(application, it.id)
+                    }
                 repository.scheduleSemanticIndexIfNeeded(followUp = false)
                 documents.find { it.id == savedState.get<String>("documentId") }?.let { openDocumentInternal(it, false) }
+                restoreBottomReader()
             }
             mutableState.update { it.copy(loading = false) }
+        }
+        viewModelScope.launch {
+            state
+                .map { setOfNotNull(it.selectedDocument?.id, it.bottomReader?.document?.id) }
+                .distinctUntilChanged()
+                .collect(repository::protectReaderOriginals)
         }
         viewModelScope.launch {
             ttsController.state.collect { ttsState ->
@@ -270,8 +310,43 @@ class EntangleViewModel(
             }
         }
         viewModelScope.launch {
+            handleErrors { repository.ensureBundledSemanticModel() }
+        }
+        viewModelScope.launch {
             WorkManager.getInstance(application).getWorkInfosByTagFlow(IngestionWorker.TAG).collect {
                 handleErrors { refreshLibrary() }
+            }
+        }
+        viewModelScope.launch {
+            var priorPhases = emptyMap<UUID, WorkInfo.State>()
+            WorkManager.getInstance(application).getWorkInfosByTagFlow(DriveImportWorker.TAG).collect { jobs ->
+                val phases = jobs.associate { it.id to it.state }
+                val queued = jobs.count { !it.state.isFinished && it.state != WorkInfo.State.RUNNING }
+                val running = jobs.count { it.state == WorkInfo.State.RUNNING }
+                val active =
+                    jobs.firstNotNullOfOrNull { job ->
+                        DriveImportWorker.progress(job).takeIf { job.state == WorkInfo.State.RUNNING }
+                    }
+                val account = repository.cloudPreferences.accountEmail
+                val stopped = jobs.mapNotNull { DriveImportWorker.stopped(application, it, account) }.distinctBy { it.fileId }
+                val latestIssue =
+                    jobs.firstNotNullOfOrNull { job ->
+                        job.outputData.getString("error")?.takeIf { job.id in priorPhases && priorPhases[job.id] != job.state }
+                    }
+                mutableState.update {
+                    it.copy(
+                        driveImportsQueued = queued,
+                        driveImportsRunning = running,
+                        driveImportIssue = latestIssue ?: it.driveImportIssue,
+                        activeDriveImport = active,
+                        stoppedDriveImports = stopped,
+                        cloudSettings = repository.cloudSettingsSummary(),
+                    )
+                }
+                if (phases != priorPhases) {
+                    priorPhases = phases
+                    handleErrors { refreshLibrary() }
+                }
             }
         }
         viewModelScope.launch {
@@ -304,12 +379,16 @@ class EntangleViewModel(
                 updated.cachedLocally != current.cachedLocally ||
                 updated.sourceProvider != current.sourceProvider ||
                 updated.sourceLocator != current.sourceLocator ||
+                updated.remoteEtag != current.remoteEtag ||
+                updated.lastReadAt != current.lastReadAt ||
                 updated.title != current.title ||
                 updated.error != current.error
         mutableState.update { state ->
             state.copy(
                 documents = documents,
                 categories = categories,
+                libraryIndexBytes = repository.libraryIndexBytes(),
+                offlinePins = repository.pinnedDocuments(),
                 localPdfCacheBytes = if (cacheChanged) repository.localPdfCacheBytes() else state.localPdfCacheBytes,
                 cloudSettings = repository.cloudSettingsSummary(),
                 selectedDocument =
@@ -569,12 +648,9 @@ class EntangleViewModel(
                         }
                     val fallbackCount =
                         if (document.mediaType == "application/pdf" &&
-                            !document.cachedLocally &&
                             mutableState.value.pdfFallbackDocumentId != document.id
                         ) {
-                            val sectionMax = mutableState.value.sections.maxOfOrNull { it.pageNumber ?: 0 } ?: 0
-                            val passageMax = repository.passages(document.id).maxOfOrNull { it.pageNumber ?: 0 } ?: 0
-                            maxOf(sectionMax, passageMax, document.pageIndex + 1).coerceAtLeast(1)
+                            maxOf(repository.indexedPdfPageCount(document.id), document.pageIndex + 1)
                         } else {
                             null
                         }
@@ -1121,6 +1197,7 @@ class EntangleViewModel(
         boundsJob?.cancel()
         windowPrefetchJob?.cancel()
         cachedBoundsKey = null
+        primaryPageDirection = 1
         slidingPageCache.keys.removeAll { it.first != document.id }
         savedState["documentId"] = document.id
         mutableState.update {
@@ -1182,6 +1259,7 @@ class EntangleViewModel(
             }
         if (pageIndex !in 0 until count || pageIndex == document.pageIndex) return
         AppDiagnostics.recordPageChanged(document, pageIndex)
+        primaryPageDirection = if (pageIndex > document.pageIndex) 1 else -1
         dismissWordLookup()
         savePosition(pageIndex, 0)
         loadPassageLinks()
@@ -1201,18 +1279,22 @@ class EntangleViewModel(
             }
     }
 
-    fun jumpToPassage(passage: SourcePassage): Boolean {
+    fun jumpToPassage(
+        passage: SourcePassage,
+        pdfPageIndex: Int? = null,
+    ): Boolean {
         val document = mutableState.value.documents.find { it.id == passage.documentId }
         if (document == null) {
             mutableState.update { it.copy(error = "This book is no longer in the library.") }
             return false
         }
-        if (mutableState.value.selectedDocument?.id != document.id) openDocument(document)
-        val page = if (document.mediaType == "application/pdf") (passage.pageNumber ?: 1) - 1 else passage.ordinal
+        val page = if (document.mediaType == "application/pdf") pdfPageIndex ?: (passage.pageNumber ?: 1) - 1 else passage.ordinal
+        val changingBook = mutableState.value.selectedDocument?.id != document.id
+        if (changingBook) openDocumentInternal(document.copy(pageIndex = page, scrollOffset = 0), true)
         savePosition(page, 0)
         loadPassageLinks()
-        selectPassage(passage)
-        if (document.mediaType == "application/pdf") loadPreview(document.copy(pageIndex = page, scrollOffset = 0))
+        if (pdfPageIndex == null || page + 1 == passage.pageNumber) selectPassage(passage)
+        if (!changingBook && document.mediaType == "application/pdf") loadPreview(document.copy(pageIndex = page, scrollOffset = 0))
         return true
     }
 
@@ -1225,7 +1307,10 @@ class EntangleViewModel(
         mutableState.update {
             it.copy(
                 selectedDocument = updated,
-                documents = it.documents.map { item -> if (item.id == updated.id) updated else item },
+                documents =
+                    it.documents.map { item ->
+                        if (item.id == document.id) item.copy(pageIndex = pageIndex, scrollOffset = scrollOffset) else item
+                    },
             )
         }
         viewModelScope.launch {
@@ -1368,121 +1453,162 @@ class EntangleViewModel(
         passage: SourcePassage,
         returnPanel: ReferencePanelState? = null,
     ) {
-        bottomReaderJob?.cancel()
         referenceJob?.cancel()
         wordJob?.cancel()
-        bottomReaderOpenedAtMs = android.os.SystemClock.elapsedRealtime()
-        val matchedRef = returnPanel?.references?.find { it.id == passage.id }
+        windowPrefetchJob?.cancel()
+        recordBottomReaderClosed()
+        bottomReaderOpenedAtMs = SystemClock.elapsedRealtime()
         AppDiagnostics.recordConnectedPassageOpened(
             activeInteractionId,
             returnPanel?.sourcePassage,
-            matchedRef,
+            returnPanel?.references?.find { it.id == passage.id },
             passage,
             "bottom_reader",
         )
-        val doc = mutableState.value.documents.find { it.id == passage.documentId }
-        mutableState.update {
-            it.copy(
-                referencePanel = null,
-                wordLookup = null,
-                bottomReader =
-                    BottomReaderState(
-                        document = doc,
-                        passages = listOf(passage),
-                        currentIndex = 0,
-                        detent = BottomReaderDetent.HALF,
-                        loading = true,
-                        returnPanel = returnPanel,
-                    ),
+        showBottomReader(passage, returnPanel)
+    }
+
+    private suspend fun restoreBottomReader() {
+        val snapshot = savedState.get<Bundle>("bottomReader") ?: return
+        val anchorId = snapshot.getString("passage") ?: return
+        val passage = repository.readingWindow(anchorId).firstOrNull { it.id == anchorId } ?: return
+        showBottomReader(passage, snapshot = snapshot)
+    }
+
+    private fun showBottomReader(
+        passage: SourcePassage,
+        returnPanel: ReferencePanelState? = null,
+        snapshot: Bundle? = null,
+    ) {
+        val reader =
+            BottomReaderState(
+                document = null,
+                passages = listOf(passage),
+                currentIndex = snapshot?.getInt("index") ?: passage.ordinal,
+                detent = BottomReaderDetent.entries.firstOrNull { it.name == snapshot?.getString("detent") } ?: BottomReaderDetent.HALF,
+                loading = true,
+                returnPanel = returnPanel,
+                openedPassage = passage,
+                pdfPageIndex = snapshot?.getInt("page") ?: ((passage.pageNumber ?: 1) - 1).coerceAtLeast(0),
+                sessionId = snapshot?.getString("session") ?: UUID.randomUUID().toString(),
             )
-        }
+        mutableState.update { it.copy(referencePanel = null, wordLookup = null, bottomReader = reader) }
+        saveBottomReader()
+        loadBottomReaderContent(reader)
+    }
+
+    private fun loadBottomReaderContent(reader: BottomReaderState) {
+        val anchor = reader.openedPassage ?: return
+        bottomReaderJob?.cancel()
         bottomReaderJob =
             viewModelScope.launch {
                 try {
-                    val allPassages = repository.passages(passage.documentId)
-                    val ordered = allPassages.ifEmpty { listOf(passage) }
-                    val index = ordered.indexOfFirst { it.id == passage.id }.coerceAtLeast(0)
-                    mutableState.update { state ->
-                        val current = state.bottomReader ?: return@update state
-                        state.copy(
-                            bottomReader =
-                                current.copy(
-                                    passages = ordered,
-                                    currentIndex = index,
-                                    loading = false,
-                                ),
+                    val document = reader.document ?: repository.findDocument(anchor.documentId)
+                    if (document == null) {
+                        updateBottomReader(reader.sessionId) {
+                            it.copy(loading = false, error = "This book is no longer in the library.")
+                        }
+                        return@launch
+                    }
+                    val pageCount = if (document.isPdf) repository.indexedPdfPageCount(document.id) else 0
+                    val passages =
+                        if (document.isPdf) {
+                            repository.passages(document.id, reader.pdfPageIndex + 1)
+                        } else {
+                            val start = ((reader.currentIndex / 16) - 1).coerceAtLeast(0) * 16
+                            repository.passageRange(document.id, start, 48)
+                        }.filter { it.editionId == anchor.editionId }
+                    val first = if (document.isPdf) passages.indexOfFirst { it.id == anchor.id }.coerceAtLeast(0) else reader.currentIndex
+                    updateBottomReader(reader.sessionId) {
+                        it.copy(
+                            document = document,
+                            passages = if (passages.isEmpty() && anchor.pageNumber == reader.pdfPageIndex + 1) listOf(anchor) else passages,
+                            currentIndex = if (document.isPdf) first else it.currentIndex,
+                            loading = false,
+                            error = null,
+                            indexedPdfPageCount = pageCount,
                         )
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
-                    mutableState.update { state ->
-                        state.copy(
-                            bottomReader =
-                                state.bottomReader?.copy(
-                                    loading = false,
-                                    error = "Could not load full book passages.",
-                                ),
-                        )
-                    }
+                    updateBottomReader(reader.sessionId) { it.copy(loading = false, error = "Could not load this book's indexed text.") }
                 }
             }
     }
 
-    fun setBottomReaderDetent(detent: BottomReaderDetent) =
-        mutableState.update { it.copy(bottomReader = it.bottomReader?.copy(detent = detent)) }
-
-    fun setBottomReaderCurrentIndex(index: Int) =
+    private fun updateBottomReader(
+        sessionId: String,
+        change: (BottomReaderState) -> BottomReaderState,
+    ) {
         mutableState.update { state ->
-            val current = state.bottomReader ?: return@update state
-            if (current.passages.isEmpty()) return@update state
-            state.copy(bottomReader = current.copy(currentIndex = index.coerceIn(0, current.passages.lastIndex)))
+            val current = state.bottomReader?.takeIf { it.sessionId == sessionId } ?: return@update state
+            state.copy(bottomReader = change(current))
         }
+    }
+
+    private fun saveBottomReader() {
+        val reader = mutableState.value.bottomReader
+        val passage = reader?.openedPassage
+        if (reader == null || passage == null) {
+            savedState.remove<Bundle>("bottomReader")
+            return
+        }
+        savedState["bottomReader"] =
+            Bundle().apply {
+                putString("passage", passage.id)
+                putString("session", reader.sessionId)
+                putString("detent", reader.detent.name)
+                putInt("page", reader.pdfPageIndex)
+                putInt("index", reader.currentIndex)
+            }
+    }
+
+    fun setBottomReaderDetent(detent: BottomReaderDetent) {
+        mutableState.update { it.copy(bottomReader = it.bottomReader?.copy(detent = detent)) }
+        saveBottomReader()
+    }
+
+    fun setBottomReaderCurrentIndex(index: Int) {
+        val reader = mutableState.value.bottomReader ?: return
+        val document = reader.document ?: return
+        if (index < 0 || index == reader.currentIndex || index >= document.indexedPassages) return
+        val request = reader.copy(currentIndex = index)
+        updateBottomReader(reader.sessionId) { request }
+        saveBottomReader()
+        if (reader.currentIndex / 16 != index / 16) loadBottomReaderContent(request)
+    }
+
+    fun setBottomReaderPdfPage(page: Int) {
+        val reader = mutableState.value.bottomReader ?: return
+        if (reader.document?.isPdf != true || page < 0 || page == reader.pdfPageIndex) return
+        val request = reader.copy(pdfPageIndex = page, passages = emptyList(), currentIndex = 0)
+        updateBottomReader(reader.sessionId) { request }
+        saveBottomReader()
+        loadBottomReaderContent(request)
+    }
 
     fun restorePanelFromBottomReader() {
         val current = mutableState.value.bottomReader ?: return
-        val previous = current.returnPanel
-        if (previous != null) {
-            bottomReaderJob?.cancel()
-            mutableState.update { it.copy(bottomReader = null, referencePanel = previous) }
-        } else {
-            setBottomReaderDetent(BottomReaderDetent.PEEK)
-        }
-    }
-
-    fun jumpBottomReaderToFullscreen() {
-        val target = mutableState.value.bottomReader?.currentPassage ?: return
-        if (bottomReaderOpenedAtMs > 0L) {
-            AppDiagnostics.recordBottomReaderClosed(
-                target,
-                (android.os.SystemClock.elapsedRealtime() - bottomReaderOpenedAtMs).coerceAtLeast(0L),
-            )
-            bottomReaderOpenedAtMs = 0L
-        }
-        AppDiagnostics.recordConnectedPassageOpened(
-            activeInteractionId,
-            mutableState.value.bottomReader
-                ?.returnPanel
-                ?.sourcePassage,
-            null,
-            target,
-            "full_reader",
-        )
-        bottomReaderJob?.cancel()
-        mutableState.update { it.copy(bottomReader = null) }
-        jumpToPassage(target)
+        setBottomReaderDetent(BottomReaderDetent.PEEK)
+        current.returnPanel?.let { panel -> mutableState.update { it.copy(referencePanel = panel) } }
     }
 
     fun closeBottomReader() {
-        if (bottomReaderOpenedAtMs > 0L) {
-            AppDiagnostics.recordBottomReaderClosed(
-                mutableState.value.bottomReader?.currentPassage,
-                (android.os.SystemClock.elapsedRealtime() - bottomReaderOpenedAtMs).coerceAtLeast(0L),
-            )
-            bottomReaderOpenedAtMs = 0L
-        }
+        recordBottomReaderClosed()
         bottomReaderJob?.cancel()
         mutableState.update { it.copy(bottomReader = null) }
+        saveBottomReader()
+    }
+
+    private fun recordBottomReaderClosed() {
+        if (bottomReaderOpenedAtMs <= 0L) return
+        val reader = mutableState.value.bottomReader
+        AppDiagnostics.recordBottomReaderClosed(
+            reader?.currentPassage ?: reader?.openedPassage,
+            (SystemClock.elapsedRealtime() - bottomReaderOpenedAtMs).coerceAtLeast(0L),
+        )
+        bottomReaderOpenedAtMs = 0L
     }
 
     fun startTtsFromPassage(passageId: String? = null) {
@@ -1514,6 +1640,8 @@ class EntangleViewModel(
     override fun onCleared() {
         super.onCleared()
         ttsController.shutdown()
+        repository.protectReaderOriginals(emptySet())
+        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch { repository.closeReaderPdfSessions() }
     }
 
     suspend fun referenceReadingWindow(id: String): List<SourcePassage> = repository.readingWindow(id)
@@ -1524,7 +1652,7 @@ class EntangleViewModel(
         val previous = panel.back()
         mutableState.update { state ->
             if (previous == null && panel.returnReader != null) {
-                state.copy(referencePanel = null, bottomReader = panel.returnReader)
+                state.copy(referencePanel = null, bottomReader = state.bottomReader ?: panel.returnReader)
             } else {
                 state.copy(referencePanel = previous)
             }
@@ -1751,6 +1879,10 @@ class EntangleViewModel(
         slidingPageCache.keys.removeAll { (docId, page) -> docId != documentId || page !in keepRange }
     }
 
+    fun retryOriginalPdf() {
+        mutableState.value.selectedDocument?.let(::loadPreview)
+    }
+
     private fun loadPreview(document: LibraryDocument) {
         previewJob?.cancel()
         windowPrefetchJob?.cancel()
@@ -1768,6 +1900,7 @@ class EntangleViewModel(
                         windowNeighbors = neighborsFor(document.id, document.pageIndex),
                         previewLoading = false,
                         error = null,
+                        pdfReaderError = null,
                     )
                 }
                 schedulePdfBoundsIfReady(document)
@@ -1777,16 +1910,26 @@ class EntangleViewModel(
         }
         mutableState.update {
             it.copy(
-                preview = if (document.cachedLocally) it.preview else null,
                 windowNeighbors = neighborsFor(document.id, document.pageIndex),
                 previewLoading = true,
+                pdfReaderError = null,
+                pdfDownloadingOriginal = false,
                 error = null,
             )
         }
         previewJob =
             viewModelScope.launch {
                 try {
-                    val preview = repository.loadCloudPreviewWithFallback(document, document.pageIndex, targetWidth = 1500)
+                    val preview =
+                        repository.loadCloudPreviewWithFallback(document, document.pageIndex, targetWidth = 1500) {
+                            mutableState.update { state ->
+                                if (state.selectedDocument?.let { it.id == document.id && it.pageIndex == document.pageIndex } == true) {
+                                    state.copy(pdfDownloadingOriginal = true)
+                                } else {
+                                    state
+                                }
+                            }
+                        }
                     val current = mutableState.value.selectedDocument
                     if (current?.id == document.id && current.pageIndex == document.pageIndex) {
                         if (document.mediaType == "application/pdf" && preview.bitmap != null) {
@@ -1808,17 +1951,19 @@ class EntangleViewModel(
                 } catch (error: Exception) {
                     val current = mutableState.value.selectedDocument
                     if (current?.id == document.id && current.pageIndex == document.pageIndex) {
-                        val hasOfflinePassages = mutableState.value.passages.isNotEmpty() || document.indexedPassages > 0
-                        if (!document.cachedLocally && document.isAvailableRemotely && hasOfflinePassages) {
-                            mutableState.update { it.copy(preview = null) }
-                        } else {
-                            mutableState.update { it.copy(preview = null, error = error.localizedMessage ?: "Could not render document.") }
+                        val message = error.localizedMessage ?: "Could not open the original PDF."
+                        mutableState.update {
+                            if (document.mediaType == "application/pdf") {
+                                it.copy(preview = null, pdfReaderError = message)
+                            } else {
+                                it.copy(preview = null, error = message)
+                            }
                         }
                     }
                 } finally {
                     val current = mutableState.value.selectedDocument
                     if (current?.id == document.id && current.pageIndex == document.pageIndex) {
-                        mutableState.update { it.copy(previewLoading = false) }
+                        mutableState.update { it.copy(previewLoading = false, pdfDownloadingOriginal = false) }
                     }
                 }
             }
@@ -1832,8 +1977,15 @@ class EntangleViewModel(
         val canReadRemote = document.isAvailableRemotely && mutableState.value.cloudSettings.remotePdfStreamingEnabled
         if (!document.cachedLocally && !canReadRemote) return
         val center = document.pageIndex
+        val direction = primaryPageDirection
+        val candidates =
+            if (document.cachedLocally) {
+                listOf(center + direction, center + 2 * direction, center - direction)
+            } else {
+                listOf(center + direction)
+            }
         val targets =
-            listOf(center + 1, center + 2, center - 1, center + 3)
+            candidates
                 .filter { it in 0 until pageCount }
                 .filterNot { slidingPageCache[document.id to it]?.bitmap != null }
         if (targets.isEmpty()) return
@@ -1851,6 +2003,7 @@ class EntangleViewModel(
                                 document = active.copy(pageIndex = targetPage),
                                 pageIndex = targetPage,
                                 targetWidth = 1500,
+                                allowDownload = false,
                             )
                         } catch (cancelled: CancellationException) {
                             throw cancelled
@@ -1880,6 +2033,7 @@ class EntangleViewModel(
     }
 
     fun handleMemoryPressure() {
+        clearBottomReaderPageCache()
         cancelAnswer()
         releasePreview()
     }
@@ -1890,10 +2044,13 @@ class EntangleViewModel(
 
     fun dismissError() = mutableState.update { it.copy(error = null) }
 
-    fun completeOnboarding(
-        domainId: String,
-        aiOptIn: Boolean,
-    ) {
+    fun startOnboarding() {
+        savedState["onboardingInProgress"] = true
+    }
+
+    fun completeOnboarding() {
+        val domainId = mutableState.value.readingSettings.activeDomainId
+        val aiOptIn = mutableState.value.readingSettings.aiOptInEnabled
         viewModelScope.launch {
             handleErrors {
                 repository.applyDomainProfile(domainId)
@@ -1907,8 +2064,10 @@ class EntangleViewModel(
                         aiOptInEnabled = aiOptIn,
                     )
                 preferences.save(updatedSettings)
+                savedState["onboardingInProgress"] = false
                 mutableState.update {
                     it.copy(
+                        onboardingInProgress = false,
                         readingSettings = updatedSettings,
                         domainProfiles = profiles,
                         categories = categories,
@@ -2048,7 +2207,13 @@ class EntangleViewModel(
         document: LibraryDocument,
         pageIndex: Int,
         targetWidth: Int = 1000,
-    ): DocumentPreview = repository.loadCloudPreviewWithFallback(document, pageIndex, targetWidth)
+    ): DocumentPreview =
+        try {
+            repository.loadCloudPreviewWithFallback(document, pageIndex, targetWidth)
+        } finally {
+            val settings = repository.cloudSettingsSummary()
+            if (settings != mutableState.value.cloudSettings) mutableState.update { it.copy(cloudSettings = settings) }
+        }
 
     suspend fun loadBookCoverBitmap(document: LibraryDocument): Bitmap? = repository.loadCoverThumbnail(document)
 
@@ -2056,20 +2221,16 @@ class EntangleViewModel(
 
     fun updateCloudLifecycleOptions(
         cacheBudget: CacheBudgetOption,
-        autoUpload: Boolean,
         autoEvict: Boolean,
         remoteStreaming: Boolean,
-        preferredSource: String,
     ) {
         viewModelScope.launch {
             handleErrors {
                 val summary =
                     repository.updateCloudLifecycleOptions(
                         cacheBudget,
-                        autoUpload,
                         autoEvict,
                         remoteStreaming,
-                        preferredSource,
                     )
                 refreshLibrary()
                 mutableState.update {
@@ -2095,30 +2256,15 @@ class EntangleViewModel(
         }
     }
 
-    fun uploadDocumentToCloud(
-        document: LibraryDocument,
-        providerId: String? = null,
-        evictAfterUpload: Boolean? = null,
-    ) {
-        val summary = mutableState.value.cloudSettings
-        val resolvedProvider =
-            providerId ?: when {
-                summary.preferredSourceProvider == "google_drive" && summary.googleDriveConnected -> "google_drive"
-                summary.preferredSourceProvider == "s3" && summary.s3Enabled -> "s3"
-                summary.preferredSourceProvider == "webdav" && summary.webDavEnabled -> "webdav"
-                summary.googleDriveConnected -> "google_drive"
-                summary.s3Enabled -> "s3"
-                summary.webDavEnabled -> "webdav"
-                else -> summary.preferredSourceProvider
-            }
-        val shouldEvict = evictAfterUpload ?: (summary.autoEvictAfterUpload && document.isIndexed)
+    fun uploadDocumentToDrive(document: LibraryDocument) {
+        val shouldEvict = mutableState.value.cloudSettings.autoEvictAfterUpload && document.isIndexed
         runCloudAction("Uploading ${document.title}…") {
-            val updated = repository.uploadDocumentToCloud(document, resolvedProvider, shouldEvict)
+            val updated = repository.uploadDocumentToDrive(document, shouldEvict)
             refreshLibrary()
             if (updated.cachedLocally) {
-                "Uploaded ${updated.title} to ${providerLabel(resolvedProvider)}."
+                "Uploaded ${updated.title} to Google Drive."
             } else {
-                "Uploaded ${updated.title} to ${providerLabel(resolvedProvider)} and offloaded local copy."
+                "Uploaded ${updated.title} to Google Drive and removed the local copy."
             }
         }
     }
@@ -2131,131 +2277,125 @@ class EntangleViewModel(
         }
     }
 
-    fun hydrateRemoteDocument(document: LibraryDocument) {
-        runCloudAction("Downloading ${document.title}…") {
-            val updated = repository.hydrateRemoteDocument(document)
-            refreshLibrary()
-            if (mutableState.value.selectedDocument?.id == updated.id) {
-                loadPreview(updated)
+    fun hydrateRemoteDocument(document: LibraryDocument) = setBookPinned(document, true)
+
+    fun startDriveAuthorization(
+        pickBooks: Boolean = false,
+        switchAccount: Boolean = false,
+        launch: (PendingIntent) -> Unit,
+    ) {
+        if (mutableState.value.cloudBusy) return
+        val mode =
+            if (pickBooks) {
+                "pick"
+            } else if (switchAccount) {
+                "switch"
+            } else {
+                "connect"
             }
-            "Downloaded ${updated.title} to local cache."
+        mutableState.update { it.copy(cloudBusy = true, cloudNotice = "Contacting Google Drive…") }
+        viewModelScope.launch {
+            try {
+                val result = repository.startDriveAuthorization(pickBooks, switchAccount)
+                if (result.hasResolution()) {
+                    val pending = result.pendingIntent ?: error("Google did not return an authorization prompt.")
+                    savedState["driveAuthorization"] = mode
+                    launch(pending)
+                } else {
+                    val notice = repository.finishDriveAuthorization(result, pickBooks, switchAccount)
+                    finishDriveAuthorization(notice)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                finishDriveAuthorization(error.message ?: "Could not connect to Google Drive.")
+            }
         }
     }
 
-    fun saveGoogleClientId(
-        clientId: String,
-        clientSecret: String = "",
+    fun onDriveAuthorizationResult(
+        resultCode: Int,
+        data: Intent?,
     ) {
-        val summary = repository.saveGoogleClientId(clientId, clientSecret)
-        mutableState.update { it.copy(cloudSettings = summary, cloudNotice = "Saved Google OAuth credentials.") }
+        val mode = savedState.get<String>("driveAuthorization") ?: return
+        if (resultCode != Activity.RESULT_OK && data == null) {
+            finishDriveAuthorization("Google Drive authorization was canceled.")
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val result = repository.readDriveAuthorization(data)
+                if (resultCode == Activity.RESULT_OK) {
+                    finishDriveAuthorization(repository.finishDriveAuthorization(result, mode == "pick", mode == "switch"))
+                } else {
+                    finishDriveAuthorization("Google Drive authorization was canceled.")
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                finishDriveAuthorization(error.message ?: "Google Drive access was denied.")
+            }
+        }
     }
 
-    fun signInGoogleDrive(
-        activityContext: Context,
-        clientId: String = "",
-        clientSecret: String = "",
+    private fun finishDriveAuthorization(notice: String) {
+        savedState.remove<String>("driveAuthorization")
+        mutableState.update {
+            it.copy(cloudBusy = false, cloudNotice = notice, cloudSettings = repository.cloudSettingsSummary())
+        }
+    }
+
+    fun newRecoveryCode(): String = LibraryRecoveryFile.recoveryCode()
+
+    fun setBookPinned(
+        document: LibraryDocument,
+        pinned: Boolean,
     ) {
-        runCloudAction("Waiting for Google sign-in…") {
-            val email = repository.signInGoogleDrive(activityContext, clientId, clientSecret)
-            mutableState.update { it.copy(cloudSettings = repository.cloudSettingsSummary()) }
-            "Connected Google Drive ($email)."
+        runCloudAction(if (pinned) "Keeping ${document.title} offline…" else "Updating offline book…") {
+            val updated = repository.pinRemoteDocument(document, pinned)
+            refreshLibrary()
+            if (mutableState.value.selectedDocument?.id == updated.id) loadPreview(updated)
+            if (pinned) "Original kept offline." else "Offline pin removed."
         }
     }
 
     fun disconnectGoogleDrive() {
-        val summary = repository.disconnectGoogleDrive()
-        mutableState.update {
-            it.copy(
-                cloudSettings = summary,
-                remoteCatalog = emptyList(),
-                cloudNotice = "Disconnected Google Drive.",
-            )
+        runCloudAction("Disconnecting Google Drive…") {
+            val revoked = repository.disconnectGoogleDrive()
+            withContext(Dispatchers.IO) { repository.closeReaderPdfSessions() }
+            if (revoked) "Disconnected Google Drive." else "Disconnected on this device. You can also revoke access in your Google account."
         }
     }
 
-    fun saveS3Config(
-        enabled: Boolean,
-        endpointUrl: String,
-        region: String,
-        bucket: String,
-        prefix: String,
-        accessKeyId: String,
-        secretAccessKey: String,
-        pathStyle: Boolean,
+    fun stopDriveImport(
+        progress: DriveImportProgress,
+        pause: Boolean,
     ) {
-        val summary =
-            repository.saveS3Config(
-                enabled,
-                endpointUrl,
-                region,
-                bucket,
-                prefix,
-                accessKeyId,
-                secretAccessKey,
-                pathStyle,
-            )
-        mutableState.update { it.copy(cloudSettings = summary, cloudNotice = "Saved S3-compatible settings.") }
+        if (mutableState.value.activeDriveImport?.jobId != progress.jobId) return
+        DriveImportWorker.setStop(getApplication(), progress.jobId, pause)
+        val notice = if (pause) "Pausing ${progress.title}…" else "Stopping ${progress.title}…"
+        mutableState.update { it.copy(cloudNotice = notice) }
     }
 
-    fun saveWebDavConfig(
-        enabled: Boolean,
-        baseUrl: String,
-        username: String,
-        password: String,
-        remoteFolder: String,
-    ) {
-        val summary = repository.saveWebDavConfig(enabled, baseUrl, username, password, remoteFolder)
-        mutableState.update { it.copy(cloudSettings = summary, cloudNotice = "Saved WebDAV settings.") }
-    }
-
-    fun loadRemoteCatalog(providerId: String) {
-        runCloudAction("Listing remote books…") {
-            val items = repository.listCloudBooks(providerId)
-            mutableState.update { it.copy(remoteCatalog = items) }
-            if (items.isEmpty()) {
-                "No supported books found in ${providerLabel(
-                    providerId,
-                )}."
-            } else {
-                "Found ${items.size} books in ${providerLabel(providerId)}."
+    fun requeueDriveImport(progress: DriveImportProgress) {
+        runCloudAction("Queueing ${progress.title}…") {
+            val account = repository.cloudPreferences.accountEmail ?: error("Reconnect Google Drive first.")
+            val queued = DriveImportWorker.enqueue(getApplication(), listOf(progress.fileId), account)
+            DriveImportWorker.clearStop(getApplication(), progress.jobId)
+            mutableState.update { state ->
+                state.copy(
+                    stoppedDriveImports = state.stoppedDriveImports.filterNot { it.jobId == progress.jobId },
+                    driveImportIssue = null,
+                )
             }
+            if (queued == 0) "${progress.title} is already queued." else "Queued ${progress.title}."
         }
     }
 
-    fun importRemoteCatalogBook(entry: RemoteCatalogEntry) {
-        runCloudAction("Downloading ${entry.name}…") {
-            val doc = repository.importRemoteBook(entry)
-            if (doc.ingestionState != "ready") {
-                IngestionWorker.enqueue(getApplication(), doc.id)
-            }
-            refreshLibrary()
-            "Imported ${doc.title} from ${providerLabel(entry.provider)}."
-        }
-    }
-
-    fun backupVaultToCloud(
-        targetProvider: String,
-        passphrase: String,
-        includeArtifacts: Boolean = true,
-    ) {
-        runCloudAction("Encrypting & uploading Knowledge Vault…") {
-            val msg = repository.backupVaultToCloud(targetProvider, passphrase, includeArtifacts)
-            mutableState.update { it.copy(cloudSettings = repository.cloudSettingsSummary()) }
-            msg
-        }
-    }
-
-    fun restoreVaultFromCloud(
-        targetProvider: String,
-        passphrase: String,
-    ) {
-        runCloudAction("Decrypting & restoring Knowledge Vault…") {
-            val report = repository.restoreVaultFromCloud(targetProvider, passphrase)
-            refreshLibrary()
-            mutableState.value.documents
-                .filter { it.ingestionState in setOf("pending", "extracting", "indexing") }
-                .forEach { IngestionWorker.enqueue(getApplication(), it.id) }
-            "Restored ${report.documentsRestored} books, ${report.annotationsRestored} notes/highlights, ${report.feedbackRestored} ratings."
+    fun syncDriveBooks() {
+        runCloudAction("Checking for changes in Google Drive…") {
+            val count = repository.syncDriveChanges()
+            if (count == 0) "No updated Drive books to index." else "Queued $count updated Drive books."
         }
     }
 
@@ -2263,9 +2403,9 @@ class EntangleViewModel(
         uri: Uri,
         passphrase: String,
     ) {
-        runCloudAction("Exporting encrypted Vault…") {
+        runCloudAction("Exporting recovery file…") {
             repository.exportEncryptedVaultToUri(uri, passphrase)
-            "Exported encrypted Knowledge Vault."
+            "Recovery file saved. Keep it and the recovery code somewhere accessible after reinstalling."
         }
     }
 
@@ -2273,7 +2413,7 @@ class EntangleViewModel(
         uri: Uri,
         passphrase: String,
     ) {
-        runCloudAction("Importing encrypted Vault…") {
+        runCloudAction("Verifying recovery file…") {
             val report = repository.importEncryptedVaultFromUri(uri, passphrase)
             refreshLibrary()
             "Imported ${report.documentsRestored} books, ${report.annotationsRestored} notes/highlights."
@@ -2297,25 +2437,20 @@ class EntangleViewModel(
                             cloudNotice = result,
                             cloudSettings = repository.cloudSettingsSummary(),
                             localPdfCacheBytes = repository.localPdfCacheBytes(),
+                            libraryIndexBytes = repository.libraryIndexBytes(),
+                            optionalModelBytes = repository.optionalModelBytes(),
+                            offlinePins = repository.pinnedDocuments(),
                         )
                     }
                 }
                 if (!succeeded) {
-                    mutableState.update { it.copy(cloudNotice = null) }
+                    mutableState.update { it.copy(cloudNotice = null, cloudSettings = repository.cloudSettingsSummary()) }
                 }
             } finally {
                 mutableState.update { it.copy(cloudBusy = false) }
             }
         }
     }
-
-    private fun providerLabel(providerId: String): String =
-        when (providerId) {
-            "google_drive" -> "Google Drive"
-            "s3" -> "S3 Storage"
-            "webdav" -> "WebDAV"
-            else -> "Cloud"
-        }
 
     private suspend fun handleErrors(block: suspend () -> Unit) {
         try {

@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.OpenableColumns
+import androidx.work.WorkManager
 import dev.entangle.app.domain.AssistantAnswer
 import dev.entangle.app.domain.BibliographicReference
 import dev.entangle.app.domain.CacheBudgetOption
@@ -92,15 +93,15 @@ class LocalLibraryRepository internal constructor(
     PassageConnectionRepository {
     constructor(context: Context) : this(context, PrivateDocumentSourceStorage(File(context.noBackupFilesDir, "documents")))
 
-    private val engine: Engine by lazy {
+    private val databasePath by lazy {
         val directory = File(context.noBackupFilesDir, "knowledge").apply { mkdirs() }
-        val dbPath = File(directory, "library.sqlite").absolutePath
-        sharedEngine(dbPath)
+        File(directory, "library.sqlite").absolutePath
     }
+    private val engine: Engine by lazy { sharedEngine(databasePath) }
+
+    private val recoveryFile by lazy { LibraryRecoveryFile(engine, context.cacheDir) }
 
     internal val cloudPreferences: CloudPreferences by lazy { CloudPreferences(context) }
-
-    private val ingestionMutex = Mutex()
 
     internal val coverCache: DocumentCoverCache by lazy {
         DocumentCoverCache(File(context.noBackupFilesDir, "covers"))
@@ -108,7 +109,9 @@ class LocalLibraryRepository internal constructor(
 
     internal val rangeBlockCache: DiskBlockRangeCache by lazy {
         File(context.cacheDir, "range_blocks").takeIf { it.exists() }?.deleteRecursively()
-        DiskBlockRangeCache(File(context.cacheDir, "range_blocks_v2"))
+        File(context.cacheDir, "range_blocks_v2").takeIf { it.exists() }?.deleteRecursively()
+        File(context.cacheDir, "range_blocks_v3").takeIf { it.exists() }?.deleteRecursively()
+        DiskBlockRangeCache(File(context.cacheDir, "range_blocks_v4"))
     }
 
     internal val cloudCoordinator: CloudLifecycleCoordinator by lazy {
@@ -355,15 +358,22 @@ class LocalLibraryRepository internal constructor(
         engine.savePosition(documentId, pageIndex.toUInt(), scrollOffset.toUInt())
     }
 
-    override suspend fun processDocument(id: String) =
+    override suspend fun processDocument(id: String): DocumentIngestionProgress = processWithEngine(engine, id)
+
+    internal fun openDriveIndexWriter(): Engine = Engine.open(databasePath)
+
+    internal suspend fun processWithEngine(
+        writer: Engine,
+        id: String,
+    ): DocumentIngestionProgress =
         withContext(Dispatchers.IO) {
             ingestionMutex.withLock {
-                val cursor = if (Build.VERSION.SDK_INT >= 35) engine.pdfExtractionCursor(id) else null
+                val cursor = if (Build.VERSION.SDK_INT >= 35) writer.pdfExtractionCursor(id) else null
                 val progress =
                     if (Build.VERSION.SDK_INT >= 35 && cursor != null) {
-                        stagePdfText(engine, id, cursor)
+                        stagePdfText(writer, id, cursor)
                     } else {
-                        engine.processDocument(id, 64u)
+                        writer.processDocument(id, 64u)
                     }
                 DocumentIngestionProgress(progress.state, progress.processed.toInt(), progress.total.toInt(), progress.error)
             }
@@ -383,6 +393,17 @@ class LocalLibraryRepository internal constructor(
         withContext(Dispatchers.IO) {
             engine.passages(id, page?.toUInt()).map(PassageRecord::toDomain)
         }
+
+    suspend fun findDocument(id: String): LibraryDocument? = withContext(Dispatchers.IO) { engine.findDocument(id)?.toDomain() }
+
+    suspend fun indexedPdfPageCount(id: String): Int = withContext(Dispatchers.IO) { engine.indexedPdfPageCount(id).toInt() }
+
+    suspend fun passageRange(
+        id: String,
+        firstOrdinal: Int,
+        count: Int,
+    ): List<SourcePassage> =
+        withContext(Dispatchers.IO) { engine.passageRange(id, firstOrdinal.toUInt(), count.toUInt()).map { it.toDomain() } }
 
     suspend fun sections(id: String): List<DocumentSection> =
         withContext(Dispatchers.IO) {
@@ -546,18 +567,29 @@ class LocalLibraryRepository internal constructor(
 
     suspend fun updateCloudLifecycleOptions(
         cacheBudget: CacheBudgetOption,
-        autoUpload: Boolean,
         autoEvict: Boolean,
         remoteStreaming: Boolean,
-        preferredSource: String,
     ): CloudSettingsSummary =
         withContext(Dispatchers.IO) {
-            cloudPreferences.saveLifecycleOptions(cacheBudget, autoUpload, autoEvict, remoteStreaming, preferredSource)
+            cloudPreferences.saveLifecycleOptions(cacheBudget, autoEvict, remoteStreaming)
             cloudCoordinator.evictLruCacheIfNeeded()
             cloudPreferences.summary()
         }
 
-    fun localPdfCacheBytes(): Long = (sourceStorage as? PrivateDocumentSourceStorage)?.totalStoredBytes() ?: 0L
+    fun localPdfCacheBytes(): Long =
+        ((sourceStorage as? PrivateDocumentSourceStorage)?.totalStoredBytes() ?: 0L) + rangeBlockCache.totalBytes()
+
+    fun libraryIndexBytes(): Long {
+        val dir = File(context.noBackupFilesDir, "knowledge")
+        return dir.listFiles()?.filter { it.isFile && it.name.startsWith("library.sqlite") }?.sumOf { it.length() } ?: 0
+    }
+
+    fun coreAppBytes(): Long =
+        (listOf(context.applicationInfo.sourceDir) + context.applicationInfo.splitSourceDirs.orEmpty()).sumOf { File(it).length() }
+
+    fun optionalModelBytes(): Long =
+        directoryBytes(File(context.noBackupFilesDir, "models")) +
+            directoryBytes(File(context.noBackupFilesDir, "knowledge/library.semantic-models"))
 
     suspend fun loadCoverThumbnail(document: LibraryDocument): Bitmap? =
         withContext(Dispatchers.IO) {
@@ -574,161 +606,188 @@ class LocalLibraryRepository internal constructor(
             cloudCoordinator.openSeekablePdfDescriptor(document)
         }
 
+    private val readerPdfSessions = ReaderPdfSessions()
+
+    fun closeReaderPdfSessions() = readerPdfSessions.close()
+
     suspend fun loadCloudPreviewWithFallback(
         document: LibraryDocument,
         pageIndex: Int,
         targetWidth: Int = 1800,
+        allowDownload: Boolean = true,
+        onDownload: () -> Unit = {},
     ): DocumentPreview =
         withContext(Dispatchers.IO) {
-            try {
+            if (document.mediaType != "application/pdf") {
+                return@withContext loadDocumentPreview(document, pageIndex, targetWidth)
+            }
+            val local = cloudCoordinator.cachedSource(document)
+            val remote = local == null && document.isAvailableRemotely
+
+            suspend fun render(
+                book: LibraryDocument,
+                path: File? = cloudCoordinator.cachedSource(book),
+            ): DocumentPreview =
                 PdfRendererGate.withReaderPriority {
-                    loadDocumentPreview(document, pageIndex, targetWidth) { doc ->
-                        cloudCoordinator.openSeekablePdfDescriptor(doc)
+                    val account = if (path == null) cloudPreferences.accountEmail else null
+                    val key = "${book.id}|${book.remoteEtag}|${path?.absolutePath}|$account"
+                    readerPdfSessions.render(key, pageIndex, targetWidth, if (path == null) 5_000L else 0L) { deadline ->
+                        cloudCoordinator.openSeekablePdfDescriptor(book, deadline)
                     }
                 }
+
+            try {
+                render(document, local)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (document.isAvailableRemotely && !document.cachedLocally && PdfSourceOpener.consumeRangeUnsupported(document.id)) {
-                    val hydrated = cloudCoordinator.hydrateToLocalCache(document)
-                    PdfRendererGate.withReaderPriority {
-                        loadDocumentPreview(hydrated, pageIndex, targetWidth)
-                    }
-                } else {
-                    throw error
-                }
+                if (!allowDownload || !remote || error is DriveAuthorizationException) throw error
+                onDownload()
+                render(cloudCoordinator.hydrateToLocalCache(document))
             }
         }
 
-    suspend fun uploadDocumentToCloud(
+    suspend fun uploadDocumentToDrive(
         document: LibraryDocument,
-        providerId: String,
         evictAfterUpload: Boolean,
-    ): LibraryDocument = cloudCoordinator.uploadDocument(document, providerId, evictAfterUpload)
+    ): LibraryDocument = cloudCoordinator.uploadDocument(document, evictAfterUpload)
 
     suspend fun offloadLocalDocument(document: LibraryDocument): LibraryDocument = cloudCoordinator.offloadLocalCopy(document)
 
-    suspend fun hydrateRemoteDocument(document: LibraryDocument): LibraryDocument = cloudCoordinator.hydrateToLocalCache(document)
-
     suspend fun evictLruCache(activeDocumentId: String? = null): Int = cloudCoordinator.evictLruCacheIfNeeded(activeDocumentId)
 
-    suspend fun signInGoogleDrive(
-        activityContext: Context,
-        clientId: String = "",
-        clientSecret: String = "",
-    ): String = cloudCoordinator.googleDrive.signInInteractive(activityContext, clientId, clientSecret)
-
-    fun disconnectGoogleDrive(): CloudSettingsSummary {
-        cloudPreferences.clearGoogleDriveSession()
-        return cloudPreferences.summary()
+    internal fun protectReaderOriginals(ids: Set<String>) {
+        CloudLifecycleCoordinator.activeReaderIds = ids
     }
 
-    fun saveGoogleClientId(
-        clientId: String,
-        clientSecret: String = "",
-    ): CloudSettingsSummary {
-        cloudPreferences.saveGoogleClientId(clientId, clientSecret)
-        return cloudPreferences.summary()
+    internal fun migrateCloudPreferences() {
+        cloudPreferences.removeObsoleteDriveCredentials()
+        WorkManager.getInstance(context).cancelUniqueWork("entangle-drive-backup")
     }
 
-    fun saveS3Config(
-        enabled: Boolean,
-        endpointUrl: String,
-        region: String,
-        bucket: String,
-        prefix: String,
-        accessKeyId: String,
-        secretAccessKey: String,
-        pathStyle: Boolean,
-    ): CloudSettingsSummary {
-        val current = cloudPreferences.s3Config()
-        cloudPreferences.saveS3Config(
-            S3Config(
-                enabled = enabled,
-                endpointUrl = endpointUrl,
-                region = region,
-                bucket = bucket,
-                prefix = prefix,
-                accessKeyId = accessKeyId.ifBlank { current.accessKeyId },
-                secretAccessKey = secretAccessKey.ifBlank { current.secretAccessKey },
-                pathStyle = pathStyle,
-            ),
-        )
-        return cloudPreferences.summary()
-    }
+    internal suspend fun startDriveAuthorization(
+        pickBooks: Boolean,
+        switchAccount: Boolean,
+    ) = cloudCoordinator.googleDrive.authorization.start(pickBooks, switchAccount)
 
-    fun saveWebDavConfig(
-        enabled: Boolean,
-        baseUrl: String,
-        username: String,
-        password: String,
-        remoteFolder: String,
-    ): CloudSettingsSummary {
-        val current = cloudPreferences.webDavConfig()
-        cloudPreferences.saveWebDavConfig(
-            WebDavConfig(
-                enabled = enabled,
-                baseUrl = baseUrl,
-                username = username,
-                password = password.ifBlank { current.password },
-                remoteFolder = remoteFolder,
-            ),
-        )
-        return cloudPreferences.summary()
-    }
+    internal fun readDriveAuthorization(data: android.content.Intent?) = cloudCoordinator.googleDrive.authorization.readResult(data)
 
-    suspend fun listCloudBooks(providerId: String): List<RemoteCatalogEntry> =
-        withContext(Dispatchers.IO) {
-            val client =
-                cloudCoordinator.clientFor(providerId)
-                    ?: throw IllegalArgumentException("Unsupported provider: $providerId")
-            client.listFiles().filter { entry ->
-                documentTypeForName(entry.name) in supportedTypes
-            }
+    internal suspend fun finishDriveAuthorization(
+        result: com.google.android.gms.auth.api.identity.AuthorizationResult,
+        pickBooks: Boolean,
+        switchAccount: Boolean,
+    ): String {
+        val drive = cloudCoordinator.googleDrive
+        val token = drive.authorization.grantedToken(result)
+        val email = drive.accountEmail(token)
+        val previous = cloudPreferences.accountEmail
+        if (previous != null && !switchAccount && !email.equals(previous, ignoreCase = true)) {
+            throw DriveAuthorizationException("Select Switch account in Settings to use a different Google account.")
         }
+        drive.authorization.acceptAccount(email, token)
+        if (!pickBooks) return "Connected Google Drive ($email)."
 
-    suspend fun importRemoteBook(
-        entry: RemoteCatalogEntry,
-        skipIndexing: Boolean = false,
-    ): LibraryDocument {
-        val mediaType =
-            documentTypeForName(entry.name)
-                ?: entry.mimeType?.takeIf { it in supportedTypes }
-                ?: throw IllegalArgumentException("Unsupported remote file type: ${entry.name}")
-        return cloudCoordinator.registerRemoteAndDownload(entry, mediaType, skipIndexing)
+        val selection = pickedDriveIds(result.tokenResponseParams?.getString("picked_file_ids"))
+        if (selection.isEmpty()) return "No Drive books were selected."
+        val queued = DriveImportWorker.enqueue(context, selection, email)
+        val count = "$queued Drive item${if (queued == 1) "" else "s"} queued."
+        val existing = if (selection.size > queued) " ${selection.size - queued} already queued." else ""
+        return "$count$existing Folders include only books already shared with Entangle."
     }
 
-    suspend fun backupVaultToCloud(
-        targetProvider: String,
-        passphrase: String,
-        includeArtifacts: Boolean = true,
-    ): String = cloudCoordinator.backupEncryptedVault(targetProvider, passphrase, includeArtifacts).message
+    internal suspend fun syncDriveChanges(): Int {
+        val email = cloudPreferences.accountEmail ?: throw DriveAuthorizationException("Connect Google Drive first.")
+        val drive = cloudCoordinator.googleDrive
+        val current = documents().filter { it.sourceProvider == "google_drive" }.associateBy { it.sourceLocator }
+        val start = cloudPreferences.driveChangeToken()
 
-    suspend fun restoreVaultFromCloud(
-        targetProvider: String,
-        passphrase: String,
-    ): VaultRestoreReportRecord = cloudCoordinator.restoreEncryptedVault(targetProvider, passphrase)
+        suspend fun initial(): GoogleDriveClient.Changes {
+            val token = drive.initialChangeToken()
+            return GoogleDriveClient.Changes(drive.listFiles(), token)
+        }
+        val page =
+            if (start == null) {
+                initial()
+            } else {
+                try {
+                    drive.changesSince(start)
+                } catch (error: GoogleDriveClient.DriveHttpException) {
+                    if (error.status != 410) throw error
+                    initial()
+                }
+            }
+        val changed =
+            page.entries.filter { entry ->
+                val book = current[entry.locator] ?: return@filter false
+                !entry.matchesDriveEdition(book.remoteEtag) || book.title != entry.name
+            }
+        val count = DriveImportWorker.enqueue(context, changed.map { it.locator }, email)
+        cloudPreferences.saveDriveChangeToken(email, page.nextToken)
+        return count
+    }
+
+    private fun RemoteCatalogEntry.bookMediaType(): String? = documentTypeForName(name) ?: mimeType?.takeIf { it in supportedTypes }
+
+    internal suspend fun importDriveFile(
+        fileId: String,
+        account: String,
+        onProgress: (String, Long, Long) -> Unit,
+    ): LibraryDocument? {
+        val drive = cloudCoordinator.googleDrive
+        val entry =
+            drive.head(fileId) ?: throw java.io.FileNotFoundException(
+                "A selected Drive original has been removed or is no longer shared.",
+            )
+        if (cloudPreferences.accountEmail != account) throw DriveAuthorizationException("The Google Drive account changed.")
+        if (entry.mimeType == GoogleDriveClient.FOLDER_MIME) {
+            val children = drive.folderChildren(fileId).filter { it.bookMediaType() != null }
+            if (children.isEmpty()) {
+                throw java.io.FileNotFoundException(
+                    "No authorized books were found in ${entry.name}. Select the books themselves in Google Drive.",
+                )
+            }
+            DriveImportWorker.enqueue(context, children.map { it.locator }, account)
+            return null
+        }
+        val type = entry.bookMediaType() ?: throw IllegalArgumentException("Unsupported Drive book: ${entry.name}")
+        onProgress(entry.name, 0, entry.sizeBytes)
+        return cloudCoordinator.registerDriveBook(entry, type) { received, size -> onProgress(entry.name, received, size) }
+    }
+
+    internal fun pinnedDocuments(): Set<String> = cloudPreferences.pinnedDocuments()
+
+    internal suspend fun pinRemoteDocument(
+        document: LibraryDocument,
+        pin: Boolean,
+    ): LibraryDocument = cloudCoordinator.pinRemoteDocument(document, pin)
+
+    internal suspend fun disconnectGoogleDrive(): Boolean = cloudCoordinator.googleDrive.authorization.disconnect()
 
     suspend fun exportEncryptedVaultToUri(
         uri: Uri,
-        passphrase: String,
+        code: String,
     ) = withContext(Dispatchers.IO) {
-        val json = engine.exportUserVaultJson()
-        val encrypted = CloudVaultCrypto.encryptJson(json, passphrase)
-        val out = context.contentResolver.openOutputStream(uri) ?: error("Could not open destination file.")
-        out.use { it.write(encrypted) }
+        require(LibraryRecoveryFile.isRecoveryCode(code)) { "Enter a valid Entangle recovery code." }
+        val out = context.contentResolver.openOutputStream(uri, "wt") ?: error("Could not open the recovery file.")
+        out.use { recoveryFile.export(it, code) }
     }
 
     suspend fun importEncryptedVaultFromUri(
         uri: Uri,
-        passphrase: String,
+        code: String,
     ): VaultRestoreReportRecord =
         withContext(Dispatchers.IO) {
-            val input = context.contentResolver.openInputStream(uri) ?: error("Could not open vault file.")
-            val bytes = input.use { it.readBytes() }
-            val json = CloudVaultCrypto.decryptJson(bytes, passphrase)
-            val cachePrefix = sourceStorage.fileFor("placeholder").parentFile?.absolutePath ?: context.noBackupFilesDir.absolutePath
-            engine.importUserVaultJson(json, cachePrefix)
+            val source = context.contentResolver.openInputStream(uri) ?: error("Could not open the recovery file.")
+            source.buffered().use {
+                it.mark(4)
+                val v2 = it.read() == 'E'.code && it.read() == 'T'.code && it.read() == 'G'.code && it.read() == '2'.code
+                it.reset()
+                if (v2) return@withContext recoveryFile.import(it, code)
+                // Older portable recovery files merge their records through the existing Rust import.
+                val json = CloudVaultCrypto.decryptJson(it.readBytes(), code)
+                val cachePrefix = sourceStorage.fileFor("placeholder").parentFile?.absolutePath ?: context.noBackupFilesDir.absolutePath
+                engine.importUserVaultJson(json, cachePrefix)
+            }
         }
 
     suspend fun answer(
@@ -879,6 +938,7 @@ class LocalLibraryRepository internal constructor(
         }
 
     companion object {
+        private val ingestionMutex = Mutex()
         private val semanticControls = Mutex()
         private const val SEMANTIC_THREADS = 3
         private const val MAX_EMBEDDING_ARCHIVE_BYTES = 192L * 1024 * 1024
@@ -1077,6 +1137,31 @@ class LocalLibraryRepository internal constructor(
         }
 
     suspend fun semanticProgress(): SemanticProgressRecord = withContext(Dispatchers.IO) { engine.semanticProgress() }
+
+    suspend fun ensureBundledSemanticModel() =
+        withContext(Dispatchers.IO) {
+            semanticControls.withLock {
+                val current = engine.semanticProgress().model
+                if (current?.filesAvailable == true) return@withLock
+                val asset = "embeddings/all-MiniLM-L6-v2.zip"
+                if (context.assets
+                        .list("embeddings")
+                        .orEmpty()
+                        .none { it == asset.substringAfter('/') }
+                ) {
+                    return@withLock
+                }
+                val archive = File.createTempFile("embedding-", ".zip", context.cacheDir)
+                try {
+                    context.assets.open(asset).use { source -> archive.outputStream().use { source.copyTo(it) } }
+                    val model = engine.installBundledSemanticModel(archive.absolutePath)
+                    if (model != null && current == null) engine.setSemanticAutoIndex(model, true)
+                } finally {
+                    archive.delete()
+                }
+            }
+            scheduleSemanticIndexIfNeeded(followUp = true)
+        }
 
     suspend fun importSemanticModel(uri: Uri) =
         withContext(Dispatchers.IO) {

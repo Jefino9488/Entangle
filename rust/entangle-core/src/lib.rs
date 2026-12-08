@@ -28,7 +28,7 @@ use std::path::Path;
 use std::time::Duration;
 use thiserror::Error;
 
-const CURRENT_SCHEMA_VERSION: i32 = 13;
+const CURRENT_SCHEMA_VERSION: i32 = 14;
 const PROCESSING_VERSION: &str = "entangle-keyphrases-v4";
 const ASSERTION_INDEX_VERSION: u32 = 2;
 const ASSERTION_PROCESSING_VERSION: &str = "entangle-assertions-v2";
@@ -171,12 +171,12 @@ impl Store {
             }
             if version < 11 {
                 tx.execute_batch(include_str!("migration_v11.sql"))?;
-                bibliography::resolve_bibliographic_links_tx(&tx)?;
             }
             if version < 12 {
                 tx.execute_batch(include_str!("migration_v12.sql"))?;
             }
-            if version < 13 {
+            // Early schema-13 builds could stamp the version before adding the source columns.
+            if version < 14 {
                 for (col, ddl) in [
                     (
                         "source_provider",
@@ -217,6 +217,10 @@ impl Store {
                     }
                 }
                 tx.execute_batch(include_str!("migration_v13.sql"))?;
+                tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
+            }
+            if version < 11 {
+                bibliography::resolve_bibliographic_links_tx(&tx)?;
             }
             tx.commit()?;
         }
@@ -497,6 +501,29 @@ impl Store {
         Ok(())
     }
 
+    pub fn rename_remote_document(
+        &self,
+        id: &str,
+        title: &str,
+        revision: &str,
+    ) -> Result<(), CoreError> {
+        let tx = self.connection.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE documents SET title=?2,remote_etag=?3 WHERE id=?1",
+            params![id, title, revision],
+        )?;
+        tx.execute(
+            "DELETE FROM document_identifiers WHERE document_id=?1 AND id_type='TITLE_NORM'",
+            [id],
+        )?;
+        bibliography::register_document_title_tx(&tx, id, title)?;
+        tx.execute("UPDATE bibliographic_references SET target_document_id=NULL,match_method=NULL,match_confidence=0 WHERE target_document_id=?1 AND match_method='exact-title'", [id])?;
+        bibliography::resolve_bibliographic_links_tx(&tx)?;
+        tx.commit()?;
+        self.invalidate_caches();
+        Ok(())
+    }
+
     pub fn evictable_cached_documents(&self) -> Result<Vec<Document>, CoreError> {
         let mut statement = self.connection.prepare(
             "SELECT d.id,d.title,d.local_path,d.media_type,r.page_index,r.scroll_offset,d.ingestion_state,d.indexed_passages,d.error,d.category_id,d.last_read_at,d.suggested_category_id,d.classification_confidence,d.source_provider,d.source_locator,d.remote_etag,d.content_hash,d.file_size_bytes,d.cached_locally,d.last_accessed_at \
@@ -519,7 +546,23 @@ impl Store {
     }
 
     pub fn document(&self, id: &str) -> Result<Document, CoreError> {
-        self.connection.query_row("SELECT d.id,d.title,d.local_path,d.media_type,r.page_index,r.scroll_offset,d.ingestion_state,d.indexed_passages,d.error,d.category_id,d.last_read_at,d.suggested_category_id,d.classification_confidence,d.source_provider,d.source_locator,d.remote_etag,d.content_hash,d.file_size_bytes,d.cached_locally,d.last_accessed_at FROM documents d JOIN reading_positions r ON d.id=r.document_id WHERE d.id=?1", [id], document_row).optional()?.ok_or(CoreError::InvalidDocument("document does not exist"))
+        self.find_document(id)?
+            .ok_or(CoreError::InvalidDocument("document does not exist"))
+    }
+
+    pub fn find_document(&self, id: &str) -> Result<Option<Document>, CoreError> {
+        Ok(self.connection.query_row("SELECT d.id,d.title,d.local_path,d.media_type,r.page_index,r.scroll_offset,d.ingestion_state,d.indexed_passages,d.error,d.category_id,d.last_read_at,d.suggested_category_id,d.classification_confidence,d.source_provider,d.source_locator,d.remote_etag,d.content_hash,d.file_size_bytes,d.cached_locally,d.last_accessed_at FROM documents d JOIN reading_positions r ON d.id=r.document_id WHERE d.id=?1", [id], document_row).optional()?)
+    }
+
+    pub fn indexed_pdf_page_count(&self, id: &str) -> Result<u32, CoreError> {
+        Ok(self.connection.query_row(
+            "SELECT coalesce(nullif(d.pdf_page_count, 0),
+                (SELECT max(p.page_number) FROM passages p
+                 JOIN document_editions e ON e.id = p.edition_id WHERE e.document_id = d.id), 0)
+             FROM documents d WHERE d.id = ?1",
+            [id],
+            |row| row.get(0),
+        )?)
     }
 
     pub fn categories(&self) -> Result<Vec<Category>, CoreError> {
@@ -734,6 +777,7 @@ impl Store {
         extract: impl FnOnce(&Document) -> Result<Vec<extraction::ExtractedPassage>, CoreError>,
     ) -> Result<IngestionProgress, CoreError> {
         let document = self.document(id)?;
+        let staged_drive_edition = document.source_provider == "google_drive_pending";
         if matches!(
             document.ingestion_state.as_str(),
             "paused" | "ready" | "failed"
@@ -765,7 +809,8 @@ impl Store {
             match extract(&document) {
                 Ok(passages) if passages.is_empty() => {
                     self.connection.execute(
-                        "UPDATE documents SET ingestion_state='ready',error=NULL WHERE id=?1",
+                        "UPDATE documents SET ingestion_state=CASE WHEN source_provider='google_drive_pending' THEN 'failed' ELSE 'ready' END,
+                                error=CASE WHEN source_provider='google_drive_pending' THEN 'No indexable text was found.' ELSE NULL END WHERE id=?1",
                         [id],
                     )?;
                     return self.progress(id);
@@ -830,7 +875,8 @@ impl Store {
         )?;
         let batch = {
             let mut statement = tx.prepare_cached("SELECT ordinal,section,page_number,text,start_offset,end_offset,extraction_method FROM extraction_queue WHERE document_id=?1 ORDER BY ordinal LIMIT ?2")?;
-            let rows = statement.query_map(params![id, batch_size.clamp(1, 128)], |r| {
+            let limit = batch_size.clamp(1, 128);
+            let rows = statement.query_map(params![id, limit], |r| {
                 Ok((
                     r.get::<_, u32>(0)?,
                     extraction::ExtractedPassage {
@@ -876,7 +922,28 @@ impl Store {
             )?;
         }
         execute_cached(&tx, "UPDATE documents SET indexed_passages=indexed_passages+?2,ingestion_state=CASE WHEN pdf_next_page<pdf_page_count THEN 'extracting' WHEN EXISTS(SELECT 1 FROM extraction_queue WHERE document_id=?1) THEN 'indexing' ELSE 'ready' END, error=CASE WHEN pdf_next_page=pdf_page_count AND pdf_skipped_pages>0 AND NOT EXISTS(SELECT 1 FROM extraction_queue WHERE document_id=?1) THEN printf('%d pages without indexable text were skipped.', pdf_skipped_pages) ELSE NULL END WHERE id=?1",params![id,batch.len() as u32])?;
-        if !batch.is_empty() && bib_changed {
+        if staged_drive_edition {
+            let published = tx.execute(
+                "UPDATE documents SET source_provider='google_drive' WHERE id=?1 AND ingestion_state='ready'",
+                [id],
+            )?;
+            if published != 0 {
+                tx.execute(
+                    "UPDATE bibliographic_references SET target_document_id=NULL,match_method=NULL,match_confidence=0
+                     WHERE target_document_id IN (
+                         SELECT id FROM documents WHERE source_provider='google_drive' AND source_locator=?1 AND id<>?2
+                     )",
+                    params![document.source_locator, id],
+                )?;
+                tx.execute(
+                    "UPDATE documents SET source_provider='google_drive_archive',title=title || ' (earlier edition)'
+                     WHERE source_provider='google_drive' AND source_locator=?1 AND id<>?2",
+                    params![document.source_locator, id],
+                )?;
+                bib_changed = true;
+            }
+        }
+        if bib_changed && (staged_drive_edition || !batch.is_empty()) {
             bibliography::resolve_bibliographic_links_tx(&tx)?;
         }
         tx.commit()?;
@@ -942,6 +1009,22 @@ impl Store {
         };
         let items = rows.collect::<Result<_, _>>()?;
         Ok(items)
+    }
+
+    pub fn passage_range(
+        &self,
+        id: &str,
+        first: u32,
+        count: u32,
+    ) -> Result<Vec<Passage>, CoreError> {
+        let end = first.saturating_add(count.clamp(1, 48));
+        let sql = format!(
+            "SELECT {PASSAGE_COLUMNS} FROM {PASSAGE_JOIN}
+             WHERE d.id = ?1 AND p.ordinal >= ?2 AND p.ordinal < ?3 ORDER BY p.ordinal"
+        );
+        let mut query = self.connection.prepare_cached(&sql)?;
+        let rows = query.query_map(params![id, first, end], passage_row)?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     pub fn sections(&self, id: &str) -> Result<Vec<Section>, CoreError> {

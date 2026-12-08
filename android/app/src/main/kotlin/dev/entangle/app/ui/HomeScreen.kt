@@ -70,10 +70,12 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.entangle.app.R
 import dev.entangle.app.core.AppState
 import dev.entangle.app.core.EntangleViewModel
 import dev.entangle.app.data.CbzMangaArchive
@@ -92,6 +94,8 @@ internal fun HomeScreen(
     viewModel: EntangleViewModel,
     onImport: () -> Unit,
     onAddFolder: () -> Unit = {},
+    onConnectDrive: (Boolean) -> Unit,
+    onPickDrive: () -> Unit,
     onOpen: (LibraryDocument) -> Unit,
     onKnowledge: () -> Unit,
     onAssistant: () -> Unit,
@@ -103,6 +107,10 @@ internal fun HomeScreen(
     var sortMode by rememberSaveable { mutableIntStateOf(0) } // 0 = Date Read, 1 = Title, 2 = Passages
     var shelfLayout by rememberSaveable { mutableStateOf(true) }
     var showFilterSheet by rememberSaveable { mutableStateOf(false) }
+    var showDrive by rememberSaveable { mutableStateOf(false) }
+    val openDrive = {
+        showDrive = true
+    }
     var createCollectionSheet by rememberSaveable { mutableStateOf(false) }
     var categoryName by rememberSaveable { mutableStateOf("") }
     var holdBookId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -117,6 +125,10 @@ internal fun HomeScreen(
 
     val holdBook = state.documents.find { it.id == holdBookId }
     val removingCollection = state.categories.find { it.id == removingCollectionId }
+
+    if (showDrive) {
+        GoogleDriveSheet(state, viewModel, onConnectDrive, onPickDrive) { showDrive = false }
+    }
 
     if (createCollectionSheet) {
         ModalBottomSheet(
@@ -253,8 +265,13 @@ internal fun HomeScreen(
                         val lifecycleParts =
                             listOf(
                                 if (holdBook.isIndexed) "Indexed" else "Indexing",
-                                if (holdBook.isAvailableRemotely) "Cloud (${holdBook.sourceProvider.replace('_', ' ')})" else "Local only",
-                                if (holdBook.cachedLocally) "Cached locally" else "Offloaded",
+                                when {
+                                    holdBook.isAvailableRemotely -> "Google Drive"
+                                    holdBook.isLegacyCloudSource -> "Legacy cloud source"
+                                    holdBook.sourceProvider == "google_drive_archive" -> "Earlier Drive edition"
+                                    else -> "On this device"
+                                },
+                                if (holdBook.cachedLocally) "Original on device" else "Original absent from device",
                             )
                         Text(
                             lifecycleParts.joinToString(" · "),
@@ -334,21 +351,28 @@ internal fun HomeScreen(
                         Text("Index for Knowledge Graph")
                     }
                 }
-                val anyCloudReady =
-                    state.cloudSettings.googleDriveConnected ||
-                        state.cloudSettings.s3Enabled ||
-                        state.cloudSettings.webDavEnabled
-                if (!holdBook.isAvailableRemotely && holdBook.cachedLocally && anyCloudReady) {
+                if (holdBook.isLegacyCloudSource) {
+                    Text(
+                        "This book's previous cloud source is no longer supported. " +
+                            if (holdBook.cachedLocally) {
+                                "You can upload its local original to Drive."
+                            } else {
+                                "You can still read its indexed text."
+                            },
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (!holdBook.isAvailableRemotely && holdBook.cachedLocally && state.cloudSettings.googleDriveConnected) {
                     OutlinedButton(
                         onClick = {
                             haptics.tap()
-                            viewModel.uploadDocumentToCloud(holdBook)
+                            viewModel.uploadDocumentToDrive(holdBook)
                             holdBookId = null
                         },
                         enabled = !state.cloudBusy,
                         modifier = Modifier.fillMaxWidth().testTag("uploadBookToCloudButton"),
                     ) {
-                        Text("Upload to Cloud")
+                        Text("Upload original to Google Drive")
                     }
                 } else if (holdBook.isAvailableRemotely && holdBook.cachedLocally && holdBook.isIndexed) {
                     OutlinedButton(
@@ -372,8 +396,16 @@ internal fun HomeScreen(
                         enabled = !state.cloudBusy,
                         modifier = Modifier.fillMaxWidth().testTag("downloadRemoteBookButton"),
                     ) {
-                        Text("Download PDF for offline reading")
+                        Text("Download original for offline reading")
                     }
+                }
+                if (holdBook.isAvailableRemotely && holdBook.cachedLocally && holdBook.isIndexed) {
+                    val pinned = holdBook.id in state.offlinePins
+                    OutlinedButton(
+                        onClick = { viewModel.setBookPinned(holdBook, !pinned) },
+                        enabled = !state.cloudBusy,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(if (pinned) "Remove offline pin" else "Keep original offline") }
                 }
                 if (confirmRemoveInSheet) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -516,8 +548,16 @@ internal fun HomeScreen(
                     },
                     enabled = !state.loading,
                     modifier = Modifier.size(38.dp).testTag("addBookFolder"),
-                ) { FolderAddIcon() }
+                ) {
+                    FolderAddIcon()
+                }
+                IconButton(onClick = openDrive, modifier = Modifier.testTag("libraryDrive")) {
+                    Image(painterResource(R.drawable.ic_google_drive), "Google Drive", Modifier.size(24.dp))
+                }
             }
+        }
+        if (state.driveImportsQueued > 0 || state.driveImportsRunning > 0 || state.driveImportIssue != null) {
+            item { DriveImportStatus(state) }
         }
 
         item {
@@ -655,9 +695,9 @@ internal fun HomeScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                             if (query.isBlank()) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(onClick = onImport) { Text("Pick books") }
-                                    OutlinedButton(onClick = onAddFolder) { Text("Point folder") }
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Button(onClick = onImport) { Text("Import from this device") }
+                                    OutlinedButton(onClick = openDrive) { Text("Add from Google Drive") }
                                 }
                             }
                         }
@@ -1029,14 +1069,20 @@ internal fun BookCover(
                         color = Color.White,
                     )
                 }
-                if (book.isAvailableRemotely) {
+                if (book.isAvailableRemotely || book.isLegacyCloudSource) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = if (book.cachedLocally) Color(0xCC1E5631) else Color(0xCC243B55),
                         modifier = Modifier.align(Alignment.BottomStart).padding(6.dp),
                     ) {
                         Text(
-                            if (book.cachedLocally) "Cloud ✓" else "Cloud",
+                            if (book.isLegacyCloudSource) {
+                                "Legacy"
+                            } else if (book.cachedLocally) {
+                                "Drive · offline"
+                            } else {
+                                "Drive"
+                            },
                             Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White,

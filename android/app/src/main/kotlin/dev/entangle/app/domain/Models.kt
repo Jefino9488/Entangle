@@ -23,7 +23,15 @@ data class LibraryDocument(
     val lastAccessedAt: String? = null,
 ) {
     val isIndexed: Boolean get() = ingestionState == "ready"
-    val isAvailableRemotely: Boolean get() = sourceProvider != "local" && !sourceLocator.isNullOrBlank()
+    val isAvailableRemotely: Boolean get() = sourceProvider == "google_drive" && !sourceLocator.isNullOrBlank()
+    val isLegacyCloudSource: Boolean get() = sourceProvider == "s3" || sourceProvider == "webdav"
+    val unavailableOriginalMessage: String get() =
+        when {
+            isLegacyCloudSource -> "This book's previous cloud source is no longer supported. Indexed text is still available."
+            sourceProvider == "google_drive_archive" ->
+                "This earlier edition has no downloadable original. Indexed text is still available."
+            else -> "The original is unavailable. Indexed text is still available."
+        }
     val isPdf: Boolean get() = mediaType == "application/pdf"
 }
 
@@ -39,20 +47,21 @@ enum class CacheBudgetOption(
 
 data class CloudSettingsSummary(
     val cacheBudget: CacheBudgetOption = CacheBudgetOption.GB_1,
-    val autoUploadToSourceProvider: Boolean = false,
     val autoEvictAfterUpload: Boolean = false,
     val remotePdfStreamingEnabled: Boolean = true,
-    val preferredSourceProvider: String = "google_drive",
-    val googleBuiltInClient: Boolean = false,
-    val googleClientIdConfigured: Boolean = false,
+    val googleDriveConfigured: Boolean = false,
     val googleAccountEmail: String? = null,
     val googleDriveConnected: Boolean = false,
-    val s3Enabled: Boolean = false,
-    val s3BucketSummary: String = "",
-    val webDavEnabled: Boolean = false,
-    val webDavSummary: String = "",
-    val vaultBackupTarget: String = "none",
-    val lastVaultBackupAt: String? = null,
+    val googleDriveNeedsAuthorization: Boolean = false,
+)
+
+data class DriveImportProgress(
+    val jobId: String,
+    val fileId: String,
+    val title: String,
+    val phase: String,
+    val completed: Long = 0,
+    val total: Long = 0,
 )
 
 data class RemoteCatalogEntry(
@@ -63,6 +72,8 @@ data class RemoteCatalogEntry(
     val etag: String? = null,
     val modifiedAt: String? = null,
     val mimeType: String? = null,
+    val checksum: String? = null,
+    val revision: String? = null,
 )
 
 data class LibraryCategory(
@@ -87,7 +98,7 @@ data class ReadingSettings(
     val originalPdf: Boolean = true,
     val showConnections: Boolean = true,
     val pageFold: Boolean = true,
-    val otherBooksOnly: Boolean = false,
+    val otherBooksOnly: Boolean = true,
     val onboardingCompleted: Boolean = false,
     val activeDomainId: String = "general",
     val aiOptInEnabled: Boolean = false,
@@ -272,7 +283,7 @@ data class ReferencePanelState(
     val reviewNotice: String? = null,
     val retrievalMillis: Long? = null,
     val cacheHit: Boolean = false,
-    val otherBooksOnly: Boolean = false,
+    val otherBooksOnly: Boolean = true,
     val reviewRetryable: Boolean = false,
     val feedbackSaving: Set<String> = emptySet(),
     val feedbackNotice: String? = null,
@@ -500,8 +511,17 @@ data class BottomReaderState(
     val loading: Boolean = false,
     val error: String? = null,
     val returnPanel: ReferencePanelState? = null,
+    val openedPassage: SourcePassage? = null,
+    val pdfPageIndex: Int = 0,
+    val indexedPdfPageCount: Int = 0,
+    val sessionId: String = "",
 ) {
-    val currentPassage: SourcePassage? get() = passages.getOrNull(currentIndex)
+    val currentPassage: SourcePassage? get() =
+        if (document?.isPdf == true) {
+            passages.getOrNull(currentIndex)
+        } else {
+            passages.firstOrNull { it.ordinal == currentIndex }
+        }
 }
 
 data class TtsState(

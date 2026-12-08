@@ -3,6 +3,7 @@ package dev.entangle.app.ui
 import android.net.Uri
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Row
@@ -27,7 +28,11 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -75,9 +80,24 @@ fun EntangleApp(
     widthClass: WindowWidthSizeClass,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    var showRecovery by rememberSaveable { mutableStateOf(false) }
     val nav = rememberNavController()
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route ?: Destination.Library.name
+    val driveLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+            viewModel.onDriveAuthorizationResult(result.resultCode, result.data)
+        }
+    val connectDrive: (Boolean) -> Unit = { switch ->
+        viewModel.startDriveAuthorization(switchAccount = switch) { pending ->
+            driveLauncher.launch(IntentSenderRequest.Builder(pending.intentSender).build())
+        }
+    }
+    val pickDrive: () -> Unit = {
+        viewModel.startDriveAuthorization(pickBooks = true) { pending ->
+            driveLauncher.launch(IntentSenderRequest.Builder(pending.intentSender).build())
+        }
+    }
     val importLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
             if (uris.isNotEmpty()) viewModel.importDocuments(uris)
@@ -142,16 +162,19 @@ fun EntangleApp(
             )
         }
     MaterialTheme(colorScheme = colorScheme) {
-        if (!state.loading && !state.readingSettings.onboardingCompleted && state.documents.isEmpty()) {
+        if (!state.loading && !state.readingSettings.onboardingCompleted && state.onboardingInProgress) {
+            LaunchedEffect(Unit) { viewModel.startOnboarding() }
             OnboardingScreen(
-                profiles = state.domainProfiles,
-                initialDomainId = state.readingSettings.activeDomainId,
-                bookFolders = state.bookFolders,
-                onAddFolder = viewModel::addBookFolder,
-                onImportBooks = { uris -> viewModel.importDocuments(uris) },
-                onCreateCustomDomain = viewModel::createCustomDomainProfile,
+                state = state,
+                onConnectDrive = { connectDrive(false) },
+                onSelectDriveBooks = pickDrive,
+                onImportBooks = { importLauncher.launch(LocalLibraryRepository.supportedTypes.toTypedArray()) },
                 onFinish = viewModel::completeOnboarding,
+                onImportRecoveryFile = { showRecovery = true },
             )
+            if (showRecovery) {
+                RecoveryFileSheet(state, viewModel, onDismiss = { showRecovery = false }, importOnly = true)
+            }
             return@MaterialTheme
         }
         Scaffold(
@@ -197,6 +220,8 @@ fun EntangleApp(
                             viewModel,
                             onImport = { importLauncher.launch(LocalLibraryRepository.supportedTypes.toTypedArray()) },
                             onAddFolder = { folderLauncher.launch(null) },
+                            onConnectDrive = connectDrive,
+                            onPickDrive = pickDrive,
                             onOpen = openReader,
                             onKnowledge = { openKnowledge(null) },
                             onAssistant = { nav.navigate(ASSISTANT) },
@@ -226,8 +251,9 @@ fun EntangleApp(
                                 loadReferenceWindow = viewModel::referenceReadingWindow,
                                 onBottomReaderDetent = viewModel::setBottomReaderDetent,
                                 onBottomReaderIndex = viewModel::setBottomReaderCurrentIndex,
+                                onBottomReaderPdfPage = viewModel::setBottomReaderPdfPage,
+                                onRetryOriginalPdf = viewModel::retryOriginalPdf,
                                 onBottomReaderBack = viewModel::restorePanelFromBottomReader,
-                                onBottomReaderFullscreen = viewModel::jumpBottomReaderToFullscreen,
                                 onBottomReaderClose = viewModel::closeBottomReader,
                                 onStartTts = viewModel::startTtsFromPassage,
                                 onToggleTts = viewModel::toggleTtsPlayPause,
@@ -296,7 +322,7 @@ fun EntangleApp(
                             onPickFile = { picker.launch(LocalLibraryRepository.supportedTypes.toTypedArray()) },
                         )
                     }
-                    composable(Destination.Settings.name) { SettingsScreen(state, viewModel) }
+                    composable(Destination.Settings.name) { SettingsScreen(state, viewModel, connectDrive, pickDrive) }
                     composable(KNOWLEDGE) { KnowledgeScreen(state, viewModel, { nav.popBackStack() }, readSource) }
                     composable(ASSISTANT) { AssistantScreen(state, viewModel, { nav.popBackStack() }, readSource) }
                 }
