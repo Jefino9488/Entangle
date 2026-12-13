@@ -10,6 +10,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 pub const HYBRID_INDEX_FORMAT_VERSION: u32 = 1;
 pub const DEFAULT_CANDIDATE_POOL_SIZE: usize = 500;
@@ -313,6 +314,106 @@ impl Drop for StagingCleanup {
         if let Some(path) = self.0.take() {
             let _ = fs::remove_dir_all(path);
         }
+    }
+}
+
+#[derive(Default)]
+struct DirBuildGate {
+    busy: Mutex<bool>,
+    cv: Condvar,
+}
+
+struct SidecarBuildLock {
+    _os_lock: Option<File>,
+    active_lock_path: Option<PathBuf>,
+    dir_gate: Arc<DirBuildGate>,
+}
+
+impl Drop for SidecarBuildLock {
+    fn drop(&mut self) {
+        if let Some(path) = self.active_lock_path.take() {
+            let _ = fs::remove_file(path);
+        }
+        let mut busy = self.dir_gate.busy.lock().unwrap_or_else(|e| e.into_inner());
+        *busy = false;
+        self.dir_gate.cv.notify_one();
+    }
+}
+
+fn acquire_sidecar_build_lock(sidecar_dir: &Path) -> Result<SidecarBuildLock, CoreError> {
+    static DIR_GATES: OnceLock<Mutex<HashMap<PathBuf, Arc<DirBuildGate>>>> = OnceLock::new();
+    let key = fs::canonicalize(sidecar_dir).unwrap_or_else(|_| sidecar_dir.to_path_buf());
+    let dir_gate = {
+        let map_mutex = DIR_GATES.get_or_init(|| Mutex::new(HashMap::new()));
+        let mut map = map_mutex.lock().unwrap_or_else(|e| e.into_inner());
+        Arc::clone(map.entry(key).or_default())
+    };
+    {
+        let mut busy = dir_gate.busy.lock().unwrap_or_else(|e| e.into_inner());
+        while *busy {
+            busy = dir_gate.cv.wait(busy).unwrap_or_else(|e| e.into_inner());
+        }
+        *busy = true;
+    }
+
+    let mut lock_guard = SidecarBuildLock {
+        _os_lock: None,
+        active_lock_path: None,
+        dir_gate,
+    };
+
+    let lock_path = sidecar_dir.join(".build.lock");
+    let lock_file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)?;
+    match lock_file.lock() {
+        Ok(()) => {
+            lock_guard._os_lock = Some(lock_file);
+            Ok(lock_guard)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::Unsupported => {
+            // Android's bionic/Rust std File::lock() returns Unsupported; fall back to
+            // the in-process gate + exclusive create_new lockfile for cross-process safety.
+            let active_path = sidecar_dir.join(".build.active");
+            for attempt in 0..200 {
+                match OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&active_path)
+                {
+                    Ok(mut f) => {
+                        let _ = writeln!(f, "{}", std::process::id());
+                        lock_guard.active_lock_path = Some(active_path);
+                        return Ok(lock_guard);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        if attempt == 199 {
+                            if let Ok(meta) = fs::metadata(&active_path) {
+                                if meta
+                                    .modified()
+                                    .ok()
+                                    .and_then(|m| m.elapsed().ok())
+                                    .is_some_and(|age| age.as_secs() > 300)
+                                {
+                                    let _ = fs::remove_file(&active_path);
+                                    continue;
+                                }
+                            }
+                            return Err(CoreError::Io(e));
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(25));
+                    }
+                    Err(e) => return Err(CoreError::Io(e)),
+                }
+            }
+            Err(CoreError::Processing(
+                "Timed out waiting for sidecar build lock".into(),
+            ))
+        }
+        Err(err) => Err(CoreError::Io(err)),
     }
 }
 
@@ -817,13 +918,7 @@ pub fn build_hybrid_index_from_db(
     cancel: Option<&AtomicBool>,
 ) -> Result<HybridIndexStats, CoreError> {
     fs::create_dir_all(sidecar_dir)?;
-    let lock_file = OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .open(sidecar_dir.join(".build.lock"))?;
-    lock_file.lock()?;
+    let _build_lock = acquire_sidecar_build_lock(sidecar_dir)?;
 
     let prev_gen: u64 = fs::read(sidecar_dir.join("manifest.json"))
         .ok()
