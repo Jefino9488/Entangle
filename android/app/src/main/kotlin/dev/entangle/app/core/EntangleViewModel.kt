@@ -16,6 +16,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import dev.entangle.app.BuildConfig
+import dev.entangle.app.data.AppUpdateManager
 import dev.entangle.app.data.CbzMangaArchive
 import dev.entangle.app.data.DocumentPreview
 import dev.entangle.app.data.DriveImportWorker
@@ -38,6 +39,7 @@ import dev.entangle.app.data.loadPdfPassageBounds
 import dev.entangle.app.data.loadPdfWord
 import dev.entangle.app.data.lookupWordPattern
 import dev.entangle.app.diagnostics.AppDiagnostics
+import dev.entangle.app.domain.AppUpdateState
 import dev.entangle.app.domain.AssistantAnswer
 import dev.entangle.app.domain.BibliographicReference
 import dev.entangle.app.domain.BookFolder
@@ -95,6 +97,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import uniffi.entangle_android.SemanticProgressRecord
 import uniffi.entangle_android.cancelLocalGeneration
+import java.io.File
 import java.util.UUID
 
 // Domain state contains actual library records only; no fixture documents or concepts.
@@ -176,6 +179,11 @@ data class AppState(
     val telemetryStatus: TelemetryStatusSnapshot? = null,
     val userProfile: UserProfile = UserProfile(),
     val readingStats: ReadingStatsSummary = ReadingStatsSummary(),
+    val appUpdate: AppUpdateState =
+        AppUpdateState(
+            currentVersionName = BuildConfig.VERSION_NAME,
+            currentVersionCode = BuildConfig.VERSION_CODE,
+        ),
 )
 
 class EntangleViewModel(
@@ -190,6 +198,7 @@ class EntangleViewModel(
     private val dictionary = WordDictionary(application.assets)
     private val openRouterPreferences = OpenRouterPreferences(application)
     private val openRouterConnector = OpenRouterConnector(application, openRouterPreferences)
+    private val appUpdateManager = AppUpdateManager(application)
     private val mutableState =
         MutableStateFlow(
             AppState(
@@ -197,6 +206,13 @@ class EntangleViewModel(
                 openRouter = openRouterPreferences.settings(),
                 openRouterModels = openRouterPreferences.models(),
                 bookFolders = preferences.readFolders(),
+                appUpdate =
+                    AppUpdateState(
+                        currentVersionName = BuildConfig.VERSION_NAME,
+                        currentVersionCode = BuildConfig.VERSION_CODE,
+                        includePreReleases = appUpdateManager.includePreReleases(),
+                        lastCheckedAtMs = appUpdateManager.lastCheckedAtMs(),
+                    ),
             ),
         )
     val state = mutableState.asStateFlow()
@@ -212,6 +228,8 @@ class EntangleViewModel(
     private var cachedBoundsKey: Pair<String, Int>? = null
     private val slidingPageCache = linkedMapOf<Pair<String, Int>, DocumentPreview>()
     private var openRouterJob: Job? = null
+    private var appUpdateCheckJob: Job? = null
+    private var appUpdateDownloadJob: Job? = null
     private var bottomReaderJob: Job? = null
     private var primaryPageDirection = 1
     private val positionMutex = Mutex()
@@ -663,6 +681,7 @@ class EntangleViewModel(
         } else {
             appInForeground = true
             syncReadingClockState()
+            onAppUpdateResume()
         }
     }
 
@@ -2911,6 +2930,309 @@ class EntangleViewModel(
     }
 
     fun dismissError() = mutableState.update { it.copy(error = null) }
+
+    fun setIncludePreReleases(enabled: Boolean) {
+        appUpdateManager.setIncludePreReleases(enabled)
+        mutableState.update {
+            it.copy(
+                appUpdate =
+                    it.appUpdate.copy(
+                        includePreReleases = enabled,
+                        availableRelease = null,
+                        readyApkPath = null,
+                        readyApkVersion = null,
+                        verifiedSha256 = null,
+                        needsInstallPermission = false,
+                        statusNotice = null,
+                        error = null,
+                    ),
+            )
+        }
+        checkForAppUpdates(manual = true)
+    }
+
+    fun dismissUpdateBanner() {
+        mutableState.update { state ->
+            val tag = state.appUpdate.availableRelease?.tagName ?: return@update state
+            state.copy(appUpdate = state.appUpdate.copy(bannerDismissedForTag = tag))
+        }
+    }
+
+    fun checkForAppUpdates(manual: Boolean = true) {
+        if (mutableState.value.appUpdate.checking || mutableState.value.appUpdate.downloading) return
+        appUpdateCheckJob?.cancel()
+        appUpdateCheckJob =
+            viewModelScope.launch {
+                mutableState.update {
+                    it.copy(
+                        appUpdate =
+                            it.appUpdate.copy(
+                                checking = true,
+                                error = if (manual) null else it.appUpdate.error,
+                                statusNotice = if (manual) "Checking for updates…" else it.appUpdate.statusNotice,
+                            ),
+                    )
+                }
+                try {
+                    val includePre = appUpdateManager.includePreReleases()
+                    val release =
+                        appUpdateManager.checkForUpdates(
+                            includePreReleases = includePre,
+                            currentVersionName = BuildConfig.VERSION_NAME,
+                            currentIsDebug = BuildConfig.DEBUG,
+                        )
+                    val readyExisting = release?.let { appUpdateManager.existingVerifiedApk(it) }
+                    mutableState.update {
+                        it.copy(
+                            appUpdate =
+                                it.appUpdate.copy(
+                                    checking = false,
+                                    includePreReleases = includePre,
+                                    availableRelease = release,
+                                    readyApkPath = readyExisting?.file?.absolutePath,
+                                    readyApkVersion = if (readyExisting != null) release.versionName else null,
+                                    verifiedSha256 = readyExisting?.sha256Hex,
+                                    needsInstallPermission =
+                                        readyExisting != null && !appUpdateManager.canInstallPackages(),
+                                    lastCheckedAtMs = appUpdateManager.lastCheckedAtMs(),
+                                    error = null,
+                                    statusNotice =
+                                        when {
+                                            readyExisting != null && release != null ->
+                                                "Update v${release.versionName} is verified and ready to install."
+                                            release != null ->
+                                                "Update v${release.versionName} is available."
+                                            manual ->
+                                                "You are on the latest version (v${BuildConfig.VERSION_NAME})."
+                                            else -> null
+                                        },
+                                ),
+                        )
+                    }
+                } catch (
+                    cancelled: CancellationException,
+                ) {
+                    throw cancelled
+                } catch (
+                    error: Exception,
+                ) {
+                    mutableState.update {
+                        it.copy(
+                            appUpdate =
+                                it.appUpdate.copy(
+                                    checking = false,
+                                    statusNotice = if (manual) null else it.appUpdate.statusNotice,
+                                    error =
+                                        if (manual) {
+                                            error.message ?: "Could not check for updates."
+                                        } else {
+                                            it.appUpdate.error
+                                        },
+                                ),
+                        )
+                    }
+                }
+            }
+    }
+
+    fun downloadAndPrepareUpdate() {
+        val release = mutableState.value.appUpdate.availableRelease ?: return
+        if (mutableState.value.appUpdate.downloading) return
+        appUpdateDownloadJob?.cancel()
+        appUpdateDownloadJob =
+            viewModelScope.launch {
+                mutableState.update {
+                    it.copy(
+                        appUpdate =
+                            it.appUpdate.copy(
+                                downloading = true,
+                                downloadProgress = 0f,
+                                downloadedBytes = 0L,
+                                totalBytes = release.apkSizeBytes,
+                                error = null,
+                                statusNotice = "Downloading v${release.versionName}…",
+                            ),
+                    )
+                }
+                try {
+                    val verified =
+                        appUpdateManager.downloadAndVerify(release) { downloaded, total ->
+                            val frac =
+                                if (total > 0L) {
+                                    (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                                } else {
+                                    null
+                                }
+                            mutableState.update {
+                                it.copy(
+                                    appUpdate =
+                                        it.appUpdate.copy(
+                                            downloadProgress = frac,
+                                            downloadedBytes = downloaded,
+                                            totalBytes = total,
+                                        ),
+                                )
+                            }
+                        }
+                    val permitted = appUpdateManager.canInstallPackages()
+                    mutableState.update {
+                        it.copy(
+                            appUpdate =
+                                it.appUpdate.copy(
+                                    downloading = false,
+                                    downloadProgress = 1f,
+                                    readyApkPath = verified.file.absolutePath,
+                                    readyApkVersion = release.versionName,
+                                    verifiedSha256 = verified.sha256Hex,
+                                    needsInstallPermission = !permitted,
+                                    error = null,
+                                    statusNotice =
+                                        if (permitted) {
+                                            "Verified update package. Opening installer…"
+                                        } else {
+                                            "Verified download. Allow app installs from Entangle to finish updating."
+                                        },
+                                ),
+                        )
+                    }
+                    launchInstallIntentForVerified(verified.file)
+                } catch (
+                    cancelled: CancellationException,
+                ) {
+                    mutableState.update {
+                        it.copy(
+                            appUpdate =
+                                it.appUpdate.copy(
+                                    downloading = false,
+                                    downloadProgress = null,
+                                    statusNotice = "Update download canceled.",
+                                ),
+                        )
+                    }
+                    throw cancelled
+                } catch (
+                    error: Exception,
+                ) {
+                    mutableState.update {
+                        it.copy(
+                            appUpdate =
+                                it.appUpdate.copy(
+                                    downloading = false,
+                                    downloadProgress = null,
+                                    statusNotice = null,
+                                    error = error.message ?: "Could not download update.",
+                                ),
+                        )
+                    }
+                }
+            }
+    }
+
+    fun cancelAppUpdateDownload() {
+        appUpdateDownloadJob?.cancel()
+        appUpdateDownloadJob = null
+        mutableState.update {
+            it.copy(
+                appUpdate =
+                    it.appUpdate.copy(
+                        downloading = false,
+                        downloadProgress = null,
+                        statusNotice = "Update download canceled.",
+                    ),
+            )
+        }
+    }
+
+    fun requestInstallReadyUpdate() {
+        val path = mutableState.value.appUpdate.readyApkPath ?: return
+        val file = File(path)
+        if (!file.isFile) {
+            mutableState.update {
+                it.copy(
+                    appUpdate =
+                        it.appUpdate.copy(
+                            readyApkPath = null,
+                            readyApkVersion = null,
+                            verifiedSha256 = null,
+                            needsInstallPermission = false,
+                            error = "Cached update APK was removed. Please download again.",
+                        ),
+                )
+            }
+            return
+        }
+        launchInstallIntentForVerified(file)
+    }
+
+    private fun onAppUpdateResume() {
+        val current = mutableState.value.appUpdate
+        if (current.needsInstallPermission && current.readyApkPath != null && appUpdateManager.canInstallPackages()) {
+            val file = File(current.readyApkPath)
+            if (file.isFile) {
+                mutableState.update {
+                    it.copy(
+                        appUpdate =
+                            it.appUpdate.copy(
+                                needsInstallPermission = false,
+                                statusNotice = "Install permission granted. Opening installer…",
+                            ),
+                    )
+                }
+                launchInstallIntentForVerified(file)
+                return
+            }
+        }
+        if (!isRunningUnderInstrumentation() && appUpdateManager.shouldAutoCheck()) {
+            checkForAppUpdates(manual = false)
+        }
+    }
+
+    private fun launchInstallIntentForVerified(apkFile: File) {
+        val context = getApplication<Application>()
+        if (!appUpdateManager.canInstallPackages()) {
+            mutableState.update {
+                it.copy(
+                    appUpdate =
+                        it.appUpdate.copy(
+                            needsInstallPermission = true,
+                            statusNotice = "Enable 'Allow from this source' in Settings, then return to Entangle.",
+                        ),
+                )
+            }
+            runCatching { context.startActivity(appUpdateManager.buildUnknownSourcesSettingsIntent()) }
+                .onFailure { err ->
+                    mutableState.update {
+                        it.copy(
+                            appUpdate =
+                                it.appUpdate.copy(
+                                    error = err.message ?: "Open Android Settings to allow installs from Entangle.",
+                                ),
+                        )
+                    }
+                }
+            return
+        }
+        mutableState.update {
+            it.copy(appUpdate = it.appUpdate.copy(needsInstallPermission = false, error = null))
+        }
+        runCatching { context.startActivity(appUpdateManager.buildInstallIntent(apkFile)) }
+            .onFailure { err ->
+                mutableState.update {
+                    it.copy(
+                        appUpdate =
+                            it.appUpdate.copy(
+                                error = err.message ?: "Could not launch the Android package installer.",
+                            ),
+                    )
+                }
+            }
+    }
+
+    private fun isRunningUnderInstrumentation(): Boolean =
+        runCatching {
+            val cls = Class.forName("androidx.test.platform.app.InstrumentationRegistry")
+            cls.getMethod("getArguments").invoke(null) != null
+        }.getOrDefault(false)
 
     fun startOnboarding() {
         savedState["onboardingInProgress"] = true

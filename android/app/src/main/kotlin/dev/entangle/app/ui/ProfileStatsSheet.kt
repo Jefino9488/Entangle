@@ -3,9 +3,11 @@ package dev.entangle.app.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -18,8 +20,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -31,15 +34,18 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -94,6 +100,8 @@ internal fun ProfileCornerAvatar(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val scale = rememberExpressivePressScale(interactionSource, pressedScale = 0.90f)
     Surface(
         shape = CircleShape,
         color = MaterialTheme.colorScheme.primaryContainer,
@@ -101,9 +109,15 @@ internal fun ProfileCornerAvatar(
         modifier =
             modifier
                 .size(44.dp)
-                .clip(CircleShape)
-                .clickable(onClick = onClick)
-                .testTag("openProfileStatsHome"),
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }.clip(CircleShape)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = ripple(),
+                    onClick = onClick,
+                ).testTag("openProfileStatsHome"),
     ) {
         Box(contentAlignment = Alignment.Center) {
             val initial =
@@ -175,7 +189,7 @@ internal fun ProfileStatsSheet(
                     )
                     Text(
                         "Unique ID: $previewId",
-                        style = MaterialTheme.typography.labelMedium,
+                        style = EntangleMonoTextStyle,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.testTag("profileUniqueIdText"),
                     )
@@ -258,7 +272,7 @@ internal fun ProfileStatsSheet(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Text(
-                                    book.title,
+                                    EntangleFormatting.readableBookTitle(book.title),
                                     style = MaterialTheme.typography.bodyMedium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -266,7 +280,7 @@ internal fun ProfileStatsSheet(
                                 )
                                 Text(
                                     "${UserProfileStatsStore.formatReadingDuration(book.readingMs)} · ${book.pagesVisited}p",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = EntangleMonoTextStyle,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
@@ -286,16 +300,15 @@ internal fun ProfileStatsSheet(
                 modifier = Modifier.fillMaxWidth().testTag("profileNameInput"),
             )
             Text("Daily reading goal", style = MaterialTheme.typography.labelLarge)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                GOAL_PRESETS_MINUTES.forEach { goal ->
-                    FilterChip(
-                        selected = selectedGoal == goal,
-                        onClick = { selectedGoal = goal },
-                        label = { Text("${goal}m") },
-                        modifier = Modifier.testTag("profileGoalChip-$goal"),
-                    )
-                }
-            }
+            EntangleConnectedToggleGroup(
+                items = GOAL_PRESETS_MINUTES,
+                selected = { selectedGoal == it },
+                label = { "${it}m" },
+                itemTag = { "profileGoalChip-$it" },
+                onSelect = { selectedGoal = it },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
             Text(
                 "Your name and reading metrics stay local on this device. Only the pseudonymous ID ($previewId) is used to distinguish installs in diagnostics.",
                 style = MaterialTheme.typography.bodySmall,
@@ -304,23 +317,29 @@ internal fun ProfileStatsSheet(
             notice?.let { msg ->
                 Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
             }
+            @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+            val buttonShapes = ButtonDefaults.shapes()
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                 Button(
                     onClick = {
                         onSaveProfile(nameInput, selectedGoal)
                         notice = "Saved profile ($previewId)."
                     },
+                    shapes = buttonShapes,
                     modifier = Modifier.weight(1f).testTag("saveProfileButton"),
                 ) {
                     Text("Save profile")
                 }
                 if (confirmReset) {
+                    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                     OutlinedButton(
                         onClick = {
                             onResetStats()
                             confirmReset = false
                             notice = "Reading stats reset."
                         },
+                        shapes = buttonShapes,
                         modifier = Modifier.weight(1f),
                     ) { Text("Confirm reset") }
                 } else {

@@ -631,3 +631,37 @@ data class ReadingStatsSummary(
     val dictionaryLookups: Int = 0,
     val topBooks: List<BookReadingStat> = emptyList(),
 )
+
+data class AppUpdateRelease(
+    val tagName: String,
+    val versionName: String,
+    val title: String,
+    val notes: String,
+    val publishedAtIso: String,
+    val prerelease: Boolean,
+    val apkName: String,
+    val apkUrl: String,
+    val apkSizeBytes: Long,
+    val sha256Url: String? = null,
+    val htmlUrl: String = "",
+)
+
+data class AppUpdateState(
+    val currentVersionName: String = "",
+    val currentVersionCode: Int = 0,
+    val includePreReleases: Boolean = true,
+    val checking: Boolean = false,
+    val downloading: Boolean = false,
+    val downloadProgress: Float? = null,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val readyApkPath: String? = null,
+    val readyApkVersion: String? = null,
+    val verifiedSha256: String? = null,
+    val needsInstallPermission: Boolean = false,
+    val availableRelease: AppUpdateRelease? = null,
+    val statusNotice: String? = null,
+    val error: String? = null,
+    val lastCheckedAtMs: Long? = null,
+    val bannerDismissedForTag: String? = null,
+)

@@ -5,7 +5,13 @@ import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -13,18 +19,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ShortNavigationBar
+import androidx.compose.material3.ShortNavigationBarItem
+import androidx.compose.material3.ShortNavigationBarItemDefaults
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -34,10 +40,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -133,6 +139,7 @@ fun EntangleApp(
     val rail = widthClass != WindowWidthSizeClass.Compact
     val dark = state.readingSettings.theme == "night" || (state.readingSettings.theme == "system" && isSystemInDarkTheme())
     val activity = LocalActivity.current
+    val haptics = rememberEntangleHaptics(state.readingSettings.hapticsEnabled)
     DisposableEffect(activity, dark) {
         activity?.window?.let { window ->
             WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -142,30 +149,7 @@ fun EntangleApp(
         }
         onDispose { }
     }
-    val colorScheme =
-        if (dark) {
-            darkColorScheme(primary = Color(0xFFBFCBA8), background = Color(0xFF191C19), surface = Color(0xFF191C19))
-        } else {
-            val paper = if (state.readingSettings.theme == "white") Color(0xFFFAFAF8) else Color(0xFFF8F4E9)
-            lightColorScheme(
-                primary = Color(0xFF455A43),
-                onPrimary = Color.White,
-                primaryContainer = Color(0xFFE2E9D9),
-                onPrimaryContainer = Color(0xFF283626),
-                secondary = Color(0xFF596651),
-                secondaryContainer = Color(0xFFE2E9D9),
-                onSecondaryContainer = Color(0xFF283626),
-                outline = Color(0xFFA5AB9C),
-                background = paper,
-                surface = paper,
-                surfaceContainerLow = Color(0xFFF0ECDF),
-                surfaceContainer = Color(0xFFEEEBDD),
-                surfaceContainerHighest = Color(0xFFE5E4D9),
-                onSurface = Color(0xFF292B25),
-                onSurfaceVariant = Color(0xFF62655B),
-            )
-        }
-    MaterialTheme(colorScheme = colorScheme) {
+    EntangleTheme(dark = dark, crispWhitePaper = state.readingSettings.theme == "white") {
         if (!state.loading && !state.readingSettings.onboardingCompleted && state.onboardingInProgress) {
             LaunchedEffect(Unit) { viewModel.startOnboarding() }
             OnboardingScreen(
@@ -180,20 +164,39 @@ fun EntangleApp(
             if (showRecovery) {
                 RecoveryFileSheet(state, viewModel, onDismiss = { showRecovery = false }, importOnly = true)
             }
-            return@MaterialTheme
+            return@EntangleTheme
         }
         Scaffold(
             bottomBar = {
                 if (!rail && !reading && !research) {
-                    NavigationBar {
-                        Destination.entries.forEach { item ->
-                            NavigationBarItem(
-                                selected = route == item.name,
-                                onClick = { navigate(item) },
-                                icon = { Icon(item.icon(), null) },
-                                label = { Text(item.label) },
-                                modifier = Modifier.testTag("nav-${item.name}"),
-                            )
+                    Column {
+                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                        ShortNavigationBar(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        ) {
+                            val navItemColors =
+                                ShortNavigationBarItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    selectedIndicatorColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            Destination.entries.forEach { item ->
+                                ShortNavigationBarItem(
+                                    selected = route == item.name,
+                                    onClick = {
+                                        if (route != item.name) {
+                                            haptics.tap()
+                                            navigate(item)
+                                        }
+                                    },
+                                    icon = { Icon(item.icon(), null) },
+                                    label = { Text(item.label, maxLines = 1) },
+                                    colors = navItemColors,
+                                    modifier = Modifier.testTag("nav-${item.name}"),
+                                )
+                            }
                         }
                     }
                 }
@@ -218,7 +221,36 @@ fun EntangleApp(
                         }
                     }
                 }
-                NavHost(nav, Destination.Library.name, Modifier.weight(1f)) {
+                NavHost(
+                    navController = nav,
+                    startDestination = Destination.Library.name,
+                    modifier = Modifier.weight(1f),
+                    enterTransition = {
+                        val dest = targetState.destination.route
+                        if (dest == READER || dest == RESEARCH_READER || dest == KNOWLEDGE || dest == ASSISTANT) {
+                            slideInHorizontally(tween(220)) { it / 6 } + fadeIn(tween(180))
+                        } else {
+                            fadeIn(tween(150))
+                        }
+                    },
+                    exitTransition = {
+                        val dest = targetState.destination.route
+                        if (dest == READER || dest == RESEARCH_READER || dest == KNOWLEDGE || dest == ASSISTANT) {
+                            fadeOut(tween(150))
+                        } else {
+                            fadeOut(tween(110))
+                        }
+                    },
+                    popEnterTransition = { fadeIn(tween(160)) },
+                    popExitTransition = {
+                        val src = initialState.destination.route
+                        if (src == READER || src == RESEARCH_READER || src == KNOWLEDGE || src == ASSISTANT) {
+                            slideOutHorizontally(tween(200)) { it / 6 } + fadeOut(tween(150))
+                        } else {
+                            fadeOut(tween(110))
+                        }
+                    },
+                ) {
                     composable(Destination.Library.name) {
                         HomeScreen(
                             state,

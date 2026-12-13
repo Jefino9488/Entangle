@@ -12,13 +12,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,26 +53,37 @@ internal fun HistoryScreen(
             }
         }
         items(books, key = { it.id }) { book ->
-            Row(
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
                 modifier =
                     Modifier
                         .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
                         .clickable { onOpen(book) }
-                        .testTag("history-${book.id}")
-                        .padding(vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                        .testTag("history-${book.id}"),
             ) {
-                Box(Modifier.width(58.dp)) { BookCover(book) }
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(book.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    val position = if (book.mediaType == "application/pdf") "Page" else "Passage"
-                    val whenRead = runCatching { dates.format(Instant.parse(book.lastReadAt)) }.getOrNull()
-                    Text(
-                        listOfNotNull("$position ${book.pageIndex + 1}", whenRead).joinToString(" · "),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.width(56.dp)) { BookCover(book) }
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            EntangleFormatting.readableBookTitle(book.title),
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val position = if (book.mediaType == "application/pdf") "Page" else "Passage"
+                        val whenRead = runCatching { dates.format(Instant.parse(book.lastReadAt)) }.getOrNull()
+                        Text(
+                            listOfNotNull("$position ${book.pageIndex + 1}", whenRead).joinToString(" · "),
+                            style = EntangleMonoTextStyle,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         }

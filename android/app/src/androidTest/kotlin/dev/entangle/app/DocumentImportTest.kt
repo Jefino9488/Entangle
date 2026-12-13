@@ -43,6 +43,16 @@ class DocumentImportTest {
         try {
             resolver.openOutputStream(uri)!!.use { it.write("Evidence stays on this device.".toByteArray()) }
             compose.waitUntil(15_000) {
+                compose.onAllNodesWithTag("homeActionsFab").fetchSemanticsNodes().isNotEmpty() ||
+                    compose.onAllNodesWithTag("onboardingNext").fetchSemanticsNodes().isNotEmpty()
+            }
+            while (compose.onAllNodesWithTag("onboardingNext").fetchSemanticsNodes().isNotEmpty()) {
+                compose.onNodeWithTag("onboardingNext").performClick()
+            }
+            if (compose.onAllNodesWithTag("onboardingFinish").fetchSemanticsNodes().isNotEmpty()) {
+                compose.onNodeWithTag("onboardingFinish").performClick()
+            }
+            compose.waitUntil(15_000) {
                 compose.onAllNodesWithTag("homeActionsFab").fetchSemanticsNodes().isNotEmpty()
             }
             compose.onNodeWithTag("homeActionsFab").performClick()

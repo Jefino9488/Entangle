@@ -23,15 +23,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.ThumbUp
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.IconToggleButton
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -66,6 +68,7 @@ import dev.entangle.app.domain.ReferencePanelState
 import dev.entangle.app.domain.SourcePassage
 import dev.entangle.app.features.knowledge.ReaderRelationshipDialog
 import dev.entangle.app.telemetry.TelemetrySchema
+import dev.entangle.app.ui.EntangleExpressiveFilterPill
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -182,10 +185,10 @@ fun ReferencePanel(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                FilterChip(
+                EntangleExpressiveFilterPill(
                     selected = state.otherBooksOnly,
+                    label = if (state.otherBooksOnly) "Other books only" else "Hide this book",
                     onClick = onToggleOtherBooks,
-                    label = { Text(if (state.otherBooksOnly) "Other books only" else "Hide this book") },
                     leadingIcon = { BookVisibilityIcon(state.otherBooksOnly) },
                     modifier = Modifier.testTag("otherBooksOnly"),
                 )
@@ -226,10 +229,10 @@ fun ReferencePanel(
                 ) {
                     items(ConnectionGroup.entries, key = { it.name }) { group ->
                         val count = grouped.countForGroup(group)
-                        FilterChip(
+                        EntangleExpressiveFilterPill(
                             selected = state.selectedGroup == group,
+                            label = "${group.label} ($count)",
                             onClick = { onSelectGroup(group) },
-                            label = { Text("${group.label} ($count)") },
                             modifier = Modifier.testTag("group-${group.name}"),
                         )
                     }
@@ -242,7 +245,7 @@ fun ReferencePanel(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (state.reviewLoading) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                if (state.reviewLoading) LoadingIndicator(Modifier.size(20.dp))
                 Text(
                     if (state.reviewLoading) "AI reviewing" else state.reviewNotice.orEmpty(),
                     Modifier.weight(1f),
@@ -273,7 +276,7 @@ fun ReferencePanel(
                 }
             }
             when {
-                state.isLoading -> item { CircularProgressIndicator(Modifier.padding(vertical = 12.dp)) }
+                state.isLoading -> item { LoadingIndicator(Modifier.padding(vertical = 12.dp)) }
                 state.error != null -> item { Text(state.error, Modifier.padding(vertical = 12.dp)) }
                 visibleReferences.isEmpty() ->
                     item {
@@ -605,17 +608,25 @@ private fun RelatedPassage(
         if (currentBook != null && onFeedback != null) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Useful connection?", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+                @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+                val toggleShapes = IconButtonDefaults.toggleableShapes()
+                @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                 IconToggleButton(
                     checked = reference.feedback == ConnectionFeedback.HELPFUL,
                     onCheckedChange = { onFeedback(reference.id, if (it) ConnectionFeedback.HELPFUL else null) },
+                    shapes = toggleShapes,
+                    colors = IconButtonDefaults.iconToggleButtonColors(),
                     enabled = !feedbackSaving,
                     modifier = Modifier.testTag("helpful-${reference.id}"),
                 ) {
                     Icon(Icons.Default.ThumbUp, contentDescription = "Helpful connection")
                 }
+                @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                 IconToggleButton(
                     checked = reference.feedback == ConnectionFeedback.UNHELPFUL,
                     onCheckedChange = { onFeedback(reference.id, if (it) ConnectionFeedback.UNHELPFUL else null) },
+                    shapes = toggleShapes,
+                    colors = IconButtonDefaults.iconToggleButtonColors(),
                     enabled = !feedbackSaving,
                     modifier = Modifier.testTag("unhelpful-${reference.id}"),
                 ) {
@@ -639,10 +650,10 @@ private fun RelatedPassage(
                 )
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(reasons, key = { it.first }) { (code, label) ->
-                        FilterChip(
+                        EntangleExpressiveFilterPill(
                             selected = reference.feedbackReason == code,
+                            label = label,
                             onClick = { onFeedbackReason(reference.id, currentVote, code) },
-                            label = { Text(label) },
                             modifier = Modifier.testTag("reason-${reference.id}-$code"),
                         )
                     }
@@ -667,8 +678,10 @@ private fun RelatedPassage(
                     Text("Details")
                 }
             }
+            @OptIn(ExperimentalMaterial3ExpressiveApi::class)
             FilledTonalButton(
                 onClick = { onOpenSource(reference.asPassage()) },
+                shapes = ButtonDefaults.shapes(),
                 modifier = Modifier.testTag("readRelated-${reference.id}"),
             ) {
                 Text("Read Book")

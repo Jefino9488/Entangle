@@ -2,7 +2,19 @@ package dev.entangle.app.ui
 
 import android.graphics.Bitmap
 import android.util.LruCache
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -10,6 +22,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +33,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -37,28 +51,31 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ToggleFloatingActionButton
+import androidx.compose.material3.ToggleFloatingActionButtonDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -71,6 +88,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -78,6 +97,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import dev.entangle.app.R
 import dev.entangle.app.core.AppState
@@ -87,6 +107,7 @@ import dev.entangle.app.data.DocumentCoverCache
 import dev.entangle.app.data.loadDocumentPreview
 import dev.entangle.app.domain.LibraryCategory
 import dev.entangle.app.domain.LibraryDocument
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.io.File
@@ -111,6 +132,7 @@ internal fun HomeScreen(
     var showFilterSheet by rememberSaveable { mutableStateOf(false) }
     var showDrive by rememberSaveable { mutableStateOf(false) }
     var showProfileSheet by rememberSaveable { mutableStateOf(false) }
+    var showUpdateSheet by rememberSaveable { mutableStateOf(false) }
     var fabExpanded by rememberSaveable { mutableStateOf(false) }
     val openDrive = {
         showDrive = true
@@ -144,6 +166,18 @@ internal fun HomeScreen(
         )
     }
 
+    if (showUpdateSheet) {
+        AppUpdateSheet(
+            state = state.appUpdate,
+            onCheck = { viewModel.checkForAppUpdates(manual = true) },
+            onDownload = viewModel::downloadAndPrepareUpdate,
+            onCancelDownload = viewModel::cancelAppUpdateDownload,
+            onInstallReady = viewModel::requestInstallReadyUpdate,
+            onTogglePreReleases = viewModel::setIncludePreReleases,
+            onDismiss = { showUpdateSheet = false },
+        )
+    }
+
     if (createCollectionSheet) {
         ModalBottomSheet(
             onDismissRequest = { createCollectionSheet = false },
@@ -163,6 +197,7 @@ internal fun HomeScreen(
                 )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = { createCollectionSheet = false }) { Text("Cancel") }
+                    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                     Button(
                         onClick = {
                             haptics.confirm()
@@ -170,6 +205,7 @@ internal fun HomeScreen(
                             categoryName = ""
                             createCollectionSheet = false
                         },
+                        shapes = ButtonDefaults.shapes(),
                         enabled = categoryName.isNotBlank(),
                     ) { Text("Create") }
                 }
@@ -226,7 +262,9 @@ internal fun HomeScreen(
                 )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = { removingCollectionId = null }) { Text("Cancel") }
+                    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                     Button(
+                        shapes = ButtonDefaults.shapes(),
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                         onClick = {
                             haptics.confirm()
@@ -253,8 +291,8 @@ internal fun HomeScreen(
                     Box(Modifier.width(82.dp)) { BookCover(holdBook, compactBadge = true) }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            holdBook.title,
-                            style = MaterialTheme.typography.titleLarge.copy(fontFamily = FontFamily.Serif),
+                            EntangleFormatting.readableBookTitle(holdBook.title),
+                            style = MaterialTheme.typography.titleLarge,
                         )
                         val formatLabel = holdBook.mediaType.substringAfterLast('/').uppercase()
                         val isComic = holdBook.mediaType in setOf("application/vnd.comicbook+zip", "application/x-cbz")
@@ -301,51 +339,57 @@ internal fun HomeScreen(
                 Text("Collection", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     item {
-                        FilterChip(
+                        EntangleExpressiveFilterPill(
                             selected = holdBook.categoryId == null,
+                            label = "Uncategorized",
                             onClick = {
                                 haptics.tap()
                                 viewModel.assignCategory(holdBook, null)
                             },
-                            label = { Text("Uncategorized") },
                             modifier = Modifier.testTag("moveUncategorized"),
                         )
                     }
                     items(state.categories, key = { it.id }) { category ->
-                        FilterChip(
+                        EntangleExpressiveFilterPill(
                             selected = holdBook.categoryId == category.id,
+                            label = category.name,
                             onClick = {
                                 haptics.tap()
                                 viewModel.assignCategory(holdBook, category.id)
                             },
-                            label = { Text(category.name) },
                         )
                     }
                     item {
-                        FilterChip(
+                        EntangleExpressiveFilterPill(
                             selected = false,
+                            label = "+ New",
                             onClick = {
                                 holdBookId = null
                                 createCollectionSheet = true
                             },
-                            label = { Text("+ New") },
                         )
                     }
                 }
+                @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+                val sheetShapes = ButtonDefaults.shapes()
                 if (holdBook.ingestionState == "failed") {
+                    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                     OutlinedButton(
                         onClick = {
                             haptics.tap()
                             viewModel.retryIngestion(holdBook)
                         },
+                        shapes = sheetShapes,
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text("Retry indexing") }
                 } else if (holdBook.ingestionState in setOf("pending", "extracting", "indexing", "paused")) {
+                    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                     OutlinedButton(
                         onClick = {
                             haptics.tap()
                             viewModel.setIngestionPaused(holdBook, holdBook.ingestionState != "paused")
                         },
+                        shapes = sheetShapes,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(if (holdBook.ingestionState == "paused") "Resume indexing" else "Pause indexing")
@@ -354,12 +398,14 @@ internal fun HomeScreen(
                     holdBook.indexedPassages == 0 &&
                     holdBook.mediaType !in setOf("application/vnd.comicbook+zip", "application/x-cbz")
                 ) {
+                    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                     OutlinedButton(
                         onClick = {
                             haptics.tap()
                             viewModel.enableDocumentIndexing(holdBook)
                             holdBookId = null
                         },
+                        shapes = sheetShapes,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text("Index for Knowledge Graph")
@@ -377,36 +423,42 @@ internal fun HomeScreen(
                     )
                 }
                 if (!holdBook.isAvailableRemotely && holdBook.cachedLocally && state.cloudSettings.googleDriveConnected) {
+                    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                     OutlinedButton(
                         onClick = {
                             haptics.tap()
                             viewModel.uploadDocumentToDrive(holdBook)
                             holdBookId = null
                         },
+                        shapes = sheetShapes,
                         enabled = !state.cloudBusy,
                         modifier = Modifier.fillMaxWidth().testTag("uploadBookToCloudButton"),
                     ) {
                         Text("Upload original to Google Drive")
                     }
                 } else if (holdBook.isAvailableRemotely && holdBook.cachedLocally && holdBook.isIndexed) {
+                    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                     OutlinedButton(
                         onClick = {
                             haptics.tap()
                             viewModel.offloadLocalDocument(holdBook)
                             holdBookId = null
                         },
+                        shapes = sheetShapes,
                         enabled = !state.cloudBusy,
                         modifier = Modifier.fillMaxWidth().testTag("offloadLocalBookButton"),
                     ) {
                         Text("Offload local file (keep index)")
                     }
                 } else if (holdBook.isAvailableRemotely && !holdBook.cachedLocally) {
+                    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                     OutlinedButton(
                         onClick = {
                             haptics.tap()
                             viewModel.hydrateRemoteDocument(holdBook)
                             holdBookId = null
                         },
+                        shapes = sheetShapes,
                         enabled = !state.cloudBusy,
                         modifier = Modifier.fillMaxWidth().testTag("downloadRemoteBookButton"),
                     ) {
@@ -415,19 +467,25 @@ internal fun HomeScreen(
                 }
                 if (holdBook.isAvailableRemotely && holdBook.cachedLocally && holdBook.isIndexed) {
                     val pinned = holdBook.id in state.offlinePins
+                    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                     OutlinedButton(
                         onClick = { viewModel.setBookPinned(holdBook, !pinned) },
+                        shapes = sheetShapes,
                         enabled = !state.cloudBusy,
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text(if (pinned) "Remove offline pin" else "Keep original offline") }
                 }
                 if (confirmRemoveInSheet) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                         OutlinedButton(
                             onClick = { confirmRemoveInSheet = false },
+                            shapes = sheetShapes,
                             modifier = Modifier.weight(1f),
                         ) { Text("Keep book") }
+                        @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                         Button(
+                            shapes = sheetShapes,
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                             onClick = {
                                 haptics.confirm()
@@ -439,11 +497,15 @@ internal fun HomeScreen(
                     }
                 } else {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                         OutlinedButton(
                             onClick = { confirmRemoveInSheet = true },
+                            shapes = sheetShapes,
                             modifier = Modifier.weight(1f),
                         ) { Text("Remove") }
+                        @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                         Button(
+                            shapes = sheetShapes,
                             onClick = {
                                 haptics.tap()
                                 holdBookId = null
@@ -457,40 +519,47 @@ internal fun HomeScreen(
         }
     }
 
+    BackHandler(enabled = fabExpanded) { fabExpanded = false }
+
     val filteredBooks =
-        state.documents
-            .filter { book ->
-                book.title.contains(query.trim(), ignoreCase = true) &&
-                    when (filter) {
-                        "all" -> true
-                        "none" -> book.categoryId == null
-                        else -> book.categoryId == filter
+        remember(state.documents, query, filter, sortMode) {
+            state.documents
+                .filter { book ->
+                    book.title.contains(query.trim(), ignoreCase = true) &&
+                        when (filter) {
+                            "all" -> true
+                            "none" -> book.categoryId == null
+                            else -> book.categoryId == filter
+                        }
+                }.let { list ->
+                    when (sortMode) {
+                        1 -> list.sortedBy { it.title.lowercase() }
+                        2 -> list.sortedByDescending { it.indexedPassages }
+                        else -> list.sortedByDescending { it.lastReadAt ?: "" }
                     }
-            }.let { list ->
-                when (sortMode) {
-                    1 -> list.sortedBy { it.title.lowercase() }
-                    2 -> list.sortedByDescending { it.indexedPassages }
-                    else -> list.sortedByDescending { it.lastReadAt ?: "" }
                 }
-            }
+        }
+    val booksByCategory = remember(state.documents) { state.documents.groupBy { it.categoryId } }
+    val filteredByCategory = remember(filteredBooks) { filteredBooks.groupBy { it.categoryId } }
 
     Box(Modifier.fillMaxSize()) {
-        LazyColumn(
-            Modifier.fillMaxSize().testTag("homeLibrary"),
-            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 92.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            item {
+        Column(Modifier.fillMaxSize().testTag("homeLibrary")) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(22.dp),
+                        shape = CircleShape,
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.weight(1f).height(44.dp),
+                        modifier = Modifier.weight(1f).height(46.dp),
                     ) {
                         Row(
                             Modifier.fillMaxSize().padding(horizontal = 12.dp),
@@ -506,7 +575,11 @@ internal fun HomeScreen(
                             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                                 BasicTextField(
                                     value = query,
-                                    onValueChange = { query = it },
+                                    onValueChange = {
+                                        query = it
+                                        fabExpanded = false
+                                        if (it.isNotEmpty() && tabIndex != 0) tabIndex = 0
+                                    },
                                     singleLine = true,
                                     textStyle =
                                         MaterialTheme.typography.bodyMedium.copy(
@@ -549,54 +622,99 @@ internal fun HomeScreen(
                         },
                     )
                 }
-            }
-            if (state.driveImportsQueued > 0 || state.driveImportsRunning > 0 || state.driveImportIssue != null) {
-                item { DriveImportStatus(state) }
-            }
 
-            item {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
+                EntangleConnectedToggleGroup(
+                    items = listOf("Books" to 0, "Collections" to 1),
+                    selected = { (_, idx) -> tabIndex == idx },
+                    label = { (label, _) -> label },
+                    itemTag = { (label, _) -> "tab-$label" },
+                    onSelect = { (_, idx) ->
+                        if (tabIndex != idx) {
+                            haptics.tap()
+                            fabExpanded = false
+                            tabIndex = idx
+                        }
+                    },
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    checkedContainerColor = MaterialTheme.colorScheme.primary,
+                    checkedContentColor = MaterialTheme.colorScheme.onPrimary,
+                    expandedRatio = 0.06f,
+                    textStyle = MaterialTheme.typography.titleSmall,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                     modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(Modifier.fillMaxWidth().padding(4.dp)) {
-                        listOf("Books" to 0, "Collections" to 1).forEach { (label, idx) ->
-                            val active = tabIndex == idx
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (active) MaterialTheme.colorScheme.primary else Color.Transparent,
-                                modifier =
-                                    Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable {
-                                            haptics.tap()
-                                            tabIndex = idx
-                                        }.testTag("tab-$label"),
+                )
+
+                val pendingUpdate = state.appUpdate.availableRelease
+                if (pendingUpdate != null && state.appUpdate.bannerDismissedForTag != pendingUpdate.tagName) {
+                    Surface(
+                        onClick = {
+                            haptics.tap()
+                            showUpdateSheet = true
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        modifier = Modifier.fillMaxWidth().testTag("homeUpdateBanner"),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    "Update available · v${pendingUpdate.versionName}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                )
+                                Text(
+                                    when {
+                                        state.appUpdate.readyApkPath != null -> "Verified · Ready to install"
+                                        state.appUpdate.downloading -> "Downloading update…"
+                                        pendingUpdate.prerelease -> "GitHub Pre-release"
+                                        else -> "GitHub Release"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
+                                )
+                            }
+                            TextButton(
+                                onClick = {
+                                    haptics.tap()
+                                    showUpdateSheet = true
+                                },
+                                modifier = Modifier.testTag("homeUpdateAction"),
                             ) {
-                                Box(Modifier.padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
-                                    Text(
-                                        label,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color =
-                                            if (active) {
-                                                MaterialTheme.colorScheme.onPrimary
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
-                                    )
-                                }
+                                Text(
+                                    if (state.appUpdate.readyApkPath != null) "Install" else "Update",
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    haptics.tap()
+                                    viewModel.dismissUpdateBanner()
+                                },
+                                modifier = Modifier.size(28.dp).testTag("dismissHomeUpdateBanner"),
+                            ) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Dismiss update banner",
+                                    modifier = Modifier.size(16.dp),
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                )
                             }
                         }
                     }
                 }
-            }
 
-            if (state.loading || state.importing || state.folderScanning) {
-                item {
+                if (state.driveImportsQueued > 0 || state.driveImportsRunning > 0 || state.driveImportIssue != null) {
+                    DriveImportStatus(state)
+                }
+
+                if (state.loading || state.importing || state.folderScanning) {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        LoadingIndicator(Modifier.size(24.dp))
                         Text(
                             state.importStatus
                                 ?: if (state.importing) "Adding books…" else "Opening library…",
@@ -606,225 +724,269 @@ internal fun HomeScreen(
                 }
             }
 
-            if (tabIndex == 0) {
-                item {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            val spatialSpec = MaterialTheme.motionScheme.defaultSpatialSpec<IntOffset>()
+            val effectsSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
+            AnimatedContent(
+                targetState = tabIndex,
+                transitionSpec = {
+                    val direction = if (targetState > initialState) 1 else -1
+                    (slideInHorizontally(spatialSpec) { width -> direction * (width / 8) } + fadeIn(effectsSpec))
+                        .togetherWith(slideOutHorizontally(spatialSpec) { width -> -direction * (width / 8) } + fadeOut(effectsSpec))
+                        .using(SizeTransform(clip = false))
+                },
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                label = "homeTabContent",
+            ) { activeTab ->
+                if (activeTab == 0) {
+                    LazyColumn(
+                        Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
                         item {
-                            val sortLabel =
-                                when (sortMode) {
-                                    1 -> "Title A–Z"
-                                    2 -> "Indexed"
-                                    else -> "Date Read ↓"
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                item {
+                                    val sortLabel =
+                                        when (sortMode) {
+                                            1 -> "Title A–Z"
+                                            2 -> "Indexed"
+                                            else -> "Date Read ↓"
+                                        }
+                                    EntangleExpressiveFilterPill(
+                                        selected = sortMode != 0,
+                                        label = sortLabel,
+                                        onClick = {
+                                            haptics.tap()
+                                            sortMode = (sortMode + 1) % 3
+                                        },
+                                    )
                                 }
-                            FilterChip(
-                                selected = sortMode != 0,
-                                onClick = {
-                                    haptics.tap()
-                                    sortMode = (sortMode + 1) % 3
-                                },
-                                label = { Text(sortLabel, maxLines = 1) },
-                            )
-                        }
-                        item {
-                            val activeLabel =
-                                when (filter) {
-                                    "all" -> "Filter"
-                                    "none" -> "Uncategorized"
-                                    else -> state.categories.find { it.id == filter }?.name ?: "Filter"
+                                item {
+                                    val activeLabel =
+                                        when (filter) {
+                                            "all" -> "Filter"
+                                            "none" -> "Uncategorized"
+                                            else -> state.categories.find { it.id == filter }?.name ?: "Filter"
+                                        }
+                                    EntangleExpressiveFilterPill(
+                                        selected = filter != "all",
+                                        label = activeLabel,
+                                        onClick = {
+                                            haptics.tap()
+                                            showFilterSheet = true
+                                        },
+                                    )
                                 }
-                            FilterChip(
-                                selected = filter != "all",
-                                onClick = {
-                                    haptics.tap()
-                                    showFilterSheet = true
-                                },
-                                label = { Text(activeLabel, maxLines = 1) },
-                            )
+                                item {
+                                    EntangleExpressiveFilterPill(
+                                        selected = !shelfLayout,
+                                        label = if (shelfLayout) "Shelves" else "Grid",
+                                        onClick = {
+                                            haptics.tap()
+                                            shelfLayout = !shelfLayout
+                                        },
+                                    )
+                                }
+                                item {
+                                    Text(
+                                        "${filteredBooks.size} ${if (filteredBooks.size == 1) "book" else "books"}",
+                                        style = EntangleMonoTextStyle,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 4.dp),
+                                    )
+                                }
+                            }
                         }
-                        item {
-                            FilterChip(
-                                selected = !shelfLayout,
-                                onClick = {
-                                    haptics.tap()
-                                    shelfLayout = !shelfLayout
-                                },
-                                label = { Text(if (shelfLayout) "Shelves" else "Grid", maxLines = 1) },
-                            )
-                        }
-                        item {
-                            Text(
-                                "${filteredBooks.size} ${if (filteredBooks.size == 1) "book" else "books"}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 4.dp),
-                            )
-                        }
-                    }
-                }
 
-                if (filteredBooks.isEmpty() && !state.loading) {
-                    item {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text(
-                                    if (state.documents.isEmpty()) "Your shelf is ready." else "No books match here.",
-                                    style = MaterialTheme.typography.titleMedium,
-                                )
-                                Text(
-                                    if (query.isNotBlank()) {
-                                        "No book titles match “$query”."
-                                    } else {
-                                        "Pick one or more books, or point Entangle to a book folder on your device."
-                                    },
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
-                                if (query.isBlank()) {
-                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Button(onClick = onImport) { Text("Import from this device") }
-                                        OutlinedButton(onClick = openDrive) { Text("Add from Google Drive") }
+                        if (filteredBooks.isEmpty() && !state.loading) {
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Text(
+                                            if (state.documents.isEmpty()) "Your shelf is ready." else "No books match here.",
+                                            style = MaterialTheme.typography.titleMedium,
+                                        )
+                                        Text(
+                                            if (query.isNotBlank()) {
+                                                "No book titles match “$query”."
+                                            } else {
+                                                "Pick one or more books, or point Entangle to a book folder on your device."
+                                            },
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                        )
+                                        if (query.isBlank()) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+                                                Button(
+                                                    onClick = onImport,
+                                                    shapes = ButtonDefaults.shapes(),
+                                                ) { Text("Import from this device") }
+                                                @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+                                                OutlinedButton(
+                                                    onClick = openDrive,
+                                                    shapes = ButtonDefaults.shapes(),
+                                                ) { Text("Add from Google Drive") }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            val showShelves =
+                                shelfLayout &&
+                                    query.isBlank() &&
+                                    filter == "all" &&
+                                    (state.categories.isNotEmpty() || filteredBooks.any { it.lastReadAt != null })
+                            if (showShelves) {
+                                val continueReading = filteredBooks.filter { it.lastReadAt != null }
+                                if (continueReading.isNotEmpty()) {
+                                    item(key = "shelf-continue") {
+                                        ShelfSection(
+                                            title = "Continue Reading",
+                                            books = continueReading,
+                                            onMore = { shelfLayout = false },
+                                            onOpen = {
+                                                haptics.tap()
+                                                onOpen(it)
+                                            },
+                                            onHold = {
+                                                haptics.longPress()
+                                                holdBookId = it.id
+                                            },
+                                        )
+                                    }
+                                }
+                                state.categories.forEach { category ->
+                                    val catBooks = filteredByCategory[category.id].orEmpty()
+                                    if (catBooks.isNotEmpty()) {
+                                        item(key = "shelf-${category.id}") {
+                                            ShelfSection(
+                                                title = category.name,
+                                                books = catBooks,
+                                                onMore = { filter = category.id },
+                                                onOpen = {
+                                                    haptics.tap()
+                                                    onOpen(it)
+                                                },
+                                                onHold = {
+                                                    haptics.longPress()
+                                                    holdBookId = it.id
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                                val uncategorized = filteredByCategory[null].orEmpty()
+                                if (uncategorized.isNotEmpty()) {
+                                    item(key = "shelf-uncategorized") {
+                                        ShelfSection(
+                                            title = "All & Uncategorized",
+                                            books = uncategorized,
+                                            onMore = { filter = "none" },
+                                            onOpen = {
+                                                haptics.tap()
+                                                onOpen(it)
+                                            },
+                                            onHold = {
+                                                haptics.longPress()
+                                                holdBookId = it.id
+                                            },
+                                        )
+                                    }
+                                }
+                            } else {
+                                items(filteredBooks.chunked(3), key = { it.first().id }) { row ->
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        row.forEach { book ->
+                                            PortraitBookCard(
+                                                book = book,
+                                                onOpen = {
+                                                    haptics.tap()
+                                                    onOpen(book)
+                                                },
+                                                onHold = {
+                                                    haptics.longPress()
+                                                    holdBookId = book.id
+                                                },
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        }
+                                        repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                                     }
                                 }
                             }
                         }
                     }
                 } else {
-                    val showShelves =
-                        shelfLayout &&
-                            query.isBlank() &&
-                            filter == "all" &&
-                            (state.categories.isNotEmpty() || filteredBooks.any { it.lastReadAt != null })
-                    if (showShelves) {
-                        val continueReading = filteredBooks.filter { it.lastReadAt != null }
-                        if (continueReading.isNotEmpty()) {
-                            item(key = "shelf-continue") {
-                                ShelfSection(
-                                    title = "Continue Reading",
-                                    books = continueReading,
-                                    onMore = { shelfLayout = false },
-                                    onOpen = {
-                                        haptics.tap()
-                                        onOpen(it)
-                                    },
-                                    onHold = {
-                                        haptics.longPress()
-                                        holdBookId = it.id
-                                    },
-                                )
-                            }
-                        }
-                        state.categories.forEach { category ->
-                            val catBooks = filteredBooks.filter { it.categoryId == category.id }
-                            if (catBooks.isNotEmpty()) {
-                                item(key = "shelf-${category.id}") {
-                                    ShelfSection(
-                                        title = category.name,
-                                        books = catBooks,
-                                        onMore = { filter = category.id },
-                                        onOpen = {
-                                            haptics.tap()
-                                            onOpen(it)
-                                        },
-                                        onHold = {
-                                            haptics.longPress()
-                                            holdBookId = it.id
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                        val uncategorized = filteredBooks.filter { it.categoryId == null }
-                        if (uncategorized.isNotEmpty()) {
-                            item(key = "shelf-uncategorized") {
-                                ShelfSection(
-                                    title = "All & Uncategorized",
-                                    books = uncategorized,
-                                    onMore = { filter = "none" },
-                                    onOpen = {
-                                        haptics.tap()
-                                        onOpen(it)
-                                    },
-                                    onHold = {
-                                        haptics.longPress()
-                                        holdBookId = it.id
-                                    },
-                                )
-                            }
-                        }
-                    } else {
-                        items(filteredBooks.chunked(3), key = { it.first().id }) { row ->
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                row.forEach { book ->
-                                    PortraitBookCard(
-                                        book = book,
-                                        onOpen = {
-                                            haptics.tap()
-                                            onOpen(book)
-                                        },
-                                        onHold = {
-                                            haptics.longPress()
-                                            holdBookId = book.id
-                                        },
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                                repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
-                            }
-                        }
-                    }
-                }
-            } else {
-                item {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                    LazyColumn(
+                        Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        Text(
-                            "${state.categories.size} ${if (state.categories.size == 1) "collection" else "collections"}",
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        TextButton(
-                            onClick = { createCollectionSheet = true },
-                            modifier = Modifier.testTag("createCategory"),
-                        ) { Text("+ New collection") }
-                    }
-                }
-                if (state.categories.isEmpty()) {
-                    item {
-                        Text(
-                            "Create collections to organize your books by subject, specialty, or reading goal.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                } else {
-                    items(state.categories, key = { it.id }) { category ->
-                        CollectionCard(
-                            category = category,
-                            books = state.documents.filter { it.categoryId == category.id },
-                            onOpen = {
-                                haptics.tap()
-                                filter = category.id
-                                tabIndex = 0
-                            },
-                            onRemove = { removingCollectionId = category.id },
-                        )
+                        item {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    "${state.categories.size} ${if (state.categories.size == 1) "collection" else "collections"}",
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                                TextButton(
+                                    onClick = { createCollectionSheet = true },
+                                    modifier = Modifier.testTag("createCategory"),
+                                ) { Text("+ New collection") }
+                            }
+                        }
+                        if (state.categories.isEmpty()) {
+                            item {
+                                Text(
+                                    "Create collections to organize your books by subject, specialty, or reading goal.",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        } else {
+                            items(state.categories, key = { it.id }) { category ->
+                                CollectionCard(
+                                    category = category,
+                                    books = booksByCategory[category.id].orEmpty(),
+                                    onOpen = {
+                                        haptics.tap()
+                                        filter = category.id
+                                        tabIndex = 0
+                                    },
+                                    onRemove = { removingCollectionId = category.id },
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
 
-        if (fabExpanded) {
+        val scrimAlpha by animateFloatAsState(
+            targetValue = if (fabExpanded) 0.24f else 0f,
+            animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+            label = "fabScrim",
+        )
+        if (scrimAlpha > 0.005f) {
+            val scrimInteraction = remember { MutableInteractionSource() }
             Box(
                 Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.22f))
-                    .clickable { fabExpanded = false },
+                    .background(Color.Black.copy(alpha = scrimAlpha))
+                    .clickable(
+                        interactionSource = scrimInteraction,
+                        indication = null,
+                        enabled = fabExpanded,
+                    ) { fabExpanded = false },
             )
         }
 
@@ -862,6 +1024,7 @@ internal fun HomeScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun HomeActionsFab(
     expanded: Boolean,
@@ -875,93 +1038,144 @@ internal fun HomeActionsFab(
     onDrive: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val fastSpatial = MaterialTheme.motionScheme.fastSpatialSpec<IntOffset>()
+    val scaleSpatial = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
+    val fastEffects = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
     Column(
         modifier = modifier,
         horizontalAlignment = Alignment.End,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        AnimatedVisibility(visible = expanded) {
+        AnimatedVisibility(
+            visible = expanded,
+            enter =
+                fadeIn(fastEffects) +
+                    slideInVertically(fastSpatial) { it / 4 } +
+                    scaleIn(scaleSpatial, initialScale = 0.9f),
+            exit = fadeOut(fastEffects) + scaleOut(fastEffects, targetScale = 0.92f),
+        ) {
             Column(
                 horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                FabMenuRow(
+                HomeFabMenuAction(
                     label = "Sync folders",
                     enabled = canSync,
                     tag = "rescanFoldersButton",
+                    staggerIndex = 3,
                     onClick = onSync,
                 ) { Icon(Icons.Default.Refresh, "Scan book folders", modifier = Modifier.size(18.dp)) }
-                FabMenuRow(
+                HomeFabMenuAction(
                     label = "Add folder",
                     enabled = canAddFolder,
                     tag = "addBookFolder",
+                    staggerIndex = 2,
                     onClick = onAddFolder,
-                ) { FolderAddIcon() }
-                FabMenuRow(
+                ) { FolderAddIcon(tint = LocalContentColor.current) }
+                HomeFabMenuAction(
                     label = "Google Drive",
                     enabled = true,
                     tag = "libraryDrive",
+                    staggerIndex = 1,
                     onClick = onDrive,
                 ) { Image(painterResource(R.drawable.ic_google_drive), "Google Drive", Modifier.size(20.dp)) }
-                FabMenuRow(
+                HomeFabMenuAction(
                     label = "Import book",
                     enabled = canImport,
                     tag = "importDocument",
+                    staggerIndex = 0,
                     onClick = onImport,
                 ) { Icon(Icons.Default.Add, "Import books", modifier = Modifier.size(20.dp)) }
             }
         }
-        FloatingActionButton(
-            onClick = onToggle,
-            shape = CircleShape,
-            containerColor = MaterialTheme.colorScheme.primary,
-            contentColor = MaterialTheme.colorScheme.onPrimary,
+        ToggleFloatingActionButton(
+            checked = expanded,
+            onCheckedChange = { onToggle() },
             modifier = Modifier.testTag("homeActionsFab"),
+            containerColor =
+                ToggleFloatingActionButtonDefaults.containerColor(
+                    initialColor = MaterialTheme.colorScheme.primary,
+                    finalColor = MaterialTheme.colorScheme.primaryContainer,
+                ),
         ) {
+            val iconTint =
+                lerp(
+                    MaterialTheme.colorScheme.onPrimary,
+                    MaterialTheme.colorScheme.onPrimaryContainer,
+                    checkedProgress,
+                )
             Icon(
-                if (expanded) Icons.Default.Close else Icons.Default.Add,
+                imageVector = Icons.Default.Add,
                 contentDescription = if (expanded) "Close actions" else "Library actions",
+                tint = iconTint,
+                modifier =
+                    Modifier
+                        .size(24.dp)
+                        .graphicsLayer {
+                            rotationZ = 45f * checkedProgress
+                        },
             )
         }
     }
 }
 
 @Composable
-private fun FabMenuRow(
+private fun HomeFabMenuAction(
     label: String,
     enabled: Boolean,
     tag: String,
+    staggerIndex: Int,
     onClick: () -> Unit,
     icon: @Composable () -> Unit,
 ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Surface(
-            shape = RoundedCornerShape(10.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shadowElevation = 2.dp,
-        ) {
-            Text(
-                label,
-                style = MaterialTheme.typography.labelLarge,
-                color =
-                    if (enabled) {
-                        MaterialTheme.colorScheme.onSurface
-                    } else {
-                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
-                    },
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            )
+    var revealed by remember { mutableStateOf(false) }
+    LaunchedEffect(staggerIndex) {
+        if (staggerIndex > 0) delay(staggerIndex * 18L)
+        revealed = true
+    }
+    val progress by animateFloatAsState(
+        targetValue = if (revealed) 1f else 0f,
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "fabItemReveal",
+    )
+    val itemAlpha by animateFloatAsState(
+        targetValue = if (revealed) 1f else 0f,
+        animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+        label = "fabItemAlpha",
+    )
+    val contentColor =
+        if (enabled) {
+            MaterialTheme.colorScheme.onSurface
+        } else {
+            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
         }
-        SmallFloatingActionButton(
-            onClick = { if (enabled) onClick() },
-            shape = CircleShape,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.testTag(tag),
-        ) { icon() }
+    Surface(
+        onClick = { if (enabled) onClick() },
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        contentColor = contentColor,
+        tonalElevation = 2.dp,
+        shadowElevation = 4.dp,
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier =
+            Modifier
+                .graphicsLayer {
+                    val scale = 0.90f + (0.10f * progress)
+                    scaleX = scale
+                    scaleY = scale
+                    translationY = (1f - progress) * 18f
+                    alpha = itemAlpha
+                }.heightIn(min = 44.dp)
+                .testTag(tag),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            icon()
+            Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+        }
     }
 }
 
@@ -1003,16 +1217,25 @@ private fun PortraitBookCard(
     onHold: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val scale = rememberExpressivePressScale(interactionSource, pressedScale = 0.95f)
     Column(
         modifier
-            .clip(RoundedCornerShape(12.dp))
-            .combinedClickable(onClick = onOpen, onLongClick = onHold)
-            .testTag("document-${book.id}"),
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }.clip(RoundedCornerShape(12.dp))
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = ripple(),
+                onClick = onOpen,
+                onLongClick = onHold,
+            ).testTag("document-${book.id}"),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         BookCover(book, compactBadge = true)
         Text(
-            book.title,
+            EntangleFormatting.readableBookTitle(book.title),
             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
@@ -1027,10 +1250,23 @@ private fun CollectionCard(
     onOpen: () -> Unit,
     onRemove: () -> Unit,
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val scale = rememberExpressivePressScale(interactionSource, pressedScale = 0.97f)
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(onClick = onOpen),
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }.clip(RoundedCornerShape(14.dp))
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = ripple(),
+                    onClick = onOpen,
+                ),
     ) {
         Row(
             Modifier.fillMaxWidth().padding(14.dp),
@@ -1071,8 +1307,7 @@ private fun FilterOptionRow(
 }
 
 @Composable
-private fun FolderAddIcon() {
-    val tint = MaterialTheme.colorScheme.onSurface
+private fun FolderAddIcon(tint: Color = MaterialTheme.colorScheme.onSurface) {
     Canvas(Modifier.size(22.dp)) {
         val w = size.width
         val h = size.height
@@ -1169,7 +1404,7 @@ internal fun BookCover(
                     Brush.linearGradient(
                         listOf(
                             MaterialTheme.colorScheme.primaryContainer,
-                            MaterialTheme.colorScheme.secondaryContainer,
+                            MaterialTheme.colorScheme.primary,
                         ),
                     )
                 Column(
@@ -1177,7 +1412,7 @@ internal fun BookCover(
                     verticalArrangement = Arrangement.Center,
                 ) {
                     Text(
-                        book.title,
+                        EntangleFormatting.readableBookTitle(book.title),
                         style = MaterialTheme.typography.titleSmall.copy(fontFamily = FontFamily.Serif),
                         maxLines = 4,
                         overflow = TextOverflow.Ellipsis,
@@ -1186,7 +1421,7 @@ internal fun BookCover(
                     Spacer(Modifier.height(10.dp))
                     Text(
                         book.mediaType.substringAfterLast('/').uppercase(),
-                        style = MaterialTheme.typography.labelSmall,
+                        style = EntangleMonoTextStyle,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
                 }
@@ -1194,13 +1429,13 @@ internal fun BookCover(
             if (compactBadge) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = Color(0xCC121417),
+                    color = Color(0xCC1B1C1A),
                     modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
                 ) {
                     Text(
                         topRightBadge,
                         Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        style = MaterialTheme.typography.labelSmall,
+                        style = EntangleMonoTextStyle,
                         color = Color.White,
                     )
                 }

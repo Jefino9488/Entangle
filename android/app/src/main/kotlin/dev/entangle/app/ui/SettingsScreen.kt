@@ -35,7 +35,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -148,19 +148,18 @@ internal fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     Text("Appearance & Dimensions", style = MaterialTheme.typography.titleLarge)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("paper" to "Paper", "white" to "Light", "night" to "Night", "system" to "System").forEach { (value, label) ->
-                            FilterChip(
-                                settings.theme == value,
-                                {
-                                    haptics.tap()
-                                    viewModel.updateReadingSettings(settings.copy(theme = value))
-                                },
-                                label = { Text(label) },
-                                modifier = Modifier.testTag("theme-$value"),
-                            )
-                        }
-                    }
+                    EntangleConnectedToggleGroup(
+                        items = listOf("paper" to "Paper", "white" to "Light", "night" to "Night", "system" to "System"),
+                        selected = { (value, _) -> settings.theme == value },
+                        label = { (_, label) -> label },
+                        itemTag = { (value, _) -> "theme-$value" },
+                        onSelect = { (value, _) ->
+                            haptics.tap()
+                            viewModel.updateReadingSettings(settings.copy(theme = value))
+                        },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                     Text("Font size · ${settings.fontSize.toInt()} pt", style = MaterialTheme.typography.titleSmall)
                     Slider(
                         settings.fontSize,
@@ -175,18 +174,16 @@ internal fun SettingsScreen(
                         valueRange = 1.2f..2f,
                         steps = 7,
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            settings.serif,
-                            { viewModel.updateReadingSettings(settings.copy(serif = true)) },
-                            label = { Text("Serif") },
-                        )
-                        FilterChip(
-                            !settings.serif,
-                            { viewModel.updateReadingSettings(settings.copy(serif = false)) },
-                            label = { Text("Sans serif") },
-                        )
-                    }
+                    EntangleConnectedToggleGroup(
+                        items = listOf(true to "Serif", false to "Sans serif"),
+                        selected = { (serif, _) -> settings.serif == serif },
+                        label = { (_, label) -> label },
+                        onSelect = { (serif, _) ->
+                            haptics.tap()
+                            viewModel.updateReadingSettings(settings.copy(serif = serif))
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                     Text(
                         "A quiet page. A little room to think, and a connection when you need it.",
                         style =
@@ -344,13 +341,13 @@ internal fun SettingsScreen(
                             ),
                             key = { it.first },
                         ) { (mode, label) ->
-                            FilterChip(
+                            EntangleExpressiveFilterPill(
                                 selected = settings.semanticRetrievalMode == mode,
+                                label = label,
                                 onClick = {
                                     haptics.tap()
                                     viewModel.setSemanticRetrievalMode(mode)
                                 },
-                                label = { Text(label) },
                                 modifier = Modifier.testTag("retrievalMode-$mode"),
                             )
                         }
@@ -467,14 +464,14 @@ internal fun SettingsScreen(
                         Text("Debug tester alias", style = MaterialTheme.typography.titleSmall)
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(TelemetrySchema.TESTER_ALIAS_PRESETS, key = { it }) { preset ->
-                                FilterChip(
+                                EntangleExpressiveFilterPill(
                                     selected = (status?.testerAlias ?: testerAliasInput) == preset,
+                                    label = preset,
                                     onClick = {
                                         testerAliasInput = preset
                                         viewModel.setTesterAlias(preset)
                                         telemetryNotice = "Tester alias set to $preset"
                                     },
-                                    label = { Text(preset) },
                                     modifier = Modifier.testTag("testerAliasChip-$preset"),
                                 )
                             }
@@ -491,11 +488,13 @@ internal fun SettingsScreen(
                                 singleLine = true,
                                 modifier = Modifier.weight(1f).testTag("customTesterAliasInput"),
                             )
+                            @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                             OutlinedButton(
                                 onClick = {
                                     viewModel.setTesterAlias(testerAliasInput)
                                     telemetryNotice = "Tester alias updated."
                                 },
+                                shapes = ButtonDefaults.shapes(),
                                 modifier = Modifier.testTag("applyTesterAliasButton"),
                             ) { Text("Apply") }
                         }
@@ -503,27 +502,35 @@ internal fun SettingsScreen(
                     telemetryNotice?.let { msg ->
                         Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                     }
+                    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+                    val telemetryShapes = ButtonDefaults.shapes()
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                         Button(
                             onClick = {
                                 feedbackExportLauncher.launch("entangle-feedback-eval-${BuildConfig.VERSION_NAME}.json")
                             },
+                            shapes = telemetryShapes,
                             modifier = Modifier.weight(1f).testTag("exportFeedbackJsonButton"),
                         ) { Text("Export Feedback JSON") }
+                        @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                         OutlinedButton(
                             onClick = {
                                 viewModel.flushTelemetryNow()
                                 telemetryNotice = "Requested telemetry sync."
                             },
+                            shapes = telemetryShapes,
                             enabled = telemetryEnabled,
                             modifier = Modifier.weight(1f),
                         ) { Text("Sync Now") }
                     }
+                    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                     OutlinedButton(
                         onClick = {
                             viewModel.clearTelemetryData()
                             telemetryNotice = "Cleared local telemetry queue & feedback ledger."
                         },
+                        shapes = telemetryShapes,
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text("Clear Local Telemetry Data") }
                 }
@@ -588,6 +595,17 @@ internal fun SettingsScreen(
                 stats = state.readingStats,
                 onSaveProfile = viewModel::saveUserProfile,
                 onResetStats = viewModel::resetReadingStats,
+                onDismiss = { activeSheet = null },
+            )
+        }
+        "updates" -> {
+            AppUpdateSheet(
+                state = state.appUpdate,
+                onCheck = { viewModel.checkForAppUpdates(manual = true) },
+                onDownload = viewModel::downloadAndPrepareUpdate,
+                onCancelDownload = viewModel::cancelAppUpdateDownload,
+                onInstallReady = viewModel::requestInstallReadyUpdate,
+                onTogglePreReleases = viewModel::setIncludePreReleases,
                 onDismiss = { activeSheet = null },
             )
         }
@@ -770,13 +788,38 @@ internal fun SettingsScreen(
         }
 
         item {
+            val update = state.appUpdate
             SettingsGroup("APPLICATION INFO") {
                 SettingsRow(
                     icon = Icons.Default.Info,
                     title = "About Entangle",
-                    subtitle = "${state.documents.size} books · ${state.documents.sumOf { it.indexedPassages }} indexed passages",
+                    subtitle =
+                        "v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE}) · " +
+                            "${state.documents.size} books · ${state.documents.sumOf { it.indexedPassages }} indexed passages",
                     showChevron = false,
                     onClick = {},
+                )
+                HorizontalDivider(Modifier.padding(start = 56.dp))
+                SettingsRow(
+                    icon = Icons.Default.Info,
+                    title = "App Updates",
+                    subtitle =
+                        when {
+                            update.downloading ->
+                                "Downloading v${update.availableRelease?.versionName ?: ""}…"
+                            update.readyApkVersion != null ->
+                                "Update v${update.readyApkVersion} verified & ready to install"
+                            update.availableRelease != null ->
+                                "Update available: v${update.availableRelease.versionName}"
+                            else ->
+                                update.statusNotice ?: "Current: v${BuildConfig.VERSION_NAME} · Check GitHub Releases"
+                        },
+                    onClick = {
+                        haptics.tap()
+                        activeSheet = "updates"
+                        viewModel.checkForAppUpdates(manual = true)
+                    },
+                    tag = "settingsAppUpdates",
                 )
                 HorizontalDivider(Modifier.padding(start = 56.dp))
                 SettingsRow(

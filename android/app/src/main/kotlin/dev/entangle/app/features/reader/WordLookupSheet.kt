@@ -15,10 +15,13 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ThumbUp
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.IconToggleButton
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -71,7 +74,7 @@ internal fun WordLookupSheet(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 if (state.loading) {
-                    item { CircularProgressIndicator() }
+                    item { LoadingIndicator() }
                 } else {
                     state.notice?.let { item { Text(it) } }
                     if (state.term.isNotBlank() && !state.headword.equals(state.term, ignoreCase = true)) {
@@ -112,22 +115,30 @@ internal fun WordLookupSheet(
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.primary,
                                     )
+                                    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+                                    val senseToggleShapes = IconButtonDefaults.toggleableShapes()
+                                    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                                     IconToggleButton(
                                         checked = feedback == "up",
                                         onCheckedChange = {
                                             onSelectSense(rank)
                                             onSenseFeedback(rank, "up")
                                         },
+                                        shapes = senseToggleShapes,
+                                        colors = IconButtonDefaults.iconToggleButtonColors(),
                                         modifier = Modifier.testTag("senseHelpful-$index"),
                                     ) {
                                         Icon(Icons.Default.ThumbUp, contentDescription = "Useful meaning")
                                     }
+                                    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                                     IconToggleButton(
                                         checked = feedback == "down",
                                         onCheckedChange = {
                                             onSelectSense(rank)
                                             onSenseFeedback(rank, "down")
                                         },
+                                        shapes = senseToggleShapes,
+                                        colors = IconButtonDefaults.iconToggleButtonColors(),
                                         modifier = Modifier.testTag("senseUnhelpful-$index"),
                                     ) {
                                         Icon(
@@ -162,7 +173,11 @@ internal fun WordLookupSheet(
                                     overflow = TextOverflow.Ellipsis,
                                     style = MaterialTheme.typography.bodyMedium,
                                 )
-                                OutlinedButton(onClick = { onRead(passage) }) { Text("Read book") }
+                                @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+                                OutlinedButton(
+                                    onClick = { onRead(passage) },
+                                    shapes = ButtonDefaults.shapes(),
+                                ) { Text("Read book") }
                             }
                         }
                     }

@@ -4,16 +4,16 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -37,6 +37,7 @@ import dev.entangle.app.data.UserProfileStatsStore
 import dev.entangle.app.ui.DriveConnectionDetails
 import dev.entangle.app.ui.DriveHeading
 import dev.entangle.app.ui.DriveImportStatus
+import dev.entangle.app.ui.EntangleConnectedToggleGroup
 import dev.entangle.app.ui.driveConnectionStatus
 
 @Composable
@@ -97,25 +98,26 @@ internal fun OnboardingScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 Text("Daily reading goal", style = MaterialTheme.typography.labelLarge)
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    items(listOf(15, 30, 45, 60), key = { it }) { goal ->
-                                        FilterChip(
-                                            selected = dailyGoalMinutes == goal,
-                                            onClick = { dailyGoalMinutes = goal },
-                                            label = { Text("${goal}m") },
-                                            modifier = Modifier.testTag("onboardingGoalChip-$goal"),
-                                        )
-                                    }
-                                }
+                                EntangleConnectedToggleGroup(
+                                    items = listOf(15, 30, 45, 60),
+                                    selected = { dailyGoalMinutes == it },
+                                    label = { "${it}m" },
+                                    itemTag = { "onboardingGoalChip-$it" },
+                                    onSelect = { dailyGoalMinutes = it },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
                             }
                         }
                     }
                     item {
+                        @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                         Button(
                             onClick = {
                                 onSaveProfile(profileName, dailyGoalMinutes)
                                 step = 1
                             },
+                            shapes = ButtonDefaults.shapes(),
                             modifier = Modifier.testTag("onboardingNext"),
                         ) { Text("Get started") }
                     }
@@ -129,8 +131,10 @@ internal fun OnboardingScreen(
                     }
                     if (!state.cloudSettings.googleDriveConnected) {
                         item {
+                            @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                             OutlinedButton(
                                 onClick = onConnectDrive,
+                                shapes = ButtonDefaults.shapes(),
                                 enabled = !state.cloudBusy,
                                 modifier = Modifier.testTag("connectDrive"),
                             ) {
@@ -139,7 +143,12 @@ internal fun OnboardingScreen(
                         }
                     }
                     item {
-                        Button(onClick = { step = 2 }, modifier = Modifier.testTag("onboardingNext")) {
+                        @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+                        Button(
+                            onClick = { step = 2 },
+                            shapes = ButtonDefaults.shapes(),
+                            modifier = Modifier.testTag("onboardingNext"),
+                        ) {
                             Text(if (state.cloudSettings.googleDriveConnected) "Continue" else "Skip for now")
                         }
                     }
@@ -148,13 +157,21 @@ internal fun OnboardingScreen(
                     item { Text("Add books", style = MaterialTheme.typography.headlineMedium) }
                     item { Text("Indexed books can be searched offline. Originals can stay in Google Drive.") }
                     item {
-                        Button(onClick = onImportBooks, enabled = !state.importing, modifier = Modifier.testTag("onboardingPickFiles")) {
+                        @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+                        Button(
+                            onClick = onImportBooks,
+                            shapes = ButtonDefaults.shapes(),
+                            enabled = !state.importing,
+                            modifier = Modifier.testTag("onboardingPickFiles"),
+                        ) {
                             Text("Import books from this device")
                         }
                     }
                     item {
+                        @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                         OutlinedButton(
                             onClick = onSelectDriveBooks,
+                            shapes = ButtonDefaults.shapes(),
                             enabled = !state.cloudBusy,
                             modifier = Modifier.testTag("pickDriveBooks"),
                         ) {
@@ -162,7 +179,12 @@ internal fun OnboardingScreen(
                         }
                     }
                     item {
-                        Button(onClick = { step = 3 }, modifier = Modifier.testTag("onboardingNext")) { Text("Continue") }
+                        @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+                        Button(
+                            onClick = { step = 3 },
+                            shapes = ButtonDefaults.shapes(),
+                            modifier = Modifier.testTag("onboardingNext"),
+                        ) { Text("Continue") }
                     }
                 }
                 if (step == 3) {
@@ -172,7 +194,14 @@ internal fun OnboardingScreen(
                     item { Text(driveConnectionStatus(state.cloudSettings)) }
                     item { Text("${state.documents.size - drive} device books · $drive Drive books") }
                     item { Text("$indexed books searchable offline") }
-                    item { Button(onClick = onFinish, modifier = Modifier.testTag("onboardingFinish")) { Text("Open library") } }
+                    item {
+                        @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+                        Button(
+                            onClick = onFinish,
+                            shapes = ButtonDefaults.shapes(),
+                            modifier = Modifier.testTag("onboardingFinish"),
+                        ) { Text("Open library") }
+                    }
                 }
                 if (step > 0) {
                     item { TextButton(onClick = { step-- }) { Text("Back") } }

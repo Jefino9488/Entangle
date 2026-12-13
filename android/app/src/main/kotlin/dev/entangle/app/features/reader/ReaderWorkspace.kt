@@ -34,12 +34,12 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
@@ -439,7 +439,7 @@ fun ReaderWorkspace(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                LoadingIndicator(Modifier.size(22.dp))
                                 Text(
                                     if (state.pdfDownloadingOriginal) {
                                         "Downloading original PDF…"
@@ -822,7 +822,7 @@ private fun ReaderContent(
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         if (showPageImage && document.mediaType == "application/pdf") {
-            if (state.previewLoading) CircularProgressIndicator()
+            if (state.previewLoading) LoadingIndicator()
             state.preview?.bitmap?.let {
                 Image(
                     it.asImageBitmap(),
@@ -850,14 +850,14 @@ private fun ReaderContent(
                 )
             }
         } else {
-            if (state.previewLoading) CircularProgressIndicator()
+            if (state.previewLoading) LoadingIndicator()
             state.preview?.text?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
             when (document.ingestionState) {
                 "failed", "error" -> Text(document.error ?: "Text extraction failed. Retry processing from the library.")
                 "complete", "completed", "ready" -> Text("No text was extracted at this location. Image-only pages require OCR.")
                 "paused" -> Text("Processing is paused. Resume from the library to extract text and discover concepts.")
                 else -> {
-                    CircularProgressIndicator()
+                    LoadingIndicator()
                     Text("Extracting local text… ${document.indexedPassages} passages indexed.")
                 }
             }

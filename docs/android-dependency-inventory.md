@@ -18,66 +18,71 @@ Resolved runtime/test coordinates and locally cached Maven POM license declarati
 | androidx.collection:collection-jvm:1.5.0 | runtime + test | Not declared in cached POM; review parent/source |
 | androidx.collection:collection-ktx:1.5.0 | runtime + test | Not declared in cached POM; review parent/source |
 | androidx.collection:collection:1.5.0 | runtime + test | Not declared in cached POM; review parent/source |
-| androidx.compose.animation:animation-android:1.9.0 | runtime | The Apache Software License, Version 2.0 |
-| androidx.compose.animation:animation-core-android:1.9.0 | runtime | The Apache Software License, Version 2.0 |
-| androidx.compose.animation:animation-core:1.9.0 | runtime | The Apache Software License, Version 2.0 |
-| androidx.compose.animation:animation:1.9.0 | runtime | The Apache Software License, Version 2.0 |
-| androidx.compose.foundation:foundation-android:1.9.0 | runtime | The Apache Software License, Version 2.0 |
-| androidx.compose.foundation:foundation-layout-android:1.9.0 | runtime | The Apache Software License, Version 2.0 |
-| androidx.compose.foundation:foundation-layout:1.9.0 | runtime | The Apache Software License, Version 2.0 |
-| androidx.compose.foundation:foundation:1.9.0 | runtime | The Apache Software License, Version 2.0 |
-| androidx.compose.material3:material3-android:1.3.2 | runtime | The Apache Software License, Version 2.0 |
-| androidx.compose.material3:material3-window-size-class-android:1.3.2 | runtime | The Apache Software License, Version 2.0 |
-| androidx.compose.material3:material3-window-size-class:1.3.2 | runtime | The Apache Software License, Version 2.0 |
-| androidx.compose.material3:material3:1.3.2 | runtime | The Apache Software License, Version 2.0 |
-| androidx.compose.material:material-android:1.9.0 | runtime | The Apache Software License, Version 2.0 |
+| androidx.compose.animation:animation-android:1.11.4 | runtime | The Apache Software License, Version 2.0 |
+| androidx.compose.animation:animation-core-android:1.11.4 | runtime | The Apache Software License, Version 2.0 |
+| androidx.compose.animation:animation-core:1.11.4 | runtime | The Apache Software License, Version 2.0 |
+| androidx.compose.animation:animation:1.11.4 | runtime | The Apache Software License, Version 2.0 |
+| androidx.compose.foundation:foundation-android:1.11.4 | runtime | The Apache Software License, Version 2.0 |
+| androidx.compose.foundation:foundation-layout-android:1.11.4 | runtime | The Apache Software License, Version 2.0 |
+| androidx.compose.foundation:foundation-layout:1.11.4 | runtime | The Apache Software License, Version 2.0 |
+| androidx.compose.foundation:foundation:1.11.4 | runtime | The Apache Software License, Version 2.0 |
+| androidx.compose.material3:material3-android:1.5.0-alpha18 | runtime | The Apache Software License, Version 2.0 |
+| androidx.compose.material3:material3-window-size-class-android:1.5.0-alpha18 | runtime | The Apache Software License, Version 2.0 |
+| androidx.compose.material3:material3-window-size-class:1.5.0-alpha18 | runtime | The Apache Software License, Version 2.0 |
+| androidx.compose.material3:material3:1.5.0-alpha18 | runtime | The Apache Software License, Version 2.0 |
 | androidx.compose.material:material-icons-core-android:1.7.8 | runtime | The Apache Software License, Version 2.0 |
 | androidx.compose.material:material-icons-core:1.7.8 | runtime | The Apache Software License, Version 2.0 |
-| androidx.compose.material:material-ripple-android:1.9.0 | runtime | The Apache Software License, Version 2.0 |
-| androidx.compose.material:material-ripple:1.9.0 | runtime | The Apache Software License, Version 2.0 |
-| androidx.compose.material:material:1.9.0 | runtime | The Apache Software License, Version 2.0 |
-| androidx.compose.runtime:runtime-android:1.9.0 | runtime + test | The Apache Software License, Version 2.0 |
-| androidx.compose.runtime:runtime-annotation-android:1.9.0 | runtime + test | Not declared in cached POM; review parent/source |
-| androidx.compose.runtime:runtime-annotation:1.9.0 | runtime + test | Not declared in cached POM; review parent/source |
-| androidx.compose.runtime:runtime-saveable-android:1.9.0 | runtime + test | The Apache Software License, Version 2.0 |
-| androidx.compose.runtime:runtime-saveable:1.9.0 | runtime + test | The Apache Software License, Version 2.0 |
-| androidx.compose.runtime:runtime:1.9.0 | runtime + test | The Apache Software License, Version 2.0 |
-| androidx.compose.ui:ui-android:1.9.0 | runtime + test | The Apache Software License, Version 2.0 |
-| androidx.compose.ui:ui-geometry-android:1.9.0 | runtime + test | The Apache Software License, Version 2.0 |
-| androidx.compose.ui:ui-geometry:1.9.0 | runtime + test | The Apache Software License, Version 2.0 |
-| androidx.compose.ui:ui-graphics-android:1.9.0 | runtime + test | The Apache Software License, Version 2.0 |
-| androidx.compose.ui:ui-graphics:1.9.0 | runtime + test | The Apache Software License, Version 2.0 |
-| androidx.compose.ui:ui-test-android:1.9.0 | test | The Apache Software License, Version 2.0 |
-| androidx.compose.ui:ui-test-junit4-android:1.9.0 | test | The Apache Software License, Version 2.0 |
-| androidx.compose.ui:ui-test-junit4:1.9.0 | test | The Apache Software License, Version 2.0 |
-| androidx.compose.ui:ui-test-manifest:1.9.0 | runtime | The Apache Software License, Version 2.0 |
-| androidx.compose.ui:ui-test:1.9.0 | test | The Apache Software License, Version 2.0 |
-| androidx.compose.ui:ui-text-android:1.9.0 | runtime + test | The Apache Software License, Version 2.0 |
-| androidx.compose.ui:ui-text:1.9.0 | runtime + test | The Apache Software License, Version 2.0 |
-| androidx.compose.ui:ui-tooling-android:1.9.0 | runtime | The Apache Software License, Version 2.0 |
-| androidx.compose.ui:ui-tooling-data-android:1.9.0 | runtime | The Apache Software License, Version 2.0 |
-| androidx.compose.ui:ui-tooling-data:1.9.0 | runtime | The Apache Software License, Version 2.0 |
-| androidx.compose.ui:ui-tooling-preview-android:1.9.0 | runtime | The Apache Software License, Version 2.0 |
-| androidx.compose.ui:ui-tooling-preview:1.9.0 | runtime | The Apache Software License, Version 2.0 |
-| androidx.compose.ui:ui-tooling:1.9.0 | runtime | The Apache Software License, Version 2.0 |
-| androidx.compose.ui:ui-unit-android:1.9.0 | runtime + test | The Apache Software License, Version 2.0 |
-| androidx.compose.ui:ui-unit:1.9.0 | runtime + test | The Apache Software License, Version 2.0 |
-| androidx.compose.ui:ui-util-android:1.9.0 | runtime + test | The Apache Software License, Version 2.0 |
-| androidx.compose.ui:ui-util:1.9.0 | runtime + test | The Apache Software License, Version 2.0 |
-| androidx.compose.ui:ui:1.9.0 | runtime + test | The Apache Software License, Version 2.0 |
-| androidx.compose:compose-bom:2025.08.01 | runtime + test | The Apache Software License, Version 2.0 |
+| androidx.compose.material:material-ripple-android:1.11.4 | runtime | The Apache Software License, Version 2.0 |
+| androidx.compose.material:material-ripple:1.11.4 | runtime | The Apache Software License, Version 2.0 |
+| androidx.compose.runtime:runtime-android:1.11.4 | runtime + test | The Apache Software License, Version 2.0 |
+| androidx.compose.runtime:runtime-annotation-android:1.11.4 | runtime + test | The Apache Software License, Version 2.0 |
+| androidx.compose.runtime:runtime-annotation:1.11.4 | runtime + test | The Apache Software License, Version 2.0 |
+| androidx.compose.runtime:runtime-retain-android:1.11.4 | runtime + test | The Apache Software License, Version 2.0 |
+| androidx.compose.runtime:runtime-retain:1.11.4 | runtime + test | The Apache Software License, Version 2.0 |
+| androidx.compose.runtime:runtime-saveable-android:1.11.4 | runtime + test | The Apache Software License, Version 2.0 |
+| androidx.compose.runtime:runtime-saveable:1.11.4 | runtime + test | The Apache Software License, Version 2.0 |
+| androidx.compose.runtime:runtime:1.11.4 | runtime + test | The Apache Software License, Version 2.0 |
+| androidx.compose.ui:ui-android:1.11.4 | runtime + test | The Apache Software License, Version 2.0 |
+| androidx.compose.ui:ui-geometry-android:1.11.4 | runtime + test | The Apache Software License, Version 2.0 |
+| androidx.compose.ui:ui-geometry:1.11.4 | runtime + test | The Apache Software License, Version 2.0 |
+| androidx.compose.ui:ui-graphics-android:1.11.4 | runtime + test | The Apache Software License, Version 2.0 |
+| androidx.compose.ui:ui-graphics:1.11.4 | runtime + test | The Apache Software License, Version 2.0 |
+| androidx.compose.ui:ui-test-android:1.11.4 | test | The Apache Software License, Version 2.0 |
+| androidx.compose.ui:ui-test-junit4-android:1.11.4 | test | The Apache Software License, Version 2.0 |
+| androidx.compose.ui:ui-test-junit4:1.11.4 | test | The Apache Software License, Version 2.0 |
+| androidx.compose.ui:ui-test-manifest:1.11.4 | runtime | The Apache Software License, Version 2.0 |
+| androidx.compose.ui:ui-test:1.11.4 | test | The Apache Software License, Version 2.0 |
+| androidx.compose.ui:ui-text-android:1.11.4 | runtime + test | The Apache Software License, Version 2.0 |
+| androidx.compose.ui:ui-text:1.11.4 | runtime + test | The Apache Software License, Version 2.0 |
+| androidx.compose.ui:ui-tooling-android:1.11.4 | runtime | The Apache Software License, Version 2.0 |
+| androidx.compose.ui:ui-tooling-data-android:1.11.4 | runtime | The Apache Software License, Version 2.0 |
+| androidx.compose.ui:ui-tooling-data:1.11.4 | runtime | The Apache Software License, Version 2.0 |
+| androidx.compose.ui:ui-tooling-preview-android:1.11.4 | runtime | The Apache Software License, Version 2.0 |
+| androidx.compose.ui:ui-tooling-preview:1.11.4 | runtime | The Apache Software License, Version 2.0 |
+| androidx.compose.ui:ui-tooling:1.11.4 | runtime | The Apache Software License, Version 2.0 |
+| androidx.compose.ui:ui-unit-android:1.11.4 | runtime + test | The Apache Software License, Version 2.0 |
+| androidx.compose.ui:ui-unit:1.11.4 | runtime + test | The Apache Software License, Version 2.0 |
+| androidx.compose.ui:ui-util-android:1.11.4 | runtime + test | The Apache Software License, Version 2.0 |
+| androidx.compose.ui:ui-util:1.11.4 | runtime + test | The Apache Software License, Version 2.0 |
+| androidx.compose.ui:ui:1.11.4 | runtime + test | The Apache Software License, Version 2.0 |
+| androidx.compose:compose-bom:2026.06.01 | runtime + test | The Apache Software License, Version 2.0 |
 | androidx.concurrent:concurrent-futures-ktx:1.1.0 | runtime + test | The Apache Software License, Version 2.0 |
 | androidx.concurrent:concurrent-futures:1.1.0 | runtime + test | The Apache Software License, Version 2.0 |
-| androidx.core:core-ktx:1.15.0 | runtime + test | The Apache Software License, Version 2.0 |
+| androidx.core:core-ktx:1.16.0 | runtime + test | The Apache Software License, Version 2.0 |
 | androidx.core:core-viewtree:1.0.0 | runtime + test | Not declared in cached POM; review parent/source |
-| androidx.core:core:1.15.0 | runtime + test | The Apache Software License, Version 2.0 |
+| androidx.core:core:1.16.0 | runtime + test | The Apache Software License, Version 2.0 |
 | androidx.customview:customview-poolingcontainer:1.0.0 | runtime + test | Not declared in cached POM; review parent/source |
 | androidx.customview:customview:1.0.0 | runtime | The Apache Software License, Version 2.0 |
+| androidx.documentfile:documentfile:1.0.0 | runtime + test | The Apache Software License, Version 2.0 |
+| androidx.dynamicanimation:dynamicanimation:1.0.0 | runtime + test | The Apache Software License, Version 2.0 |
 | androidx.emoji2:emoji2:1.4.0 | runtime + test | Not declared in cached POM; review parent/source |
 | androidx.exifinterface:exifinterface:1.3.7 | runtime | The Apache Software License, Version 2.0 |
 | androidx.fragment:fragment:1.5.7 | runtime | The Apache Software License, Version 2.0 |
 | androidx.graphics:graphics-path:1.0.1 | runtime + test | Not declared in cached POM; review parent/source |
+| androidx.graphics:graphics-shapes-android:1.0.1 | runtime | The Apache Software License, Version 2.0 |
+| androidx.graphics:graphics-shapes:1.0.1 | runtime | The Apache Software License, Version 2.0 |
 | androidx.interpolator:interpolator:1.0.0 | runtime + test | Not declared in cached POM; review parent/source |
+| androidx.legacy:legacy-support-core-utils:1.0.0 | runtime + test | The Apache Software License, Version 2.0 |
 | androidx.lifecycle:lifecycle-common-java8:2.9.4 | runtime | Not declared in cached POM; review parent/source |
 | androidx.lifecycle:lifecycle-common-jvm:2.9.4 | runtime + test | Not declared in cached POM; review parent/source |
 | androidx.lifecycle:lifecycle-common:2.9.4 | runtime + test | Not declared in cached POM; review parent/source |
@@ -99,22 +104,24 @@ Resolved runtime/test coordinates and locally cached Maven POM license declarati
 | androidx.lifecycle:lifecycle-viewmodel-savedstate-android:2.9.4 | runtime + test | Not declared in cached POM; review parent/source |
 | androidx.lifecycle:lifecycle-viewmodel-savedstate:2.9.4 | runtime + test | Not declared in cached POM; review parent/source |
 | androidx.lifecycle:lifecycle-viewmodel:2.9.4 | runtime + test | Not declared in cached POM; review parent/source |
-| androidx.loader:loader:1.1.0 | runtime | The Apache Software License, Version 2.0 |
+| androidx.loader:loader:1.1.0 | runtime + test | The Apache Software License, Version 2.0 |
+| androidx.localbroadcastmanager:localbroadcastmanager:1.0.0 | runtime + test | The Apache Software License, Version 2.0 |
 | androidx.navigation:navigation-common-android:2.9.4 | runtime | The Apache Software License, Version 2.0 |
 | androidx.navigation:navigation-common:2.9.4 | runtime | The Apache Software License, Version 2.0 |
 | androidx.navigation:navigation-compose-android:2.9.4 | runtime | The Apache Software License, Version 2.0 |
 | androidx.navigation:navigation-compose:2.9.4 | runtime | The Apache Software License, Version 2.0 |
 | androidx.navigation:navigation-runtime-android:2.9.4 | runtime | The Apache Software License, Version 2.0 |
 | androidx.navigation:navigation-runtime:2.9.4 | runtime | The Apache Software License, Version 2.0 |
+| androidx.print:print:1.0.0 | runtime + test | The Apache Software License, Version 2.0 |
 | androidx.profileinstaller:profileinstaller:1.4.0 | runtime + test | Not declared in cached POM; review parent/source |
 | androidx.room:room-common:2.6.1 | runtime | The Apache Software License, Version 2.0 |
 | androidx.room:room-ktx:2.6.1 | runtime | The Apache Software License, Version 2.0 |
 | androidx.room:room-runtime:2.6.1 | runtime | The Apache Software License, Version 2.0 |
-| androidx.savedstate:savedstate-android:1.3.1 | runtime + test | Not declared in cached POM; review parent/source |
-| androidx.savedstate:savedstate-compose-android:1.3.1 | runtime + test | The Apache Software License, Version 2.0 |
-| androidx.savedstate:savedstate-compose:1.3.1 | runtime + test | The Apache Software License, Version 2.0 |
-| androidx.savedstate:savedstate-ktx:1.3.1 | runtime + test | Not declared in cached POM; review parent/source |
-| androidx.savedstate:savedstate:1.3.1 | runtime + test | Not declared in cached POM; review parent/source |
+| androidx.savedstate:savedstate-android:1.3.2 | runtime + test | The Apache Software License, Version 2.0 |
+| androidx.savedstate:savedstate-compose-android:1.3.2 | runtime + test | The Apache Software License, Version 2.0 |
+| androidx.savedstate:savedstate-compose:1.3.2 | runtime + test | The Apache Software License, Version 2.0 |
+| androidx.savedstate:savedstate-ktx:1.3.2 | runtime + test | The Apache Software License, Version 2.0 |
+| androidx.savedstate:savedstate:1.3.2 | runtime + test | The Apache Software License, Version 2.0 |
 | androidx.sqlite:sqlite-framework:2.4.0 | runtime | The Apache Software License, Version 2.0 |
 | androidx.sqlite:sqlite:2.4.0 | runtime | The Apache Software License, Version 2.0 |
 | androidx.startup:startup-runtime:1.1.1 | runtime + test | Not declared in cached POM; review parent/source |
@@ -128,11 +135,14 @@ Resolved runtime/test coordinates and locally cached Maven POM license declarati
 | androidx.test:runner:1.7.0 | test | The Apache Software License, Version 2.0 |
 | androidx.tracing:tracing-ktx:1.2.0 | runtime | The Apache Software License, Version 2.0 |
 | androidx.tracing:tracing:1.2.0 | runtime + test | Not declared in cached POM; review parent/source |
+| androidx.transition:transition:1.6.0 | runtime + test | The Apache Software License, Version 2.0 |
 | androidx.vectordrawable:vectordrawable-animated:1.1.0 | runtime | The Apache Software License, Version 2.0 |
 | androidx.vectordrawable:vectordrawable:1.1.0 | runtime | The Apache Software License, Version 2.0 |
 | androidx.versionedparcelable:versionedparcelable:1.1.1 | runtime + test | Not declared in cached POM; review parent/source |
 | androidx.viewpager:viewpager:1.0.0 | runtime | The Apache Software License, Version 2.0 |
-| androidx.window:window:1.0.0 | runtime | The Apache Software License, Version 2.0 |
+| androidx.window:window-core-android:1.5.0 | runtime + test | Not declared in cached POM; review parent/source |
+| androidx.window:window-core:1.5.0 | runtime + test | Not declared in cached POM; review parent/source |
+| androidx.window:window:1.5.0 | runtime + test | Not declared in cached POM; review parent/source |
 | androidx.work:work-runtime-ktx:2.10.4 | runtime | The Apache Software License, Version 2.0 |
 | androidx.work:work-runtime:2.10.4 | runtime | The Apache Software License, Version 2.0 |
 | com.google.accompanist:accompanist-drawablepainter:0.32.0 | runtime | The Apache Software License, Version 2.0 |
