@@ -272,14 +272,15 @@ internal fun PaperPage(
                 val left = (size.width - width) / 2f
                 val top = (size.height - height) / 2f
                 if (showConnections && ready) {
-                    val strokePx = 1.4.dp.toPx()
-                    val dashPx = floatArrayOf(1.6.dp.toPx(), 3.dp.toPx())
-                    val yPadPx = 1.5.dp.toPx()
+                    val invZoom = 1f / zoom.coerceIn(1f, 2.5f)
+                    val strokePx = (0.65f * invZoom).dp.toPx()
+                    val dashPx = floatArrayOf((0.85f * invZoom).dp.toPx(), (2.6f * invZoom).dp.toPx())
+                    val yPadPx = 1.dp.toPx()
                     bounds.filter { it.passageId in linkedPassages }.forEach { passage ->
                         passage.bounds.forEach { rect ->
                             val y = top + rect.bottom * height + yPadPx
                             drawLine(
-                                Color(0xFF567442),
+                                Color(0xFF567442).copy(alpha = 0.48f),
                                 Offset(left + rect.left * width, y),
                                 Offset(left + rect.right * width, y),
                                 strokeWidth = strokePx,

@@ -115,7 +115,7 @@ internal fun PassageContent(
     val openRelations by rememberUpdatedState(onRelations)
     val haptics = rememberEntangleHaptics(settings.hapticsEnabled)
     val context = LocalContext.current
-    val underlineColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+    val underlineColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
     var selectionStart by rememberSaveable(passage.id) { mutableIntStateOf(0) }
     var selectionEnd by rememberSaveable(passage.id) { mutableIntStateOf(0) }
     var annotationKind by rememberSaveable(passage.id) { mutableStateOf<String?>(null) }
@@ -179,9 +179,9 @@ internal fun PassageContent(
                                                 underlineColor,
                                                 Offset(result.getLineLeft(line), y),
                                                 Offset(result.getLineRight(line), y),
-                                                strokeWidth = 1.dp.toPx(),
+                                                strokeWidth = 0.75.dp.toPx(),
                                                 cap = StrokeCap.Round,
-                                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(1.dp.toPx(), 3.dp.toPx())),
+                                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(0.9.dp.toPx(), 3.dp.toPx())),
                                             )
                                         }
                                     }
