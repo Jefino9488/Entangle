@@ -611,9 +611,10 @@ internal fun SettingsScreen(
         }
     }
 
+    val bottomBarClearance = LocalEntangleBottomBarPadding.current
     LazyColumn(
         Modifier.fillMaxSize().testTag("settingsScreen"),
-        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 18.dp),
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 18.dp + bottomBarClearance),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         item {

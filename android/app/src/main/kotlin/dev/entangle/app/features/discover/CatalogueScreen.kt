@@ -76,6 +76,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import dev.entangle.app.R
+import dev.entangle.app.ui.LocalEntangleBottomBarPadding
 import kotlinx.coroutines.CancellationException
 import java.io.File
 
@@ -353,11 +354,12 @@ internal fun CatalogueGrid(
     onSelect: (CatalogueBook) -> Unit,
     onChangePage: (Int) -> Unit,
 ) {
+    val bottomBarClearance = LocalEntangleBottomBarPadding.current
     LazyVerticalGrid(
         columns = GridCells.Fixed(3),
         state = rememberLazyGridState(),
         modifier = Modifier.fillMaxSize().testTag("catalogueGrid"),
-        contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 16.dp),
+        contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 16.dp + bottomBarClearance),
         horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {

@@ -44,6 +44,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import dev.entangle.app.data.LocalLibraryRepository
+import dev.entangle.app.ui.LocalEntangleBottomBarPadding
 import kotlinx.coroutines.delay
 import java.io.File
 
@@ -112,9 +113,10 @@ internal fun DiscoverScreen(
         }
         return
     }
+    val bottomBarClearance = LocalEntangleBottomBarPadding.current
     LazyColumn(
         Modifier.fillMaxSize().testTag("discoverScreen"),
-        contentPadding = PaddingValues(20.dp),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 20.dp + bottomBarClearance),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {

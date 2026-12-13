@@ -40,9 +40,10 @@ internal fun HistoryScreen(
 ) {
     val books = remember(documents) { documents.filter { it.lastReadAt != null }.sortedByDescending { it.lastReadAt } }
     val dates = remember { DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT).withZone(ZoneId.systemDefault()) }
+    val bottomBarClearance = LocalEntangleBottomBarPadding.current
     LazyColumn(
         Modifier.fillMaxSize().testTag("readingHistory"),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp + bottomBarClearance),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item { Text("Reading history", style = MaterialTheme.typography.headlineLarge.copy(fontFamily = FontFamily.Serif)) }

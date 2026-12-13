@@ -541,6 +541,7 @@ internal fun HomeScreen(
         }
     val booksByCategory = remember(state.documents) { state.documents.groupBy { it.categoryId } }
     val filteredByCategory = remember(filteredBooks) { filteredBooks.groupBy { it.categoryId } }
+    val bottomBarClearance = LocalEntangleBottomBarPadding.current
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().testTag("homeLibrary")) {
@@ -740,7 +741,7 @@ internal fun HomeScreen(
                 if (activeTab == 0) {
                     LazyColumn(
                         Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp + bottomBarClearance),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
                         item {
@@ -926,7 +927,7 @@ internal fun HomeScreen(
                 } else {
                     LazyColumn(
                         Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp + bottomBarClearance),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         item {
@@ -1019,7 +1020,7 @@ internal fun HomeScreen(
                 fabExpanded = false
                 openDrive()
             },
-            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
+            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 14.dp + bottomBarClearance),
         )
     }
 }

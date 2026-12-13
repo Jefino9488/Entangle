@@ -27,6 +27,7 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -38,6 +39,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+
+internal val LocalEntangleBottomBarPadding = compositionLocalOf { 0.dp }
 
 internal fun entangleLightColorScheme(crispWhitePaper: Boolean = false): ColorScheme {
     val paper = if (crispWhitePaper) Color(0xFFFAFAF8) else Color(0xFFFBF9F6)

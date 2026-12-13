@@ -1,5 +1,18 @@
 # Entangle Changelog
 
+## [0.2.2] - 2026-12-14
+
+### Highlights
+- **Edge-to-Edge Floating Navigation Dock**: Floated the navigation capsule directly over edge-to-edge scrolling content in light and dark themes, removing the opaque footer strip behind the bar while tuning list & FAB clearances across Home, Discover, History, and Settings.
+- **Optimized Material 3 Expressive Pill Physics**: Replaced simple translation scaling with dual-edge asymmetric spring physics (`leftEdge` / `rightEdge`), volume-preserving gel squash-and-stretch rendered cleanly in `Modifier.layout`, elastic end-cushion damping, crisp icon jump-and-settle springs, and live horizontal thumb scrubbing with velocity transfer.
+
+### Included APK Downloads
+- `entangle-0.2.2-arm64-v8a.apk` — Compact split ARM64 release APK (~54 MB, recommended for modern ARM64 phones).
+- `entangle-0.2.2-universal.apk` — Universal release APK (`arm64-v8a` + `x86_64`, installs across ARM64 phones and x86_64 tablets/emulators).
+- `entangle-0.2.2-debug.apk` — Universal debug APK (`arm64-v8a` + `x86_64`) with Privacy & Diagnostics telemetry enabled by default for evaluation.
+
+---
+
 ## [0.2.1] - 2026-12-13
 
 ### Highlights
