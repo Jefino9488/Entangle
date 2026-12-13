@@ -7,16 +7,46 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.zip.ZipInputStream
 
+internal data class DictionaryLookupOutcome(
+    val headword: String,
+    val definitions: List<WordDefinition>,
+    val detectedDomain: String,
+    val provider: String,
+    val onlineSource: Boolean,
+    val fromCache: Boolean,
+)
+
 internal class WordDictionary(
     private val assets: AssetManager,
 ) {
-    suspend fun lookup(term: String): Pair<String, List<WordDefinition>> =
+    private val shardCache =
+        object : LinkedHashMap<String, List<Entry>>(16, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<Entry>>?): Boolean = size > 12
+        }
+
+    suspend fun lookup(term: String): Pair<String, List<WordDefinition>> {
+        val outcome = lookupDetailed(term)
+        return outcome.headword to outcome.definitions
+    }
+
+    suspend fun lookupDetailed(term: String): DictionaryLookupOutcome =
         withContext(Dispatchers.IO) {
             val key = term.lowercase(Locale.ROOT).replace('’', '\'').trim('\'')
+            val prefix = key.take(2)
+            val fromCache = synchronized(shardCache) { shardCache.containsKey(prefix) }
             val entries = shard(key)
             val exact = entries.filter { it.headword == key }
             val literal = exact.definitions()
-            if (literal.isNotEmpty()) return@withContext term to literal
+            if (literal.isNotEmpty()) {
+                return@withContext DictionaryLookupOutcome(
+                    headword = term,
+                    definitions = literal,
+                    detectedDomain = inferDomain(literal),
+                    provider = "wordnet31_offline",
+                    onlineSource = false,
+                    fromCache = fromCache,
+                )
+            }
             val variants = exact.filter { it.part == "=" }.flatMap { it.values }
             val corrected =
                 variants.firstOrNull()
@@ -28,28 +58,62 @@ internal class WordDictionary(
                         .take(2)
                         .toList()
                         .singleOrNull()
-                    ?: return@withContext term to emptyList()
+                    ?: return@withContext DictionaryLookupOutcome(
+                        headword = term,
+                        definitions = emptyList(),
+                        detectedDomain = "general",
+                        provider = "wordnet31_offline",
+                        onlineSource = false,
+                        fromCache = fromCache,
+                    )
             val correctedEntries = if (corrected.take(2) == key.take(2)) entries else shard(corrected)
-            corrected to correctedEntries.filter { it.headword == corrected }.definitions()
+            val resolved = correctedEntries.filter { it.headword == corrected }.definitions()
+            DictionaryLookupOutcome(
+                headword = corrected,
+                definitions = resolved,
+                detectedDomain = inferDomain(resolved),
+                provider = "wordnet31_offline",
+                onlineSource = false,
+                fromCache = fromCache,
+            )
         }
+
+    private fun inferDomain(definitions: List<WordDefinition>): String {
+        val joined = definitions.joinToString(" ") { it.meaning.lowercase(Locale.ROOT) }
+        return when {
+            listOf("anatomy", "nerve", "artery", "muscle", "disease", "medical", "cell").any { it in joined } -> "medical"
+            listOf("statute", "law", "court", "legal", "contract", "jurisdiction").any { it in joined } -> "legal"
+            listOf("algorithm", "compute", "circuit", "software", "equation", "physics").any { it in joined } -> "stem"
+            else -> "general"
+        }
+    }
 
     private fun shard(term: String): List<Entry> {
         val prefix = term.take(2)
         if (prefix.isBlank()) return emptyList()
-        ZipInputStream(assets.open("dictionary/wordnet31.zip")).use { archive ->
-            while (true) {
-                val file = archive.nextEntry ?: return emptyList()
-                if (file.name == prefix) {
-                    return archive
-                        .bufferedReader()
-                        .lineSequence()
-                        .mapNotNull { line ->
-                            val fields = line.split('\t')
-                            if (fields.size >= 3) Entry(fields[0], fields[1], fields.drop(2)) else null
-                        }.toList()
-                }
-            }
+        synchronized(shardCache) {
+            shardCache[prefix]?.let { return it }
         }
+        val parsed =
+            ZipInputStream(assets.open("dictionary/wordnet31.zip")).use { archive ->
+                while (true) {
+                    val file = archive.nextEntry ?: break
+                    if (file.name == prefix) {
+                        return@use archive
+                            .bufferedReader()
+                            .lineSequence()
+                            .mapNotNull { line ->
+                                val fields = line.split('\t')
+                                if (fields.size >= 3) Entry(fields[0], fields[1], fields.drop(2)) else null
+                            }.toList()
+                    }
+                }
+                emptyList()
+            }
+        synchronized(shardCache) {
+            shardCache[prefix] = parsed
+        }
+        return parsed
     }
 
     private data class Entry(

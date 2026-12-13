@@ -463,6 +463,61 @@ impl Store {
         Ok(result)
     }
 
+    /// Execute grouped retrieval using the store cache while always returning stage timings and
+    /// semantic vector search telemetry for instrumentation.
+    pub fn grouped_passage_relations_cached_profiled(
+        &self,
+        passage_id: &str,
+        other_books_only: bool,
+        limit_per_group: u32,
+    ) -> Result<(GroupedReferences, GroupedRetrievalProfile), CoreError> {
+        let total_t = Instant::now();
+        let cap = limit_per_group.clamp(1, 20);
+        let cache_key = (passage_id.to_owned(), other_books_only, cap);
+        let epoch = self.cache_epoch()?;
+        {
+            let mut cache = self.grouped_cache.borrow_mut();
+            if cache.0 != epoch {
+                cache.0 = epoch;
+                cache.1.clear();
+            }
+            if let Some(cached) = cache.1.get(&cache_key) {
+                let config = self.semantic_retrieval_config();
+                let total_refs = cached.related_relationships.len()
+                    + cached.same_concept.len()
+                    + cached.similar_meaning.len()
+                    + cached.same_phrase.len()
+                    + cached.lexical_matches.len()
+                    + cached.bibliographic.len();
+                let profile = GroupedRetrievalProfile {
+                    total_ms: total_t.elapsed().as_secs_f64() * 1_000.0,
+                    total_references: total_refs,
+                    candidate_pool_size: config.candidate_pool_size,
+                    semantic_candidate_count: cached.similar_meaning.len(),
+                    semantic_mode: config.mode.as_str().to_owned(),
+                    used_hybrid_index: config.mode != crate::SemanticRetrievalMode::Fp32Exact
+                        && self.load_hybrid_index()?.is_some(),
+                    cache_hit: true,
+                    ..GroupedRetrievalProfile::default()
+                };
+                return Ok((cached.clone(), profile));
+            }
+        }
+        let mut profile = GroupedRetrievalProfile::default();
+        let result = self.grouped_passage_relations_inner(
+            passage_id,
+            other_books_only,
+            limit_per_group,
+            Some(&mut profile),
+        )?;
+        let mut cache = self.grouped_cache.borrow_mut();
+        if cache.1.len() >= 24 {
+            cache.1.clear();
+        }
+        cache.1.insert(cache_key, result.clone());
+        Ok((result, profile))
+    }
+
     /// Execute grouped retrieval directly against SQLite without consulting the result cache.
     pub fn grouped_passage_relations_uncached(
         &self,
@@ -686,12 +741,15 @@ impl Store {
         let stage_t = profile_start(profile.is_some());
         let scan_t = profile_start(profile.is_some());
         let semantic_fetch = cap + seen_rel_ids.len();
-        let semantic_hits = semantic::semantic_similar_passages_for_store(
+        let mut vec_profile = profile.is_some().then(crate::VectorSearchProfile::default);
+        let semantic_hits = semantic::semantic_similar_passages_for_store_profiled(
             self,
             &source,
             other_books_only,
             semantic_fetch,
+            vec_profile.as_mut(),
         )?;
+        let semantic_hit_count = semantic_hits.len();
         let scan_ms = elapsed_ms(scan_t);
         let mut similar_meaning = Vec::new();
         let ov_t = profile_start(profile.is_some());
@@ -771,10 +829,26 @@ impl Store {
         let fb_ms = elapsed_ms(fb_t);
         sort_references(&mut similar_meaning);
         if let Some(p) = profile.as_deref_mut() {
+            let config = self.semantic_retrieval_config();
             p.feedback_ms += fb_ms;
             p.dense_scan_ms = scan_ms;
             p.dense_overlap_ms = dense_overlap_ms;
             p.dense_semantic_ms = (elapsed_ms(stage_t) - fb_ms).max(0.0);
+            p.semantic_candidate_count = semantic_hit_count;
+            p.candidate_pool_size = config.candidate_pool_size;
+            p.semantic_mode = config.mode.as_str().to_owned();
+            if let Some(vp) = vec_profile {
+                p.binary_scan_ms = vp.binary_scan_ms;
+                p.int8_rerank_ms = vp.int8_rerank_ms;
+                p.binary_candidate_count = vp.binary_candidates_selected;
+                if vp.candidate_pool_size > 0 {
+                    p.candidate_pool_size = vp.candidate_pool_size;
+                }
+                if let Some(mode) = vp.mode {
+                    p.semantic_mode = mode.as_str().to_owned();
+                }
+                p.used_hybrid_index = vp.used_hybrid_index;
+            }
         }
 
         // 4. Lexical wording & shared phrase matches

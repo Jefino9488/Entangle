@@ -4,6 +4,8 @@ import android.graphics.pdf.PdfRenderer
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import androidx.annotation.RequiresApi
+import dev.entangle.app.telemetry.EntangleTelemetry
+import dev.entangle.app.telemetry.SpacedLetterDetector
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -35,6 +37,15 @@ internal suspend fun stagePdfText(
                             }
                     }
                     currentCoroutineContext().ensureActive()
+                    val spacedStats = SpacedLetterDetector.analyzePages(pages)
+                    EntangleTelemetry.clientOrNull()?.onSpacedLetterStatistics(
+                        documentId = id,
+                        pagesInspected = spacedStats.pagesInspected,
+                        affectedPages = spacedStats.affectedPages,
+                        spacedRunCount = spacedStats.spacedRunCount,
+                        repairedTokenCount = spacedStats.repairedTokenCount,
+                        spacedCharacterRatio = spacedStats.spacedCharacterRatio,
+                    )
                     engine.stagePdfPages(id, cursor.nextPage, renderer.pageCount.toUInt(), pages)
                 }
             }

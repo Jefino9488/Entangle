@@ -24,6 +24,7 @@ class ReadingPreferences(
             activeDomainId = preferences.getString("activeDomainId", "general") ?: "general",
             aiOptInEnabled = preferences.getBoolean("aiOptInEnabled", false),
             hapticsEnabled = preferences.getBoolean("hapticsEnabled", true),
+            semanticRetrievalMode = preferences.getString("semanticRetrievalMode", "FP32_EXACT") ?: "FP32_EXACT",
         )
 
     fun save(settings: ReadingSettings) {
@@ -42,6 +43,7 @@ class ReadingPreferences(
             .putString("activeDomainId", settings.activeDomainId)
             .putBoolean("aiOptInEnabled", settings.aiOptInEnabled)
             .putBoolean("hapticsEnabled", settings.hapticsEnabled)
+            .putString("semanticRetrievalMode", settings.semanticRetrievalMode)
             .apply()
     }
 

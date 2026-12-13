@@ -183,6 +183,23 @@ class LocalLibraryRepository internal constructor(
             ranked.map(ReferenceRecord::toDomain)
         }
 
+    suspend fun setSemanticRetrievalMode(
+        mode: String,
+        candidatePoolSize: Int = 500,
+    ) = withContext(Dispatchers.IO) {
+        val mapped =
+            when (mode.trim().uppercase()) {
+                "HYBRID_BINARY_INT8" -> uniffi.entangle_android.SemanticRetrievalModeRecord.HYBRID_BINARY_INT8
+                "INT8_EXACT" -> uniffi.entangle_android.SemanticRetrievalModeRecord.INT8_EXACT
+                "BINARY_ONLY" -> uniffi.entangle_android.SemanticRetrievalModeRecord.BINARY_ONLY
+                else -> uniffi.entangle_android.SemanticRetrievalModeRecord.FP32_EXACT
+            }
+        engine.setSemanticRetrievalMode(mapped, candidatePoolSize.coerceAtLeast(1).toUInt())
+    }
+
+    suspend fun validateHybridSemanticIndex(): uniffi.entangle_android.HybridIndexStatusRecord? =
+        withContext(Dispatchers.IO) { engine.validateHybridSemanticIndex() }
+
     override suspend fun groupedPassageRelations(
         id: String,
         otherBooksOnly: Boolean,
@@ -190,6 +207,42 @@ class LocalLibraryRepository internal constructor(
     ): GroupedReferences =
         withContext(Dispatchers.IO) {
             engine.groupedPassageRelations(id, otherBooksOnly, limitPerGroup.coerceAtLeast(1).toUInt()).toDomain()
+        }
+
+    override suspend fun groupedPassageRelationsProfiled(
+        id: String,
+        otherBooksOnly: Boolean,
+        limitPerGroup: Int,
+    ): dev.entangle.app.domain.GroupedRetrievalOutcome =
+        withContext(Dispatchers.IO) {
+            val res = engine.groupedPassageRelationsProfiled(id, otherBooksOnly, limitPerGroup.coerceAtLeast(1).toUInt())
+            val p = res.profile
+            val channelDurations =
+                mapOf(
+                    "TYPED_ASSERTION" to p.typedRelationshipsMs,
+                    "CONCEPT_MATCH" to p.sameConceptMs,
+                    "SEMANTIC_SIMILARITY" to p.denseSemanticMs,
+                    "SHARED_PHRASE" to p.wordingPhraseMs,
+                    "LEXICAL_BM25" to p.bm25Ms,
+                    "BIBLIOGRAPHIC" to p.bibliographicMs,
+                )
+            dev.entangle.app.domain.GroupedRetrievalOutcome(
+                grouped = res.references.toDomain(),
+                profile =
+                    dev.entangle.app.domain.RetrievalTelemetryProfile(
+                        totalMs = p.totalMs,
+                        binaryScanMs = p.binaryScanMs,
+                        int8RerankMs = p.int8RerankMs,
+                        denseSemanticMs = p.denseSemanticMs,
+                        candidatePoolSize = p.candidatePoolSize.toInt(),
+                        binaryCandidateCount = p.binaryCandidateCount.toInt(),
+                        semanticCandidateCount = p.semanticCandidateCount.toInt(),
+                        semanticMode = p.semanticMode,
+                        usedHybridIndex = p.usedHybridIndex,
+                        cacheHit = p.cacheHit,
+                        channelDurationsMs = channelDurations,
+                    ),
+            )
         }
 
     suspend fun readingWindow(id: String): List<SourcePassage> =
@@ -719,7 +772,20 @@ class LocalLibraryRepository internal constructor(
         val changed =
             page.entries.filter { entry ->
                 val book = current[entry.locator] ?: return@filter false
-                !entry.matchesDriveEdition(book.remoteEtag) || book.title != entry.name
+                val revisionChanged = !entry.matchesDriveEdition(book.remoteEtag)
+                val titleChanged = book.title != entry.name
+                if (revisionChanged || titleChanged) {
+                    dev.entangle.app.telemetry.EntangleTelemetry.clientOrNull()?.onDriveRevisionDetected(
+                        driveFileId = entry.locator,
+                        documentId = book.id,
+                        changeType = if (revisionChanged) "revision_changed" else "metadata_updated",
+                        previousRevisionHash = book.remoteEtag,
+                        newRevisionHash = entry.etag,
+                    )
+                    true
+                } else {
+                    false
+                }
             }
         val count = DriveImportWorker.enqueue(context, changed.map { it.locator }, email)
         cloudPreferences.saveDriveChangeToken(email, page.nextToken)

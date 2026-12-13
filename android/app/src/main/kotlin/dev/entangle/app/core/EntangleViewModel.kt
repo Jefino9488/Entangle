@@ -69,6 +69,9 @@ import dev.entangle.app.domain.SourcePassage
 import dev.entangle.app.domain.TtsState
 import dev.entangle.app.domain.WordLookupState
 import dev.entangle.app.features.reader.clearBottomReaderPageCache
+import dev.entangle.app.telemetry.EntangleTelemetry
+import dev.entangle.app.telemetry.TelemetryRedactor
+import dev.entangle.app.telemetry.TelemetryStatusSnapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -165,6 +168,7 @@ data class AppState(
     val cloudNotice: String? = null,
     val bottomReader: BottomReaderState? = null,
     val tts: TtsState = TtsState(),
+    val telemetryStatus: TelemetryStatusSnapshot? = null,
 )
 
 class EntangleViewModel(
@@ -207,11 +211,23 @@ class EntangleViewModel(
     private val feedbackWrites = mutableSetOf<Set<String>>()
     private var activeInteractionId: String? = null
     private var bottomReaderOpenedAtMs: Long = 0L
+    private var activeBottomReaderRequestId: String? = null
+    private var activeBottomReaderConnectionId: String? = null
+    private var activeBottomReaderStatementId: String? = null
+    private var activeBottomReaderChannel: String? = null
+    private var activeBottomReaderRank: Int = 0
+    private var activeBottomReaderSourceDocId: String? = null
+    private var activeBottomReaderStartedMs: Long = 0L
 
     private var semanticWorkInfos = emptyList<WorkInfo>()
 
     init {
         AppDiagnostics.init(application)
+        EntangleTelemetry.setActiveRetrievalMode(mutableState.value.readingSettings.semanticRetrievalMode)
+        viewModelScope.launch {
+            runCatching { repository.setSemanticRetrievalMode(mutableState.value.readingSettings.semanticRetrievalMode) }
+            refreshTelemetryStatus()
+        }
         viewModelScope.launch {
             handleErrors {
                 val firstBatch = repository.backfillPassageAssertions()
@@ -574,9 +590,100 @@ class EntangleViewModel(
     }
 
     fun updateReadingSettings(settings: ReadingSettings) {
+        val previousMode = mutableState.value.readingSettings.semanticRetrievalMode
         preferences.save(settings)
         mutableState.update { it.copy(readingSettings = settings) }
+        if (settings.semanticRetrievalMode != previousMode) {
+            setSemanticRetrievalMode(settings.semanticRetrievalMode)
+        }
     }
+
+    fun refreshTelemetryStatus() {
+        mutableState.update { it.copy(telemetryStatus = EntangleTelemetry.statusSnapshot()) }
+    }
+
+    fun setTelemetryEnabled(enabled: Boolean) {
+        EntangleTelemetry.setTelemetryEnabled(enabled)
+        refreshTelemetryStatus()
+    }
+
+    fun setTesterAlias(alias: String) {
+        EntangleTelemetry.setTesterAlias(alias)
+        refreshTelemetryStatus()
+    }
+
+    fun setSemanticRetrievalMode(mode: String) {
+        val normalized = mode.trim().uppercase().ifBlank { "FP32_EXACT" }
+        val current = mutableState.value.readingSettings
+        if (current.semanticRetrievalMode != normalized) {
+            val updated = current.copy(semanticRetrievalMode = normalized)
+            preferences.save(updated)
+            mutableState.update { it.copy(readingSettings = updated) }
+        }
+        EntangleTelemetry.setActiveRetrievalMode(normalized)
+        refreshTelemetryStatus()
+        viewModelScope.launch {
+            runCatching { repository.setSemanticRetrievalMode(normalized) }
+        }
+    }
+
+    fun flushTelemetryNow() {
+        EntangleTelemetry.flushAsync()
+        refreshTelemetryStatus()
+    }
+
+    fun clearTelemetryData() {
+        EntangleTelemetry.clearLocalData()
+        refreshTelemetryStatus()
+    }
+
+    fun exportFeedbackEvaluationJson(): String = EntangleTelemetry.exportFeedbackEvaluationJson()
+
+    fun exportSingleConnectionDiagnosticJson(
+        reference: ContextualReference,
+        userConsentedLocalOnly: Boolean,
+    ): String? {
+        val panel = mutableState.value.referencePanel ?: return null
+        val source = panel.sourcePassage ?: return null
+        val client = EntangleTelemetry.clientOrNull() ?: return null
+        val rank =
+            if (reference.rankIndex > 0) {
+                reference.rankIndex
+            } else {
+                (panel.references.indexOfFirst { it.id == reference.id }.takeIf { it >= 0 } ?: 0) + 1
+            }
+        val connId = reference.resolvedConnectionId(source.id)
+        val stmtId = reference.resolvedStatementId(connId, rank)
+        return client.exportSingleConnectionDiagnosticJson(
+            retrievalRequestId = panel.retrievalRequestId.ifBlank { activeInteractionId.orEmpty() },
+            connectionId = connId,
+            statementId = stmtId,
+            channel = reference.discoveryChannel,
+            rank = rank,
+            retrievalMode = panel.retrievalMode,
+            sourceDocumentId = source.documentId,
+            targetDocumentId = reference.location.documentId,
+            sourcePassageId = source.id,
+            targetPassageId = reference.id,
+            relationshipType = reference.relationshipType ?: "UNKNOWN",
+            verificationStatus = reference.verificationStatus,
+            score = reference.score,
+            sourceExcerpt = source.text,
+            targetExcerpt = reference.excerpt,
+            explanation = reference.explanation,
+            userConsentedLocalOnly = userConsentedLocalOnly,
+        )
+    }
+
+    private fun categoryLabelForDocument(documentId: String): String {
+        val docs = mutableState.value.documents
+        val doc = docs.find { it.id == documentId } ?: return "Uncategorized"
+        val categories = mutableState.value.categories
+        return categories.find { it.id == doc.categoryId }?.name ?: "Uncategorized"
+    }
+
+    private fun sourceTypeForDocument(document: LibraryDocument): String =
+        if (document.sourceProvider == "google_drive" || document.isAvailableRemotely) "google_drive" else "local"
 
     fun createCategory(name: String) {
         if (mutableState.value.categories.any { it.name.equals(name.trim(), ignoreCase = true) }) {
@@ -854,8 +961,21 @@ class EntangleViewModel(
             mutableState.value.domainProfiles
                 .find { it.id == mutableState.value.readingSettings.activeDomainId }
                 ?.name
-        val interactionId = AppDiagnostics.recordPassageDoubleTapped(passage, domainName, otherBooksOnly)
-        activeInteractionId = interactionId
+        val retrievalRequestId = EntangleTelemetry.newRetrievalRequestId()
+        val interactionId = AppDiagnostics.recordPassageDoubleTapped(passage, domainName, otherBooksOnly) ?: retrievalRequestId
+        activeInteractionId = retrievalRequestId
+        val activeMode = mutableState.value.readingSettings.semanticRetrievalMode
+        val sourceCategory = categoryLabelForDocument(passage.documentId)
+        val started = android.os.SystemClock.elapsedRealtime()
+        EntangleTelemetry.clientOrNull()?.onRetrievalStarted(
+            retrievalRequestId = retrievalRequestId,
+            sourceDocumentId = passage.documentId,
+            sourcePassageId = passage.id,
+            sourceCategory = sourceCategory,
+            retrievalMode = activeMode,
+            candidatePoolSize = 500,
+            otherBooksOnly = otherBooksOnly,
+        )
         mutableState.update {
             it.copy(
                 referencePanel =
@@ -869,29 +989,102 @@ class EntangleViewModel(
                         returnReader = returnReader,
                         otherBooksOnly = otherBooksOnly,
                         feedbackSaving = feedbackWrites.filter { passage.id in it }.map { (it - passage.id).single() }.toSet(),
+                        retrievalRequestId = retrievalRequestId,
+                        retrievalMode = activeMode,
                     ),
             )
         }
         referenceJob =
             viewModelScope.launch {
                 try {
-                    val started = android.os.SystemClock.elapsedRealtime()
                     val reviewCandidates =
                         connectionMutex.withLock {
-                            val grouped = passageConnections.groupedPassageRelations(passage.id, otherBooksOnly, 8)
-                            val fallbackReferences =
-                                if (grouped == null) {
+                            val outcome = passageConnections.groupedPassageRelationsProfiled(passage.id, otherBooksOnly, 8)
+                            val rawGrouped = outcome?.grouped
+                            val rawFallback =
+                                if (rawGrouped == null) {
                                     passageConnections.passageRelations(passage.id, otherBooksOnly)
                                 } else {
-                                    grouped.itemsForGroup(ConnectionGroup.ALL).ifEmpty {
+                                    rawGrouped.itemsForGroup(ConnectionGroup.ALL).ifEmpty {
                                         passageConnections.passageRelations(passage.id, otherBooksOnly)
                                     }
                                 }
+                            val rankById = LinkedHashMap<String, Int>(rawFallback.size)
+                            rawFallback.forEachIndexed { idx, ref -> rankById[ref.id] = idx + 1 }
+
+                            fun annotateRef(
+                                ref: ContextualReference,
+                                fallbackRank: Int,
+                            ): ContextualReference {
+                                val r = rankById[ref.id] ?: fallbackRank
+                                val connId = ref.resolvedConnectionId(passage.id)
+                                val stmtId = ref.resolvedStatementId(connId, r)
+                                val existingFb = EntangleTelemetry.clientOrNull()?.feedbackStore?.getRecord(connId)
+                                return ref.copy(
+                                    connectionId = connId,
+                                    statementId = stmtId,
+                                    rankIndex = r,
+                                    feedbackReason = existingFb?.feedbackReason ?: ref.feedbackReason,
+                                )
+                            }
+                            val fallbackReferences =
+                                rawFallback.mapIndexed { idx, ref -> annotateRef(ref, idx + 1) }
+                            val grouped =
+                                rawGrouped?.copy(
+                                    relatedRelationships = rawGrouped.relatedRelationships.mapIndexed { idx, r -> annotateRef(r, idx + 1) },
+                                    sameConcept = rawGrouped.sameConcept.mapIndexed { idx, r -> annotateRef(r, idx + 1) },
+                                    similarMeaning = rawGrouped.similarMeaning.mapIndexed { idx, r -> annotateRef(r, idx + 1) },
+                                    samePhrase = rawGrouped.samePhrase.mapIndexed { idx, r -> annotateRef(r, idx + 1) },
+                                    lexicalMatches = rawGrouped.lexicalMatches.mapIndexed { idx, r -> annotateRef(r, idx + 1) },
+                                    bibliographic = rawGrouped.bibliographic.mapIndexed { idx, r -> annotateRef(r, idx + 1) },
+                                )
                             val sourceConcepts =
                                 grouped?.sourceConcepts?.ifEmpty {
                                     if (previous != null) repository.conceptsForPassage(passage.id) else emptyList()
                                 } ?: if (previous != null) repository.conceptsForPassage(passage.id) else emptyList()
                             val elapsed = android.os.SystemClock.elapsedRealtime() - started
+                            val profile = outcome?.profile
+                            val resolvedMode = profile?.semanticMode ?: activeMode
+                            val channelCounts =
+                                linkedMapOf(
+                                    "TYPED_ASSERTION" to (grouped?.relatedRelationships?.size ?: 0),
+                                    "CONCEPT_MATCH" to (grouped?.sameConcept?.size ?: 0),
+                                    "SEMANTIC_SIMILARITY" to (grouped?.similarMeaning?.size ?: 0),
+                                    "SHARED_PHRASE" to (grouped?.samePhrase?.size ?: 0),
+                                    "LEXICAL_BM25" to (grouped?.lexicalMatches?.size ?: 0),
+                                    "BIBLIOGRAPHIC" to (grouped?.bibliographic?.size ?: 0),
+                                )
+                            val client = EntangleTelemetry.clientOrNull()
+                            channelCounts.forEach { (ch, count) ->
+                                client?.onRetrievalChannelCompleted(
+                                    retrievalRequestId = retrievalRequestId,
+                                    channel = ch,
+                                    resultCount = count,
+                                    durationMs = profile?.channelDurationsMs?.get(ch) ?: 0.0,
+                                    retrievalMode = resolvedMode,
+                                    candidateCount = if (ch == "SEMANTIC_SIMILARITY") (profile?.semanticCandidateCount ?: count) else count,
+                                )
+                            }
+                            client?.onRetrievalCompleted(
+                                retrievalRequestId = retrievalRequestId,
+                                sourceDocumentId = passage.documentId,
+                                sourcePassageId = passage.id,
+                                sourceCategory = sourceCategory,
+                                retrievalMode = resolvedMode,
+                                candidatePoolSize = profile?.candidatePoolSize ?: 500,
+                                binaryCandidateCount = profile?.binaryCandidateCount ?: 0,
+                                semanticCandidateCount = profile?.semanticCandidateCount ?: (grouped?.similarMeaning?.size ?: 0),
+                                totalResults = fallbackReferences.size,
+                                uniqueTargetBooks = fallbackReferences.map { it.location.documentId }.distinct().size,
+                                channelCounts = channelCounts,
+                                binaryScanMs = profile?.binaryScanMs ?: 0.0,
+                                int8RerankMs = profile?.int8RerankMs ?: 0.0,
+                                groupedRetrievalMs = profile?.totalMs ?: elapsed.toDouble(),
+                                totalDurationMs = elapsed.toDouble(),
+                                usedHybridIndex = profile?.usedHybridIndex ?: false,
+                                cacheHit = profile?.cacheHit ?: false,
+                            )
+                            refreshTelemetryStatus()
                             val configuration = mutableState.value.openRouter
                             val candidates =
                                 if (configuration.enabled && configuration.hasKey && configuration.modelId.isNotBlank()) {
@@ -915,6 +1108,8 @@ class EntangleViewModel(
                                     isLoading = false,
                                     reviewLoading = candidates.isNotEmpty(),
                                     retrievalMillis = elapsed,
+                                    cacheHit = profile?.cacheHit ?: false,
+                                    retrievalMode = resolvedMode,
                                 )
                             }
                             AppDiagnostics.recordConnectionsShown(
@@ -929,10 +1124,165 @@ class EntangleViewModel(
                     if (reviewCandidates.isNotEmpty()) reviewReferences(passage, reviewCandidates)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
-                } catch (_: Exception) {
+                } catch (err: Exception) {
+                    val elapsed = (android.os.SystemClock.elapsedRealtime() - started).toDouble()
+                    EntangleTelemetry.clientOrNull()?.onRetrievalFailed(
+                        retrievalRequestId = retrievalRequestId,
+                        sourceDocumentId = passage.documentId,
+                        retrievalMode = activeMode,
+                        failureCategory = classifyExceptionCategory(err),
+                        durationMs = elapsed,
+                        throwable = err,
+                    )
                     updateReferencePanel { it.copy(isLoading = false, error = "Could not retrieve passage connections.") }
                 }
             }
+    }
+
+    fun recordConnectionResultsRendered(
+        panel: ReferencePanelState,
+        visibleReferences: List<ContextualReference>,
+    ) {
+        val reqId = panel.retrievalRequestId.ifBlank { return }
+        val sourceDocId = panel.sourcePassage?.documentId ?: return
+        val counts = visibleReferences.groupingBy { it.discoveryChannel }.eachCount()
+        EntangleTelemetry.clientOrNull()?.onConnectionResultsRendered(
+            retrievalRequestId = reqId,
+            totalReturnedResults = visibleReferences.size,
+            resultsPerChannel = counts,
+            retrievalDurationMs = (panel.retrievalMillis ?: 0L).toDouble(),
+            retrievalMode = panel.retrievalMode,
+            sourceCategory = categoryLabelForDocument(sourceDocId),
+        )
+    }
+
+    fun recordConnectionResultImpressed(
+        reference: ContextualReference,
+        rank: Int,
+        visibilityRatio: Float,
+        dwellDurationMs: Long,
+    ) {
+        val panel = mutableState.value.referencePanel ?: return
+        val sourcePassage = panel.sourcePassage ?: return
+        val reqId = panel.retrievalRequestId.ifBlank { activeInteractionId ?: return }
+        val connId = reference.resolvedConnectionId(sourcePassage.id)
+        val stmtId = reference.resolvedStatementId(connId, rank)
+        EntangleTelemetry.clientOrNull()?.onConnectionResultImpressed(
+            retrievalRequestId = reqId,
+            connectionId = connId,
+            statementId = stmtId,
+            channel = reference.discoveryChannel,
+            rank = rank,
+            sourceDocumentId = sourcePassage.documentId,
+            targetDocumentId = reference.location.documentId,
+            sourceCategory = categoryLabelForDocument(sourcePassage.documentId),
+            targetCategory = categoryLabelForDocument(reference.location.documentId),
+            retrievalMode = panel.retrievalMode,
+            visibilityRatio = visibilityRatio,
+            dwellDurationMs = dwellDurationMs,
+        )
+    }
+
+    fun recordConnectionStatementOpened(
+        reference: ContextualReference,
+        rank: Int,
+        statementIndex: Int,
+    ) {
+        val panel = mutableState.value.referencePanel ?: return
+        val sourcePassage = panel.sourcePassage ?: return
+        val reqId = panel.retrievalRequestId.ifBlank { activeInteractionId ?: return }
+        val connId = reference.resolvedConnectionId(sourcePassage.id)
+        val stmtId = reference.resolvedStatementId(connId, rank)
+        EntangleTelemetry.clientOrNull()?.onConnectionStatementOpened(
+            retrievalRequestId = reqId,
+            connectionId = connId,
+            statementId = stmtId,
+            channel = reference.discoveryChannel,
+            rank = rank,
+            sourceDocumentId = sourcePassage.documentId,
+            targetDocumentId = reference.location.documentId,
+            retrievalMode = panel.retrievalMode,
+            statementIndex = statementIndex,
+        )
+    }
+
+    fun dismissConnectionResult(targetId: String) {
+        val panel = mutableState.value.referencePanel ?: return
+        val sourcePassage = panel.sourcePassage ?: return
+        val ref = panel.references.find { it.id == targetId } ?: return
+        val reqId = panel.retrievalRequestId.ifBlank { activeInteractionId.orEmpty() }
+        val rank =
+            if (ref.rankIndex > 0) {
+                ref.rankIndex
+            } else {
+                (panel.references.indexOfFirst { it.id == targetId }.takeIf { it >= 0 } ?: 0) + 1
+            }
+        val connId = ref.resolvedConnectionId(sourcePassage.id)
+        val stmtId = ref.resolvedStatementId(connId, rank)
+        EntangleTelemetry.clientOrNull()?.onConnectionResultDismissed(
+            retrievalRequestId = reqId,
+            connectionId = connId,
+            statementId = stmtId,
+            channel = ref.discoveryChannel,
+            rank = rank,
+            sourceDocumentId = sourcePassage.documentId,
+            targetDocumentId = ref.location.documentId,
+            retrievalMode = panel.retrievalMode,
+        )
+        mutableState.update { state ->
+            state.copy(
+                referencePanel =
+                    state.referencePanel?.let { p ->
+                        p.copy(
+                            dismissedReferenceIds = p.dismissedReferenceIds + targetId,
+                            selectedReferenceId = if (p.selectedReferenceId == targetId) null else p.selectedReferenceId,
+                        )
+                    },
+            )
+        }
+    }
+
+    fun setConnectionFeedbackReason(
+        target: String,
+        vote: ConnectionFeedback,
+        reason: String,
+    ) {
+        val panel = mutableState.value.referencePanel ?: return
+        val sourcePassage = panel.sourcePassage ?: return
+        val targetRef = panel.references.find { it.id == target } ?: return
+        val rank =
+            if (targetRef.rankIndex > 0) {
+                targetRef.rankIndex
+            } else {
+                (panel.references.indexOfFirst { it.id == target }.takeIf { it >= 0 } ?: 0) + 1
+            }
+        val connId = targetRef.resolvedConnectionId(sourcePassage.id)
+        val stmtId = targetRef.resolvedStatementId(connId, rank)
+        val voteStr = if (vote == ConnectionFeedback.HELPFUL) "up" else "down"
+        val reqId = panel.retrievalRequestId.ifBlank { activeInteractionId.orEmpty() }
+        EntangleTelemetry.clientOrNull()?.onConnectionFeedbackAction(
+            retrievalRequestId = reqId,
+            connectionId = connId,
+            statementId = stmtId,
+            vote = voteStr,
+            feedbackReason = reason,
+            channel = targetRef.discoveryChannel,
+            rank = rank,
+            retrievalMode = panel.retrievalMode,
+            sourceDocumentId = sourcePassage.documentId,
+            targetDocumentId = targetRef.location.documentId,
+            sourceCategory = categoryLabelForDocument(sourcePassage.documentId),
+            targetCategory = categoryLabelForDocument(targetRef.location.documentId),
+        )
+        mutableState.update { state ->
+            state.copy(
+                referencePanel =
+                    state.referencePanel?.withUpdatedReference(target) {
+                        it.copy(feedback = vote, feedbackReason = reason)
+                    },
+            )
+        }
+        refreshTelemetryStatus()
     }
 
     fun setConnectionFeedback(
@@ -944,7 +1294,13 @@ class EntangleViewModel(
         val targetRef = panel.references.find { it.id == target }
         val source = sourcePassageObj?.id ?: return
         if (source == target || targetRef == null) return
-        val interactionIdSnapshot = activeInteractionId
+        val interactionIdSnapshot = panel.retrievalRequestId.ifBlank { activeInteractionId.orEmpty() }
+        val rank =
+            if (targetRef.rankIndex > 0) {
+                targetRef.rankIndex
+            } else {
+                (panel.references.indexOfFirst { it.id == target }.takeIf { it >= 0 } ?: 0) + 1
+            }
         val pair = setOf(source, target)
         if (!feedbackWrites.add(pair)) return
         mutableState.update {
@@ -954,15 +1310,43 @@ class EntangleViewModel(
             try {
                 connectionMutex.withLock {
                     passageConnections.setConnectionFeedback(source, target, feedback)
+                    val voteStr =
+                        when (feedback) {
+                            ConnectionFeedback.HELPFUL -> "up"
+                            ConnectionFeedback.UNHELPFUL -> "down"
+                            null -> null
+                        }
+                    val connId = targetRef.resolvedConnectionId(source)
+                    val stmtId = targetRef.resolvedStatementId(connId, rank)
+                    EntangleTelemetry.clientOrNull()?.onConnectionFeedbackAction(
+                        retrievalRequestId = interactionIdSnapshot,
+                        connectionId = connId,
+                        statementId = stmtId,
+                        vote = voteStr,
+                        feedbackReason = if (feedback == targetRef.feedback) targetRef.feedbackReason else null,
+                        channel = targetRef.discoveryChannel,
+                        rank = rank,
+                        retrievalMode = panel.retrievalMode,
+                        sourceDocumentId = sourcePassageObj.documentId,
+                        targetDocumentId = targetRef.location.documentId,
+                        sourceCategory = categoryLabelForDocument(sourcePassageObj.documentId),
+                        targetCategory = categoryLabelForDocument(targetRef.location.documentId),
+                    )
                     AppDiagnostics.recordConnectionFeedback(
                         interactionIdSnapshot,
                         sourcePassageObj,
-                        targetRef,
+                        targetRef.copy(feedbackReason = null),
                         feedback,
                     )
                     updateFeedbackPanel(pair) { current, related ->
-                        current.withUpdatedReference(related) { it.copy(feedback = feedback) }
+                        current.withUpdatedReference(related) {
+                            it.copy(
+                                feedback = feedback,
+                                feedbackReason = if (feedback == it.feedback) it.feedbackReason else null,
+                            )
+                        }
                     }
+                    refreshTelemetryStatus()
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -1055,9 +1439,15 @@ class EntangleViewModel(
     fun lookupPdfWord(point: Offset) {
         val document = mutableState.value.selectedDocument ?: return
         if (mutableState.value.preview?.pageIndex != document.pageIndex) return
-        startWordLookup(null, document) {
+        startWordLookup(null, document) { lookupId, domain, subject ->
             if (Build.VERSION.SDK_INT < 35) {
-                WordLookupState(loading = false, notice = "Open Text view to look up words on this Android version.")
+                WordLookupState(
+                    loading = false,
+                    notice = "Open Text view to look up words on this Android version.",
+                    lookupId = lookupId,
+                    detectedDomain = domain,
+                    bookSubject = subject,
+                )
             } else {
                 val term =
                     PdfRendererGate.withReaderPriority {
@@ -1068,9 +1458,25 @@ class EntangleViewModel(
                         ) { doc -> repository.openPdfDescriptor(doc) }
                     }
                 if (term == null) {
-                    WordLookupState(loading = false, notice = "Hold directly on a printed word. Scanned pages need selectable text.")
+                    EntangleTelemetry.clientOrNull()?.onDictionaryLookupFailed(
+                        lookupId = lookupId,
+                        term = "",
+                        detectedDomain = domain,
+                        bookSubject = subject,
+                        provider = "pdf_word_selector",
+                        failureCategory = "no_selectable_word",
+                        durationMs = 0.0,
+                        onlineSource = false,
+                    )
+                    WordLookupState(
+                        loading = false,
+                        notice = "Hold directly on a printed word. Scanned pages need selectable text.",
+                        lookupId = lookupId,
+                        detectedDomain = domain,
+                        bookSubject = subject,
+                    )
                 } else {
-                    defineWord(term, document)
+                    defineWord(term, document, lookupId, domain, subject)
                 }
             }
         }
@@ -1078,26 +1484,72 @@ class EntangleViewModel(
 
     fun lookupTextWord(term: String) {
         val document = mutableState.value.selectedDocument ?: return
-        startWordLookup(term, document) { defineWord(term, document) }
+        startWordLookup(term, document) { lookupId, domain, subject ->
+            defineWord(term, document, lookupId, domain, subject)
+        }
     }
 
     private fun startWordLookup(
         term: String?,
         document: LibraryDocument,
-        load: suspend () -> WordLookupState,
+        load: suspend (lookupId: String, detectedDomain: String, bookSubject: String) -> WordLookupState,
     ) {
         dismissReferences()
         wordJob?.cancel()
-        mutableState.update { it.copy(wordLookup = WordLookupState(term.orEmpty())) }
+        val lookupId = "dict_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val bookSubject = categoryLabelForDocument(document.id)
+        val activeDomain =
+            mutableState.value.domainProfiles
+                .find { it.id == mutableState.value.readingSettings.activeDomainId }
+                ?.id ?: "general"
+        val startedMs = SystemClock.elapsedRealtime()
+        val online = EntangleTelemetry.currentNetworkStatus() != "offline"
+        EntangleTelemetry.clientOrNull()?.onDictionaryLookupStarted(
+            lookupId = lookupId,
+            term = term.orEmpty(),
+            detectedDomain = activeDomain,
+            bookSubject = bookSubject,
+            onlineSource = online,
+        )
+        mutableState.update {
+            it.copy(
+                wordLookup =
+                    WordLookupState(
+                        term = term.orEmpty(),
+                        lookupId = lookupId,
+                        detectedDomain = activeDomain,
+                        bookSubject = bookSubject,
+                        onlineSource = online,
+                    ),
+            )
+        }
         wordJob =
             viewModelScope.launch {
                 val result =
                     try {
-                        load()
+                        load(lookupId, activeDomain, bookSubject)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
-                    } catch (_: Exception) {
-                        WordLookupState(term.orEmpty(), loading = false, notice = "Could not look up this word.")
+                    } catch (err: Exception) {
+                        val elapsed = (SystemClock.elapsedRealtime() - startedMs).toDouble()
+                        EntangleTelemetry.clientOrNull()?.onDictionaryLookupFailed(
+                            lookupId = lookupId,
+                            term = term.orEmpty(),
+                            detectedDomain = activeDomain,
+                            bookSubject = bookSubject,
+                            provider = "wordnet31_offline",
+                            failureCategory = classifyExceptionCategory(err),
+                            durationMs = elapsed,
+                            onlineSource = false,
+                        )
+                        WordLookupState(
+                            term = term.orEmpty(),
+                            loading = false,
+                            notice = "Could not look up this word.",
+                            lookupId = lookupId,
+                            detectedDomain = activeDomain,
+                            bookSubject = bookSubject,
+                        )
                     }
                 currentCoroutineContext().ensureActive()
                 val current = mutableState.value.selectedDocument
@@ -1110,8 +1562,15 @@ class EntangleViewModel(
     private suspend fun defineWord(
         term: String,
         document: LibraryDocument,
+        lookupId: String = "dict_${UUID.randomUUID().toString().replace("-", "").take(16)}",
+        defaultDomain: String = "general",
+        bookSubject: String = categoryLabelForDocument(document.id),
     ): WordLookupState {
-        val (headword, entries) = dictionary.lookup(term)
+        val startedMs = SystemClock.elapsedRealtime()
+        val outcome = dictionary.lookupDetailed(term)
+        val entries = outcome.definitions
+        val headword = outcome.headword
+        val domain = if (outcome.detectedDomain != "general") outcome.detectedDomain else defaultDomain
         val spellings = setOf(term.lowercase(), headword.lowercase())
         val citations =
             repository
@@ -1120,8 +1579,91 @@ class EntangleViewModel(
                 .sortedBy { it.documentId == document.id }
                 .distinctBy { it.documentId }
                 .take(4)
+        val elapsedMs = (SystemClock.elapsedRealtime() - startedMs).toDouble()
+        val client = EntangleTelemetry.clientOrNull()
+        if (entries.isEmpty()) {
+            client?.onDictionaryLookupFailed(
+                lookupId = lookupId,
+                term = term,
+                detectedDomain = domain,
+                bookSubject = bookSubject,
+                provider = outcome.provider,
+                failureCategory = "no_definition",
+                durationMs = elapsedMs,
+                onlineSource = outcome.onlineSource,
+            )
+        } else {
+            client?.onDictionarySensesDisplayed(
+                lookupId = lookupId,
+                term = term,
+                detectedDomain = domain,
+                bookSubject = bookSubject,
+                candidateMeaningCount = entries.size,
+                provider = outcome.provider,
+                durationMs = elapsedMs,
+                onlineSource = outcome.onlineSource,
+                fromCache = outcome.fromCache,
+            )
+        }
         AppDiagnostics.recordWordLookup(document, term, citations.size)
-        return WordLookupState(term, headword, entries, citations, loading = false)
+        return WordLookupState(
+            term = term,
+            headword = headword,
+            definitions = entries,
+            citations = citations,
+            loading = false,
+            lookupId = lookupId,
+            detectedDomain = domain,
+            bookSubject = bookSubject,
+            dictionaryProvider = outcome.provider,
+            onlineSource = outcome.onlineSource,
+            selectedSenseRank = if (entries.isNotEmpty()) 1 else null,
+        )
+    }
+
+    fun selectWordDefinitionSense(rank: Int) {
+        val current = mutableState.value.wordLookup ?: return
+        val def = current.definitions.getOrNull(rank - 1) ?: return
+        EntangleTelemetry.clientOrNull()?.onDictionarySenseSelected(
+            lookupId = current.lookupId,
+            term = current.term.ifBlank { current.headword },
+            detectedDomain = current.detectedDomain,
+            bookSubject = current.bookSubject,
+            candidateMeaningCount = current.definitions.size,
+            selectedRank = rank,
+            provider = current.dictionaryProvider,
+            onlineSource = current.onlineSource,
+            partOfSpeech = def.partOfSpeech,
+        )
+        mutableState.update { state ->
+            state.copy(wordLookup = state.wordLookup?.copy(selectedSenseRank = rank))
+        }
+    }
+
+    fun setWordDefinitionFeedback(
+        rank: Int,
+        vote: String,
+    ) {
+        val current = mutableState.value.wordLookup ?: return
+        if (rank !in 1..current.definitions.size) return
+        EntangleTelemetry.clientOrNull()?.onDictionaryMeaningFeedback(
+            lookupId = current.lookupId,
+            term = current.term.ifBlank { current.headword },
+            detectedDomain = current.detectedDomain,
+            bookSubject = current.bookSubject,
+            rank = rank,
+            vote = vote,
+            provider = current.dictionaryProvider,
+            onlineSource = current.onlineSource,
+        )
+        mutableState.update { state ->
+            state.copy(
+                wordLookup =
+                    state.wordLookup?.let { w ->
+                        w.copy(senseFeedback = w.senseFeedback + (rank to vote))
+                    },
+            )
+        }
     }
 
     fun dismissWordLookup() {
@@ -1189,6 +1731,8 @@ class EntangleViewModel(
         document: LibraryDocument,
         recordRead: Boolean,
     ) {
+        val openStartedMs = SystemClock.elapsedRealtime()
+        val previousDoc = mutableState.value.selectedDocument
         referenceJob?.cancel()
         dismissWordLookup()
         searchJob?.cancel()
@@ -1217,15 +1761,39 @@ class EntangleViewModel(
             )
         }
         loadPreview(document)
+        val telemetry = EntangleTelemetry.clientOrNull()
+        val sourceType = sourceTypeForDocument(document)
+        if (previousDoc != null && previousDoc.id != document.id) {
+            telemetry?.onReaderSwitched("primary", "primary", document.id, sourceType)
+        }
+        if (document.pageIndex > 0 || document.scrollOffset > 0) {
+            telemetry?.onReaderPositionRestored("primary", document.id, sourceType, document.pageIndex, document.scrollOffset)
+        }
         if (recordRead) AppDiagnostics.recordDocumentOpened(document)
         viewModelScope.launch {
             handleErrors {
                 if (recordRead) repository.markOpened(document.id)
                 loadReaderData(document.id, reloadLinks = document.mediaType != "application/pdf")
+                telemetry?.onPrimaryReaderOpened(
+                    documentId = document.id,
+                    sourceType = sourceType,
+                    mediaType = document.mediaType,
+                    category = categoryLabelForDocument(document.id),
+                    pageCount = document.indexedPassages,
+                    durationMs = (SystemClock.elapsedRealtime() - openStartedMs).toDouble(),
+                )
                 refreshLibrary()
             }
         }
         loadPassageLinks()
+    }
+
+    fun recordReaderSwitched(
+        fromMode: String,
+        toMode: String,
+        document: LibraryDocument,
+    ) {
+        EntangleTelemetry.clientOrNull()?.onReaderSwitched(fromMode, toMode, document.id, sourceTypeForDocument(document))
     }
 
     private suspend fun loadReaderData(
@@ -1378,6 +1946,24 @@ class EntangleViewModel(
         if (panel != null) {
             val idx = panel.references.indexOfFirst { it.id == id }
             panel.references.getOrNull(idx)?.let { ref ->
+                val rank = if (ref.rankIndex > 0) ref.rankIndex else idx + 1
+                val sourcePassage = panel.sourcePassage
+                if (sourcePassage != null) {
+                    val connId = ref.resolvedConnectionId(sourcePassage.id)
+                    val stmtId = ref.resolvedStatementId(connId, rank)
+                    EntangleTelemetry.clientOrNull()?.onConnectionResultOpened(
+                        retrievalRequestId = panel.retrievalRequestId.ifBlank { activeInteractionId.orEmpty() },
+                        connectionId = connId,
+                        statementId = stmtId,
+                        channel = ref.discoveryChannel,
+                        rank = rank,
+                        sourceDocumentId = sourcePassage.documentId,
+                        targetDocumentId = ref.location.documentId,
+                        retrievalMode = panel.retrievalMode,
+                        openTarget = "details_preview",
+                        readerOpenedSuccess = true,
+                    )
+                }
                 AppDiagnostics.recordConnectionSelected(
                     activeInteractionId,
                     panel.sourcePassage,
@@ -1458,10 +2044,43 @@ class EntangleViewModel(
         windowPrefetchJob?.cancel()
         recordBottomReaderClosed()
         bottomReaderOpenedAtMs = SystemClock.elapsedRealtime()
+        val matchedRef = returnPanel?.references?.find { it.id == passage.id }
+        val sourcePassage = returnPanel?.sourcePassage
+        val reqId = returnPanel?.retrievalRequestId?.ifBlank { activeInteractionId.orEmpty() } ?: activeInteractionId.orEmpty()
+        val rank =
+            matchedRef?.let { ref ->
+                if (ref.rankIndex >
+                    0
+                ) {
+                    ref.rankIndex
+                } else {
+                    (returnPanel.references.indexOfFirst { it.id == ref.id }.takeIf { it >= 0 } ?: 0) + 1
+                }
+            } ?: 0
+        val connId =
+            when {
+                sourcePassage != null && matchedRef != null -> matchedRef.resolvedConnectionId(sourcePassage.id)
+                matchedRef != null ->
+                    matchedRef.connectionId.ifBlank {
+                        TelemetryRedactor.connectionId(sourcePassage?.id.orEmpty(), passage.id, matchedRef.discoveryChannel)
+                    }
+                else -> TelemetryRedactor.connectionId(sourcePassage?.id.orEmpty(), passage.id, "DIRECT")
+            }
+        val stmtId = matchedRef?.resolvedStatementId(connId, rank) ?: TelemetryRedactor.statementId(connId, emptyList(), "DIRECT", rank)
+        activeBottomReaderRequestId = reqId
+        activeBottomReaderConnectionId = connId
+        activeBottomReaderStatementId = stmtId
+        activeBottomReaderChannel = matchedRef?.discoveryChannel ?: "DIRECT"
+        activeBottomReaderRank = rank
+        activeBottomReaderSourceDocId = sourcePassage?.documentId
+        activeBottomReaderStartedMs = SystemClock.elapsedRealtime()
+        if (sourcePassage != null) {
+            EntangleTelemetry.clientOrNull()?.onReaderSwitched("primary", "secondary_bottom", passage.documentId, "local")
+        }
         AppDiagnostics.recordConnectedPassageOpened(
             activeInteractionId,
             returnPanel?.sourcePassage,
-            returnPanel?.references?.find { it.id == passage.id },
+            matchedRef,
             passage,
             "bottom_reader",
         )
@@ -1472,6 +2091,13 @@ class EntangleViewModel(
         val snapshot = savedState.get<Bundle>("bottomReader") ?: return
         val anchorId = snapshot.getString("passage") ?: return
         val passage = repository.readingWindow(anchorId).firstOrNull { it.id == anchorId } ?: return
+        EntangleTelemetry.clientOrNull()?.onReaderPositionRestored(
+            readerRole = "secondary_bottom",
+            documentId = passage.documentId,
+            sourceType = "local",
+            pageIndex = snapshot.getInt("page"),
+            scrollOffset = snapshot.getInt("index"),
+        )
         showBottomReader(passage, snapshot = snapshot)
     }
 
@@ -1502,9 +2128,12 @@ class EntangleViewModel(
         bottomReaderJob?.cancel()
         bottomReaderJob =
             viewModelScope.launch {
+                val loadStartMs = SystemClock.elapsedRealtime()
                 try {
                     val document = reader.document ?: repository.findDocument(anchor.documentId)
                     if (document == null) {
+                        val elapsed = (SystemClock.elapsedRealtime() - loadStartMs).toDouble()
+                        emitBottomReaderOutcome(anchor, null, success = false, durationMs = elapsed, failureCategory = "document_missing")
                         updateBottomReader(reader.sessionId) {
                             it.copy(loading = false, error = "This book is no longer in the library.")
                         }
@@ -1519,6 +2148,14 @@ class EntangleViewModel(
                             repository.passageRange(document.id, start, 48)
                         }.filter { it.editionId == anchor.editionId }
                     val first = if (document.isPdf) passages.indexOfFirst { it.id == anchor.id }.coerceAtLeast(0) else reader.currentIndex
+                    val elapsed = (SystemClock.elapsedRealtime() - loadStartMs).toDouble()
+                    emitBottomReaderOutcome(
+                        anchor,
+                        document,
+                        success = true,
+                        durationMs = elapsed,
+                        pageNumber = passagePageNumber(anchor, reader.pdfPageIndex),
+                    )
                     updateBottomReader(reader.sessionId) {
                         it.copy(
                             document = document,
@@ -1531,10 +2168,84 @@ class EntangleViewModel(
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
-                } catch (_: Exception) {
+                } catch (err: Exception) {
+                    val elapsed = (SystemClock.elapsedRealtime() - loadStartMs).toDouble()
+                    emitBottomReaderOutcome(
+                        anchor,
+                        reader.document,
+                        success = false,
+                        durationMs = elapsed,
+                        failureCategory = classifyExceptionCategory(err),
+                    )
                     updateBottomReader(reader.sessionId) { it.copy(loading = false, error = "Could not load this book's indexed text.") }
                 }
             }
+    }
+
+    private fun passagePageNumber(
+        anchor: SourcePassage,
+        pdfPageIndex: Int,
+    ): Int = anchor.pageNumber ?: (pdfPageIndex + 1)
+
+    private fun emitBottomReaderOutcome(
+        anchor: SourcePassage,
+        document: LibraryDocument?,
+        success: Boolean,
+        durationMs: Double,
+        pageNumber: Int? = anchor.pageNumber,
+        failureCategory: String? = null,
+    ) {
+        val telemetry = EntangleTelemetry.clientOrNull() ?: return
+        val sourceType = document?.let(::sourceTypeForDocument) ?: "local"
+        val reqId = activeBottomReaderRequestId.orEmpty()
+        val connId = activeBottomReaderConnectionId
+        val stmtId = activeBottomReaderStatementId
+        val sourceDocId = activeBottomReaderSourceDocId
+        if (sourceDocId != null && connId != null && stmtId != null) {
+            telemetry.onConnectionResultOpened(
+                retrievalRequestId = reqId,
+                connectionId = connId,
+                statementId = stmtId,
+                channel = activeBottomReaderChannel ?: "DIRECT",
+                rank = activeBottomReaderRank,
+                sourceDocumentId = sourceDocId,
+                targetDocumentId = anchor.documentId,
+                retrievalMode = mutableState.value.readingSettings.semanticRetrievalMode,
+                openTarget = "bottom_reader",
+                readerOpenedSuccess = success,
+                durationMs = durationMs,
+            )
+            telemetry.onConnectedBookOpened(
+                sourceDocumentId = sourceDocId,
+                targetDocumentId = anchor.documentId,
+                connectionId = connId,
+                retrievalRequestId = reqId,
+                sourceType = sourceType,
+                pageNumber = pageNumber,
+                success = success,
+                durationMs = durationMs,
+            )
+        }
+        if (success) {
+            telemetry.onSecondaryReaderOpened(
+                documentId = anchor.documentId,
+                sourceType = sourceType,
+                mediaType = document?.mediaType ?: "text/plain",
+                connectionId = connId,
+                retrievalRequestId = reqId.takeIf { it.isNotBlank() },
+                pageNumber = pageNumber,
+                durationMs = durationMs,
+            )
+        } else {
+            telemetry.onReaderPageFailed(
+                readerRole = "secondary_bottom",
+                documentId = anchor.documentId,
+                sourceType = sourceType,
+                pageIndex = (pageNumber ?: 1) - 1,
+                failureCategory = failureCategory ?: "load_failed",
+                durationMs = durationMs,
+            )
+        }
     }
 
     private fun updateBottomReader(
@@ -1919,6 +2630,8 @@ class EntangleViewModel(
         }
         previewJob =
             viewModelScope.launch {
+                val pageLoadStartMs = SystemClock.elapsedRealtime()
+                val sourceType = sourceTypeForDocument(document)
                 try {
                     val preview =
                         repository.loadCloudPreviewWithFallback(document, document.pageIndex, targetWidth = 1500) {
@@ -1932,10 +2645,19 @@ class EntangleViewModel(
                         }
                     val current = mutableState.value.selectedDocument
                     if (current?.id == document.id && current.pageIndex == document.pageIndex) {
+                        val elapsedMs = (SystemClock.elapsedRealtime() - pageLoadStartMs).toDouble()
                         if (document.mediaType == "application/pdf" && preview.bitmap != null) {
                             slidingPageCache[document.id to document.pageIndex] = preview
                             trimSlidingCache(document.id, document.pageIndex)
                         }
+                        EntangleTelemetry.clientOrNull()?.onReaderPageLoaded(
+                            readerRole = "primary",
+                            documentId = document.id,
+                            sourceType = sourceType,
+                            pageIndex = document.pageIndex,
+                            durationMs = elapsedMs,
+                            renderedPdf = preview.bitmap != null,
+                        )
                         mutableState.update {
                             it.copy(
                                 preview = preview,
@@ -1951,6 +2673,16 @@ class EntangleViewModel(
                 } catch (error: Exception) {
                     val current = mutableState.value.selectedDocument
                     if (current?.id == document.id && current.pageIndex == document.pageIndex) {
+                        val elapsedMs = (SystemClock.elapsedRealtime() - pageLoadStartMs).toDouble()
+                        EntangleTelemetry.clientOrNull()?.onReaderPageFailed(
+                            readerRole = "primary",
+                            documentId = document.id,
+                            sourceType = sourceType,
+                            pageIndex = document.pageIndex,
+                            failureCategory = classifyExceptionCategory(error),
+                            durationMs = elapsedMs,
+                            throwable = error,
+                        )
                         val message = error.localizedMessage ?: "Could not open the original PDF."
                         mutableState.update {
                             if (document.mediaType == "application/pdf") {
@@ -2293,21 +3025,32 @@ class EntangleViewModel(
             } else {
                 "connect"
             }
+        val authStartedMs = SystemClock.elapsedRealtime()
+        EntangleTelemetry.clientOrNull()?.onDriveAuthAttempted(mode)
         mutableState.update { it.copy(cloudBusy = true, cloudNotice = "Contacting Google Drive…") }
         viewModelScope.launch {
             try {
                 val result = repository.startDriveAuthorization(pickBooks, switchAccount)
+                val elapsedMs = (SystemClock.elapsedRealtime() - authStartedMs).toDouble()
                 if (result.hasResolution()) {
                     val pending = result.pendingIntent ?: error("Google did not return an authorization prompt.")
                     savedState["driveAuthorization"] = mode
+                    EntangleTelemetry.clientOrNull()?.onDriveAuthCompleted("resolution_required", elapsedMs)
                     launch(pending)
                 } else {
                     val notice = repository.finishDriveAuthorization(result, pickBooks, switchAccount)
+                    EntangleTelemetry.clientOrNull()?.onDriveAuthCompleted("granted", elapsedMs)
                     finishDriveAuthorization(notice)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
+                val elapsedMs = (SystemClock.elapsedRealtime() - authStartedMs).toDouble()
+                EntangleTelemetry.clientOrNull()?.onDriveAuthCompleted(
+                    outcome = "failed",
+                    durationMs = elapsedMs,
+                    failureCategory = classifyExceptionCategory(error),
+                )
                 finishDriveAuthorization(error.message ?: "Could not connect to Google Drive.")
             }
         }
@@ -2318,21 +3061,33 @@ class EntangleViewModel(
         data: Intent?,
     ) {
         val mode = savedState.get<String>("driveAuthorization") ?: return
+        val authStartedMs = SystemClock.elapsedRealtime()
         if (resultCode != Activity.RESULT_OK && data == null) {
+            EntangleTelemetry.clientOrNull()?.onDriveAuthCompleted("canceled", 0.0, "user_canceled")
             finishDriveAuthorization("Google Drive authorization was canceled.")
             return
         }
         viewModelScope.launch {
             try {
                 val result = repository.readDriveAuthorization(data)
+                val elapsedMs = (SystemClock.elapsedRealtime() - authStartedMs).toDouble()
                 if (resultCode == Activity.RESULT_OK) {
-                    finishDriveAuthorization(repository.finishDriveAuthorization(result, mode == "pick", mode == "switch"))
+                    val notice = repository.finishDriveAuthorization(result, mode == "pick", mode == "switch")
+                    EntangleTelemetry.clientOrNull()?.onDriveAuthCompleted("granted", elapsedMs)
+                    finishDriveAuthorization(notice)
                 } else {
+                    EntangleTelemetry.clientOrNull()?.onDriveAuthCompleted("canceled", elapsedMs, "result_not_ok")
                     finishDriveAuthorization("Google Drive authorization was canceled.")
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
+                val elapsedMs = (SystemClock.elapsedRealtime() - authStartedMs).toDouble()
+                EntangleTelemetry.clientOrNull()?.onDriveAuthCompleted(
+                    outcome = "denied_or_failed",
+                    durationMs = elapsedMs,
+                    failureCategory = classifyExceptionCategory(error),
+                )
                 finishDriveAuthorization(error.message ?: "Google Drive access was denied.")
             }
         }
@@ -2464,7 +3219,27 @@ class EntangleViewModel(
         ) {
             val msg = error.message ?: "Could not complete the local operation."
             AppDiagnostics.recordAppError("viewmodel", msg)
+            EntangleTelemetry.clientOrNull()?.recordError(
+                category = "viewmodel",
+                throwable = error,
+                attributes = mapOf("failure_category" to classifyExceptionCategory(error)),
+            )
             mutableState.update { it.copy(error = msg) }
+        }
+    }
+
+    private fun classifyExceptionCategory(error: Throwable): String {
+        val msg = error.message?.lowercase().orEmpty()
+        return when {
+            error is java.net.SocketTimeoutException || msg.contains("timeout") -> "timeout"
+            error is java.io.IOException || msg.contains("network") || msg.contains("connect") -> "io_or_network"
+            error is SecurityException || msg.contains("auth") || msg.contains("token") -> "auth_or_permission"
+            msg.contains("sqlite") || msg.contains("database") -> "database"
+            msg.contains("pdf") -> "pdf_render"
+            else ->
+                error.javaClass.simpleName
+                    .lowercase()
+                    .ifBlank { "unknown" }
         }
     }
 }

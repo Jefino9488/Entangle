@@ -2,6 +2,7 @@ package dev.entangle.app.data
 
 import android.content.Context
 import dev.entangle.app.domain.RemoteCatalogEntry
+import dev.entangle.app.telemetry.EntangleTelemetry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
@@ -141,36 +142,63 @@ internal class GoogleDriveClient(
                 endInclusive: Long,
             ): ByteArray {
                 val previous = mediaEtag
-                return request(
-                    url,
-                    headers =
-                        buildMap {
-                            put("Range", "bytes=$startInclusive-$endInclusive")
-                            put("Accept-Encoding", "identity")
-                            if (previous != null) put("If-Match", previous)
-                        },
-                    readTimeout = 5_000,
-                    attempts = 2,
-                    expectedAccount = email,
-                ) { connection ->
-                    if (connection.responseCode != 206) throw RangeUnsupportedException("Google Drive ignored the byte range.")
-                    val actual =
-                        connection
-                            .getHeaderField("ETag")
-                            ?.takeIf { it.startsWith('"') && it.endsWith('"') }
-                            ?: throw RangeUnsupportedException("Drive did not return a strong ETag for streaming this file.")
-                    if (previous != null && previous != actual) throw DriveEditionChangedException()
-                    validateRange(connection.getHeaderField("Content-Range"), startInclusive, endInclusive, knownSize)
-                    val length = (endInclusive - startInclusive + 1).toInt()
-                    val bytes = connection.inputStream.use { it.readUpTo(length + 1) }
-                    if (bytes.size != length) throw IOException("Google Drive returned an incomplete byte range.")
-                    if (previous == null) {
-                        if (headBlocking(locator, email)?.matchesDriveEdition(recordedEdition) != true) {
-                            throw DriveEditionChangedException()
+                val startedNs = System.nanoTime()
+                val requestedBytes = (endInclusive - startInclusive + 1).coerceAtLeast(0L)
+                return try {
+                    request(
+                        url,
+                        headers =
+                            buildMap {
+                                put("Range", "bytes=$startInclusive-$endInclusive")
+                                put("Accept-Encoding", "identity")
+                                if (previous != null) put("If-Match", previous)
+                            },
+                        readTimeout = 5_000,
+                        attempts = 2,
+                        expectedAccount = email,
+                        operation = "range_download",
+                        driveFileId = locator,
+                    ) { connection ->
+                        if (connection.responseCode != 206) throw RangeUnsupportedException("Google Drive ignored the byte range.")
+                        val actual =
+                            connection
+                                .getHeaderField("ETag")
+                                ?.takeIf { it.startsWith('"') && it.endsWith('"') }
+                                ?: throw RangeUnsupportedException("Drive did not return a strong ETag for streaming this file.")
+                        if (previous != null && previous != actual) throw DriveEditionChangedException()
+                        validateRange(connection.getHeaderField("Content-Range"), startInclusive, endInclusive, knownSize)
+                        val length = (endInclusive - startInclusive + 1).toInt()
+                        val bytes = connection.inputStream.use { it.readUpTo(length + 1) }
+                        if (bytes.size != length) throw IOException("Google Drive returned an incomplete byte range.")
+                        if (previous == null) {
+                            if (headBlocking(locator, email)?.matchesDriveEdition(recordedEdition) != true) {
+                                throw DriveEditionChangedException()
+                            }
+                            mediaEtag = actual
                         }
-                        mediaEtag = actual
+                        val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000.0
+                        EntangleTelemetry.clientOrNull()?.onDriveRangeDownloaded(
+                            driveFileId = locator,
+                            bytesRequested = requestedBytes,
+                            bytesTransferred = bytes.size.toLong(),
+                            httpStatusCategory = "206_partial",
+                            durationMs = elapsedMs,
+                            cacheHit = false,
+                        )
+                        bytes
                     }
-                    bytes
+                } catch (err: Exception) {
+                    if (err is DriveHttpException) throw err
+                    val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000.0
+                    EntangleTelemetry.clientOrNull()?.onDriveRequestFailed(
+                        operation = "range_download",
+                        driveFileId = locator,
+                        httpStatusCode = null,
+                        httpStatusCategory = "client_error",
+                        failureCategory = classifyDriveFailure(err),
+                        durationMs = elapsedMs,
+                    )
+                    throw err
                 }
             }
 
@@ -180,30 +208,58 @@ internal class GoogleDriveClient(
 
     suspend fun head(locator: String): RemoteCatalogEntry? = runInterruptible(Dispatchers.IO) { headBlocking(locator) }
 
-    suspend fun listFiles(): List<RemoteCatalogEntry> =
-        runInterruptible(Dispatchers.IO) {
-            listObjects("trashed=false and mimeType!='$FOLDER_MIME'").map(::catalogEntry)
+    suspend fun listFiles(): List<RemoteCatalogEntry> {
+        val startedNs = System.nanoTime()
+        return runInterruptible(Dispatchers.IO) {
+            listObjects("trashed=false and mimeType!='$FOLDER_MIME'", operation = "list_files").map(::catalogEntry)
+        }.also { entries ->
+            EntangleTelemetry.clientOrNull()?.onDriveMetadataFetched(
+                operation = "list_files",
+                driveFileId = null,
+                httpStatusCategory = "2xx",
+                itemCount = entries.size,
+                durationMs = (System.nanoTime() - startedNs) / 1_000_000.0,
+            )
         }
+    }
 
-    suspend fun folderChildren(folderId: String): List<RemoteCatalogEntry> =
-        runInterruptible(Dispatchers.IO) {
+    suspend fun folderChildren(folderId: String): List<RemoteCatalogEntry> {
+        val startedNs = System.nanoTime()
+        return runInterruptible(Dispatchers.IO) {
             require(folderId.all { it.isLetterOrDigit() || it == '_' || it == '-' }) { "Invalid Drive folder ID." }
-            listObjects("trashed=false and '$folderId' in parents").map(::catalogEntry)
+            listObjects(
+                "trashed=false and '$folderId' in parents",
+                operation = "folder_children",
+                driveFileId = folderId,
+            ).map(::catalogEntry)
+        }.also { entries ->
+            EntangleTelemetry.clientOrNull()?.onDriveMetadataFetched(
+                operation = "folder_children",
+                driveFileId = folderId,
+                httpStatusCategory = "2xx",
+                itemCount = entries.size,
+                durationMs = (System.nanoTime() - startedNs) / 1_000_000.0,
+            )
         }
+    }
 
     suspend fun initialChangeToken(): String =
         withContext(Dispatchers.IO) {
-            driveJson("$DRIVE_API_BASE/changes/startPageToken").getString("startPageToken")
+            driveJson("$DRIVE_API_BASE/changes/startPageToken", operation = "changes_start_token").getString("startPageToken")
         }
 
     suspend fun changesSince(start: String): Changes =
         withContext(Dispatchers.IO) {
+            val startedNs = System.nanoTime()
             val items = linkedMapOf<String, RemoteCatalogEntry>()
             var page = start
             while (true) {
                 val fields = "nextPageToken,newStartPageToken,changes(fileId,removed,file($FILE_FIELDS))"
                 val json =
-                    driveJson("$DRIVE_API_BASE/changes?spaces=drive&pageToken=${encodeSegment(page)}&fields=${encodeSegment(fields)}")
+                    driveJson(
+                        "$DRIVE_API_BASE/changes?spaces=drive&pageToken=${encodeSegment(page)}&fields=${encodeSegment(fields)}",
+                        operation = "changes_poll",
+                    )
                 val rows = json.optJSONArray("changes")
                 for (index in 0 until (rows?.length() ?: 0)) {
                     val change = requireNotNull(rows).getJSONObject(index)
@@ -217,14 +273,26 @@ internal class GoogleDriveClient(
                 }
                 page =
                     json.optString("nextPageToken").ifBlank {
-                        return@withContext Changes(items.values.toList(), json.getString("newStartPageToken"))
+                        val out = Changes(items.values.toList(), json.getString("newStartPageToken"))
+                        EntangleTelemetry.clientOrNull()?.onDriveMetadataFetched(
+                            operation = "changes_poll",
+                            driveFileId = null,
+                            httpStatusCategory = "2xx",
+                            itemCount = out.entries.size,
+                            durationMs = (System.nanoTime() - startedNs) / 1_000_000.0,
+                        )
+                        return@withContext out
                     }
             }
             @Suppress("UNREACHABLE_CODE")
             error("Unreachable")
         }
 
-    private fun listObjects(query: String): List<JSONObject> =
+    private fun listObjects(
+        query: String,
+        operation: String = "list_objects",
+        driveFileId: String? = null,
+    ): List<JSONObject> =
         buildList {
             var page: String? = null
             do {
@@ -234,6 +302,8 @@ internal class GoogleDriveClient(
                     driveJson(
                         "$DRIVE_API_BASE/files?spaces=drive&q=${encodeSegment(query)}&fields=$fields" +
                             "&pageSize=200&supportsAllDrives=true&includeItemsFromAllDrives=true$token",
+                        operation = operation,
+                        driveFileId = driveFileId,
                     )
                 if (json.optBoolean("incompleteSearch")) throw IOException("Google Drive did not return a complete catalog.")
                 val files = json.getJSONArray("files")
@@ -261,16 +331,33 @@ internal class GoogleDriveClient(
     private fun headBlocking(
         locator: String,
         email: String = currentAccount(),
-    ): RemoteCatalogEntry? =
-        request(
+    ): RemoteCatalogEntry? {
+        val startedNs = System.nanoTime()
+        return request(
             "$DRIVE_API_BASE/files/${encodeSegment(locator)}?fields=${encodeSegment(FILE_FIELDS)}&supportsAllDrives=true",
             expectedAccount = email,
             acceptMissing = true,
+            operation = "head_metadata",
+            driveFileId = locator,
         ) { connection ->
-            if (connection.responseCode == 404) return@request null
-            val item = readJson(connection)
-            if (item.optBoolean("trashed")) null else catalogEntry(item)
+            val durationMs = (System.nanoTime() - startedNs) / 1_000_000.0
+            val found =
+                if (connection.responseCode == 404) {
+                    null
+                } else {
+                    val item = readJson(connection)
+                    if (item.optBoolean("trashed")) null else catalogEntry(item)
+                }
+            EntangleTelemetry.clientOrNull()?.onDriveMetadataFetched(
+                operation = "head_metadata",
+                driveFileId = locator,
+                httpStatusCategory = httpStatusCategory(connection.responseCode),
+                itemCount = if (found != null) 1 else 0,
+                durationMs = durationMs,
+            )
+            found
         }
+    }
 
     private fun currentAccount(): String =
         prefs.accountEmail ?: throw DriveAuthorizationException("Connect Google Drive to open this original.")
@@ -285,8 +372,11 @@ internal class GoogleDriveClient(
         acceptMissing: Boolean = false,
         expectedAccount: String? = null,
         suppliedToken: String? = null,
+        operation: String = method.lowercase(),
+        driveFileId: String? = null,
         read: (HttpURLConnection) -> T,
     ): T {
+        val overallStartNs = System.nanoTime()
         val email = expectedAccount ?: if (suppliedToken == null) currentAccount() else null
         var token = suppliedToken ?: requestToken(requireNotNull(email))
         var renewed = false
@@ -317,19 +407,60 @@ internal class GoogleDriveClient(
                 refresh = code == 401 && !renewed && email != null
                 if (code == 401 && !refresh) {
                     if (email != null) authorization.rejectAccount(email)
+                    EntangleTelemetry.clientOrNull()?.onDriveRequestFailed(
+                        operation = operation,
+                        driveFileId = driveFileId,
+                        httpStatusCode = code,
+                        httpStatusCategory = httpStatusCategory(code),
+                        failureCategory = "auth_expired",
+                        durationMs = (System.nanoTime() - overallStartNs) / 1_000_000.0,
+                    )
                     throw DriveAuthorizationException("Google Drive access expired. Reconnect and try again.")
                 }
-                if (code == 412) throw DriveEditionChangedException()
+                if (code == 412) {
+                    EntangleTelemetry.clientOrNull()?.onDriveRequestFailed(
+                        operation = operation,
+                        driveFileId = driveFileId,
+                        httpStatusCode = code,
+                        httpStatusCategory = httpStatusCategory(code),
+                        failureCategory = "revision_conflict",
+                        durationMs = (System.nanoTime() - overallStartNs) / 1_000_000.0,
+                    )
+                    throw DriveEditionChangedException()
+                }
                 val retryable =
                     code == 429 ||
                         code in 500..599 ||
                         (code == 403 && ("rateLimitExceeded" in detail || "userRateLimitExceeded" in detail))
-                if (!refresh && (!retryable || retries + 1 >= attempts)) throw DriveHttpException(code)
+                if (!refresh && (!retryable || retries + 1 >= attempts)) {
+                    EntangleTelemetry.clientOrNull()?.onDriveRequestFailed(
+                        operation = operation,
+                        driveFileId = driveFileId,
+                        httpStatusCode = code,
+                        httpStatusCategory = httpStatusCategory(code),
+                        failureCategory = if (code == 429) "rate_limited" else "http_error",
+                        durationMs = (System.nanoTime() - overallStartNs) / 1_000_000.0,
+                    )
+                    throw DriveHttpException(code)
+                }
                 retryAfter = conn
                     .getHeaderField("Retry-After")
                     ?.toLongOrNull()
                     ?.coerceIn(0, 60)
                     ?.times(1_000L) ?: 0L
+            } catch (io: IOException) {
+                if (io is DriveHttpException || io is DriveEditionChangedException || io is DriveAuthorizationException) {
+                    throw io
+                }
+                EntangleTelemetry.clientOrNull()?.onDriveRequestFailed(
+                    operation = operation,
+                    driveFileId = driveFileId,
+                    httpStatusCode = null,
+                    httpStatusCategory = "network_error",
+                    failureCategory = classifyDriveFailure(io),
+                    durationMs = (System.nanoTime() - overallStartNs) / 1_000_000.0,
+                )
+                throw io
             } finally {
                 conn.disconnect()
             }
@@ -338,19 +469,56 @@ internal class GoogleDriveClient(
                 renewed = true
             } else {
                 val wait = maxOf(retryAfter, (250L shl retries) + Random.nextLong(250L))
-                if (wait >= readTimeout) throw IOException("Drive is throttling this request. Try again shortly.")
+                if (wait >= readTimeout) {
+                    EntangleTelemetry.clientOrNull()?.onDriveRequestFailed(
+                        operation = operation,
+                        driveFileId = driveFileId,
+                        httpStatusCode = 429,
+                        httpStatusCategory = "429_rate_limit",
+                        failureCategory = "backoff_budget_exceeded",
+                        durationMs = (System.nanoTime() - overallStartNs) / 1_000_000.0,
+                    )
+                    throw IOException("Drive is throttling this request. Try again shortly.")
+                }
                 Thread.sleep(wait)
                 retries++
             }
         }
     }
 
+    private fun httpStatusCategory(code: Int?): String =
+        when {
+            code == null -> "network_error"
+            code in 200..299 -> "2xx"
+            code == 401 -> "401_unauthorized"
+            code == 403 -> "403_forbidden"
+            code == 404 -> "404_not_found"
+            code == 412 -> "412_precondition_failed"
+            code == 429 -> "429_rate_limit"
+            code in 400..499 -> "4xx_client"
+            code in 500..599 -> "5xx_server"
+            else -> "other_$code"
+        }
+
+    private fun classifyDriveFailure(error: Throwable): String =
+        when (error) {
+            is RangeUnsupportedException -> "range_unsupported"
+            is DriveEditionChangedException -> "edition_changed"
+            is DriveAuthorizationException -> "auth_error"
+            is java.net.SocketTimeoutException -> "timeout"
+            else -> "network_or_io"
+        }
+
     private fun requestToken(
         email: String,
         rejected: String? = null,
     ): String = tokenProvider?.invoke(email, rejected) ?: authorization.token(email, rejected)
 
-    private fun driveJson(url: String): JSONObject = request(url) { readJson(it) }
+    private fun driveJson(
+        url: String,
+        operation: String = "drive_json",
+        driveFileId: String? = null,
+    ): JSONObject = request(url, operation = operation, driveFileId = driveFileId) { readJson(it) }
 
     private fun readJson(conn: HttpURLConnection): JSONObject = conn.inputStream.bufferedReader().use { JSONObject(it.readText()) }
 

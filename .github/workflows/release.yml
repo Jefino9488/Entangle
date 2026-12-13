@@ -146,6 +146,8 @@ jobs:
         working-directory: android
         env:
           ENTANGLE_GOOGLE_DRIVE_ENABLED: ${{ vars.ENTANGLE_GOOGLE_DRIVE_ENABLED || 'false' }}
+          POSTHOG_API_KEY: ${{ secrets.POSTHOG_API_KEY }}
+          POSTHOG_HOST: ${{ vars.POSTHOG_HOST || 'https://us.i.posthog.com' }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}

@@ -20,12 +20,15 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -45,6 +48,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import dev.entangle.app.BuildConfig
+import dev.entangle.app.telemetry.EntangleTelemetry
+import dev.entangle.app.telemetry.TelemetrySchema
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -57,12 +62,91 @@ internal fun DebugDiagnosticsSettingsSectionUi(onOpenSheet: () -> Unit) {
     var showSheet by rememberSaveable { mutableStateOf(false) }
     var confirmClear by rememberSaveable { mutableStateOf(false) }
     var notice by rememberSaveable { mutableStateOf<String?>(null) }
+    var telemetryStatus by rememberSaveable { mutableStateOf<String?>(null) }
+    var consentSingleConnectionText by rememberSaveable { mutableStateOf(false) }
+    var customAlias by rememberSaveable { mutableStateOf(EntangleTelemetry.testerAlias()) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(showSheet) {
         PlatformDiagnostics.init(context)
         PlatformDiagnostics.refreshSummaryAsync()
+        customAlias = EntangleTelemetry.testerAlias()
+        EntangleTelemetry.statusSnapshot()?.let { st ->
+            telemetryStatus =
+                "ID ${st.installId.take(8)}… · ${st.testerAlias} · ${st.activeRetrievalMode} · " +
+                "${if (st.telemetryEnabled) "on" else "off"} · PostHog ${if (st.sdkConfigured) "ok" else "local"}"
+        }
     }
+
+    val feedbackSaveLauncher =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.CreateDocument("application/json"),
+        ) { uri ->
+            if (uri != null) {
+                scope.launch {
+                    val saved =
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                val json = EntangleTelemetry.exportFeedbackEvaluationJson()
+                                context.contentResolver.openOutputStream(uri)?.use { out ->
+                                    out.write(json.toByteArray(Charsets.UTF_8))
+                                }
+                            }.isSuccess
+                        }
+                    notice = if (saved) "Saved evaluation feedback JSON." else "Could not write feedback file."
+                }
+            }
+        }
+
+    val singleConnLauncher =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.CreateDocument("application/json"),
+        ) { uri ->
+            if (uri != null) {
+                scope.launch {
+                    val saved =
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                val client = EntangleTelemetry.clientOrNull()
+                                val latest = client?.feedbackStore?.snapshotRecords()?.lastOrNull()
+                                val json =
+                                    if (client != null && latest != null) {
+                                        client.exportSingleConnectionDiagnosticJson(
+                                            retrievalRequestId = latest.retrievalRequestId,
+                                            connectionId = latest.connectionId,
+                                            statementId = latest.statementId,
+                                            channel = latest.channel,
+                                            rank = latest.rank,
+                                            retrievalMode = latest.retrievalMode,
+                                            sourceDocumentId = latest.sourceDocumentRef,
+                                            targetDocumentId = latest.targetDocumentRef,
+                                            sourcePassageId = latest.sourceDocumentRef,
+                                            targetPassageId = latest.targetDocumentRef,
+                                            relationshipType = "RATED_CONNECTION",
+                                            verificationStatus = latest.vote,
+                                            score = 0.0,
+                                            sourceExcerpt =
+                                                if (consentSingleConnectionText) {
+                                                    "Local consented diagnostic record (open in reader for passage view)"
+                                                } else {
+                                                    null
+                                                },
+                                            targetExcerpt = null,
+                                            explanation = latest.feedbackReason,
+                                            userConsentedLocalOnly = consentSingleConnectionText,
+                                        )
+                                    } else {
+                                        """{"schemaVersion":${TelemetrySchema.SCHEMA_VERSION},"note":"No rated connections yet"}"""
+                                    }
+                                context.contentResolver.openOutputStream(uri)?.use { out ->
+                                    out.write(json.toByteArray(Charsets.UTF_8))
+                                }
+                            }.isSuccess
+                        }
+                    notice = if (saved) "Saved single-connection local diagnostic JSON." else "Could not write diagnostic file."
+                }
+            }
+        }
 
     val saveLauncher =
         rememberLauncherForActivityResult(
@@ -178,7 +262,51 @@ internal fun DebugDiagnosticsSettingsSectionUi(onOpenSheet: () -> Unit) {
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary,
                         )
+                        telemetryStatus?.let { st ->
+                            Text(st, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
+                }
+
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TelemetrySchema.TESTER_ALIAS_PRESETS.forEach { preset ->
+                        FilterChip(
+                            selected = customAlias == preset,
+                            onClick = {
+                                customAlias = EntangleTelemetry.setTesterAlias(preset)
+                                notice = "Tester alias set to $customAlias"
+                            },
+                            label = { Text(preset) },
+                        )
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = customAlias,
+                        onValueChange = { customAlias = it },
+                        label = { Text("Custom tester alias") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedButton(onClick = {
+                        customAlias = EntangleTelemetry.setTesterAlias(customAlias)
+                        notice = "Tester alias set to $customAlias"
+                    }) { Text("Set") }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Checkbox(
+                        checked = consentSingleConnectionText,
+                        onCheckedChange = { consentSingleConnectionText = it },
+                    )
+                    Text(
+                        "Consent to include local diagnostic details for latest rated connection (local export only)",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
 
                 notice?.let { msg ->
@@ -189,7 +317,17 @@ internal fun DebugDiagnosticsSettingsSectionUi(onOpenSheet: () -> Unit) {
                     Button(
                         onClick = { saveLauncher.launch("entangle-audit-${BuildConfig.VERSION_NAME}.json") },
                         modifier = Modifier.weight(1f),
-                    ) { Text("Save JSON") }
+                    ) { Text("Save Audit") }
+                    Button(
+                        onClick = { feedbackSaveLauncher.launch("entangle-feedback-${BuildConfig.VERSION_NAME}.json") },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Export Feedback") }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        onClick = { singleConnLauncher.launch("entangle-single-conn-${BuildConfig.VERSION_NAME}.json") },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Export 1 Connection") }
                     OutlinedButton(
                         onClick = {
                             scope.launch {

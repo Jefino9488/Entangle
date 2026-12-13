@@ -4547,3 +4547,87 @@ fn concurrent_hybrid_rebuilds_short_fingerprint_and_fts_integrity_hold() {
         )
         .unwrap();
 }
+
+#[test]
+fn grouped_passage_relations_cached_profiled_reports_hybrid_and_fp32_metrics() {
+    use crate::vector_index::{SemanticRetrievalConfig, SemanticRetrievalMode};
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("profiled.sqlite");
+    let mut store = Store::open(&db).unwrap();
+
+    let p1_path = dir.path().join("doc1.txt");
+    let p2_path = dir.path().join("doc2.txt");
+    std::fs::write(
+        &p1_path,
+        "Median nerve passes through the carpal tunnel beneath the flexor retinaculum.",
+    )
+    .unwrap();
+    std::fs::write(
+        &p2_path,
+        "Compression of the median nerve in the carpal tunnel causes carpal tunnel syndrome.",
+    )
+    .unwrap();
+
+    for (id, path) in [("d1", &p1_path), ("d2", &p2_path)] {
+        store
+            .register(&Document {
+                id: id.into(),
+                title: id.into(),
+                local_path: path.to_string_lossy().into_owned(),
+                media_type: "text/plain".into(),
+                ..Document::default()
+            })
+            .unwrap();
+        while store.process_document(id, 32).unwrap().state != "ready" {}
+    }
+
+    let fp = "d".repeat(64);
+    store
+        .select_semantic_model(&fp, "all-MiniLM-L6-v2", "v1", 384)
+        .unwrap();
+    let model = store.semantic_model().unwrap().unwrap();
+    let batch = store.semantic_batch(&model, i64::MIN, 32).unwrap();
+    let mut vec = vec![0.0_f32; 384];
+    vec[0] = 1.0;
+    store
+        .persist_semantic_batch(&model, &batch, &vec![vec; batch.len()])
+        .unwrap();
+    store.rebuild_hybrid_semantic_index().unwrap().unwrap();
+    assert!(store.validate_hybrid_semantic_index().unwrap().is_some());
+
+    let src_id = store.passages("d1", None).unwrap()[0].id.clone();
+
+    store.set_semantic_retrieval_config(SemanticRetrievalConfig {
+        mode: SemanticRetrievalMode::HybridBinaryInt8,
+        candidate_pool_size: 250,
+    });
+    let (refs_hybrid, prof_hybrid) = store
+        .grouped_passage_relations_cached_profiled(&src_id, true, 5)
+        .unwrap();
+    assert!(!refs_hybrid.similar_meaning.is_empty());
+    assert_eq!(prof_hybrid.semantic_mode, "HYBRID_BINARY_INT8");
+    assert!(prof_hybrid.used_hybrid_index);
+    assert!(!prof_hybrid.cache_hit);
+    assert_eq!(prof_hybrid.candidate_pool_size, 250);
+    assert!(prof_hybrid.binary_candidate_count >= 1);
+    assert!(prof_hybrid.semantic_candidate_count >= 1);
+    assert!(prof_hybrid.total_ms >= 0.0);
+
+    let (_refs_cached, prof_cached) = store
+        .grouped_passage_relations_cached_profiled(&src_id, true, 5)
+        .unwrap();
+    assert!(prof_cached.cache_hit);
+    assert_eq!(prof_cached.semantic_mode, "HYBRID_BINARY_INT8");
+
+    store.set_semantic_retrieval_config(SemanticRetrievalConfig {
+        mode: SemanticRetrievalMode::Fp32Exact,
+        candidate_pool_size: 500,
+    });
+    let (_refs_fp32, prof_fp32) = store
+        .grouped_passage_relations_cached_profiled(&src_id, true, 3)
+        .unwrap();
+    assert_eq!(prof_fp32.semantic_mode, "FP32_EXACT");
+    assert!(!prof_fp32.used_hybrid_index);
+    assert!(!prof_fp32.cache_hit);
+}

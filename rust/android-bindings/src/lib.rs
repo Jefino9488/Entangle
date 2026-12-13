@@ -219,6 +219,73 @@ pub struct EmbeddingStatsRecord {
 }
 
 #[derive(uniffi::Record)]
+pub struct RetrievalProfileRecord {
+    pub total_ms: f64,
+    pub source_load_ms: f64,
+    pub concept_lookup_ms: f64,
+    pub typed_relationships_ms: f64,
+    pub same_concept_ms: f64,
+    pub dense_semantic_ms: f64,
+    pub dense_scan_ms: f64,
+    pub dense_overlap_ms: f64,
+    pub binary_scan_ms: f64,
+    pub int8_rerank_ms: f64,
+    pub wording_phrase_ms: f64,
+    pub wording_idf_ms: f64,
+    pub wording_fts_ms: f64,
+    pub wording_scoring_ms: f64,
+    pub bm25_ms: f64,
+    pub bibliographic_ms: f64,
+    pub feedback_ms: f64,
+    pub context_hydration_ms: f64,
+    pub candidate_pool_size: u32,
+    pub binary_candidate_count: u32,
+    pub semantic_candidate_count: u32,
+    pub total_references: u32,
+    pub semantic_mode: String,
+    pub used_hybrid_index: bool,
+    pub cache_hit: bool,
+}
+
+impl From<entangle_core::GroupedRetrievalProfile> for RetrievalProfileRecord {
+    fn from(p: entangle_core::GroupedRetrievalProfile) -> Self {
+        Self {
+            total_ms: p.total_ms,
+            source_load_ms: p.source_load_ms,
+            concept_lookup_ms: p.concept_lookup_ms,
+            typed_relationships_ms: p.typed_relationships_ms,
+            same_concept_ms: p.same_concept_ms,
+            dense_semantic_ms: p.dense_semantic_ms,
+            dense_scan_ms: p.dense_scan_ms,
+            dense_overlap_ms: p.dense_overlap_ms,
+            binary_scan_ms: p.binary_scan_ms,
+            int8_rerank_ms: p.int8_rerank_ms,
+            wording_phrase_ms: p.wording_phrase_ms,
+            wording_idf_ms: p.wording_idf_ms,
+            wording_fts_ms: p.wording_fts_ms,
+            wording_scoring_ms: p.wording_scoring_ms,
+            bm25_ms: p.bm25_ms,
+            bibliographic_ms: p.bibliographic_ms,
+            feedback_ms: p.feedback_ms,
+            context_hydration_ms: p.context_hydration_ms,
+            candidate_pool_size: p.candidate_pool_size as u32,
+            binary_candidate_count: p.binary_candidate_count as u32,
+            semantic_candidate_count: p.semantic_candidate_count as u32,
+            total_references: p.total_references as u32,
+            semantic_mode: p.semantic_mode,
+            used_hybrid_index: p.used_hybrid_index,
+            cache_hit: p.cache_hit,
+        }
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct GroupedRetrievalResultRecord {
+    pub references: GroupedReferencesRecord,
+    pub profile: RetrievalProfileRecord,
+}
+
+#[derive(uniffi::Record)]
 pub struct ResearchTrailStepRecord {
     pub step_order: u32,
     pub step_kind: String,
@@ -1767,6 +1834,23 @@ impl Engine {
             .lock()?
             .grouped_passage_relations(&passage_id, other_books_only, limit_per_group)?
             .into())
+    }
+
+    pub fn grouped_passage_relations_profiled(
+        &self,
+        passage_id: String,
+        other_books_only: bool,
+        limit_per_group: u32,
+    ) -> Result<GroupedRetrievalResultRecord, EngineError> {
+        let (refs, profile) = self.lock()?.grouped_passage_relations_cached_profiled(
+            &passage_id,
+            other_books_only,
+            limit_per_group,
+        )?;
+        Ok(GroupedRetrievalResultRecord {
+            references: refs.into(),
+            profile: profile.into(),
+        })
     }
 
     pub fn graph_overview_filtered(

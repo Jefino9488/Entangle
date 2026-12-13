@@ -87,10 +87,12 @@ import dev.entangle.app.data.loadDocumentPreview
 import dev.entangle.app.domain.BottomReaderDetent
 import dev.entangle.app.domain.ConnectionFeedback
 import dev.entangle.app.domain.ConnectionGroup
+import dev.entangle.app.domain.ContextualReference
 import dev.entangle.app.domain.KnowledgeConcept
 import dev.entangle.app.domain.LibraryDocument
 import dev.entangle.app.domain.ReaderAnnotation
 import dev.entangle.app.domain.ReaderRelationship
+import dev.entangle.app.domain.ReferencePanelState
 import dev.entangle.app.domain.SourcePassage
 import dev.entangle.app.domain.TtsState
 import dev.entangle.app.features.references.ReferencePanel
@@ -153,6 +155,14 @@ fun ReaderWorkspace(
         loadDocumentPreview(doc, pageIndex, targetWidth = width)
     },
     onHydrateBook: (LibraryDocument) -> Unit = {},
+    onConnectionFeedbackReason: ((String, ConnectionFeedback, String) -> Unit)? = null,
+    onDismissConnectionResult: ((String) -> Unit)? = null,
+    onStatementOpened: ((ContextualReference, Int, Int) -> Unit)? = null,
+    onConnectionResultsRendered: ((ReferencePanelState, List<ContextualReference>) -> Unit)? = null,
+    onConnectionResultImpressed: ((ContextualReference, Int, Float, Long) -> Unit)? = null,
+    onSelectDictionarySense: (Int) -> Unit = {},
+    onDictionarySenseFeedback: (Int, String) -> Unit = { _, _ -> },
+    onReaderSwitched: (String, String, LibraryDocument) -> Unit = { _, _, _ -> },
 ) {
     val document = state.selectedDocument
     var dialog by rememberSaveable(document?.id) { mutableStateOf<String?>(null) }
@@ -278,7 +288,13 @@ fun ReaderWorkspace(
                                     text = { Text(if (showPageImage) "Read as text" else "Original PDF page") },
                                     onClick = {
                                         menu = false
-                                        showLocalPdfImage = !showLocalPdfImage
+                                        val nextPdf = !showLocalPdfImage
+                                        onReaderSwitched(
+                                            if (showLocalPdfImage) "pdf_original" else "pdf_text",
+                                            if (nextPdf) "pdf_original" else "pdf_text",
+                                            document,
+                                        )
+                                        showLocalPdfImage = nextPdf
                                     },
                                     modifier = Modifier.testTag("toggleReaderView"),
                                 )
@@ -311,7 +327,13 @@ fun ReaderWorkspace(
                                     text = { Text(if (htmlFormatted) "Read indexed passages" else "Formatted HTML") },
                                     onClick = {
                                         menu = false
-                                        htmlFormatted = !htmlFormatted
+                                        val nextHtml = !htmlFormatted
+                                        onReaderSwitched(
+                                            if (htmlFormatted) "html_formatted" else "indexed_text",
+                                            if (nextHtml) "html_formatted" else "indexed_text",
+                                            document,
+                                        )
+                                        htmlFormatted = nextHtml
                                     },
                                 )
                             }
@@ -594,16 +616,27 @@ fun ReaderWorkspace(
                         onFeedback = onConnectionFeedback,
                         onSelectGroup = onSelectReferenceGroup,
                         onSaveTrail = onSaveResearchTrail,
+                        onFeedbackReason = onConnectionFeedbackReason,
+                        onDismissResult = onDismissConnectionResult,
+                        onStatementOpened = onStatementOpened,
+                        onResultsRendered = onConnectionResultsRendered,
+                        onResultImpressed = onConnectionResultImpressed,
                     )
                 }
             }
         }
     }
     state.wordLookup?.let { lookup ->
-        WordLookupSheet(lookup, onDismissWord) { source ->
-            onDismissWord()
-            onReadReference(source)
-        }
+        WordLookupSheet(
+            state = lookup,
+            onDismiss = onDismissWord,
+            onRead = { source ->
+                onDismissWord()
+                onReadReference(source)
+            },
+            onSelectSense = onSelectDictionarySense,
+            onSenseFeedback = onDictionarySenseFeedback,
+        )
     }
     when (dialog) {
         "books" ->

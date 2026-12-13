@@ -32,6 +32,17 @@ pub trait SemanticVectorRetriever {
     ) -> Result<Vec<(i64, f64)>, CoreError>;
 }
 
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct VectorSearchProfile {
+    pub mode: Option<SemanticRetrievalMode>,
+    pub total_vectors: usize,
+    pub candidate_pool_size: usize,
+    pub binary_candidates_selected: usize,
+    pub binary_scan_ms: f64,
+    pub int8_rerank_ms: f64,
+    pub used_hybrid_index: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SemanticRetrievalMode {
     /// Reference and fallback: exact FP32 scan over SQLite `semantic_vectors`.
@@ -42,6 +53,18 @@ pub enum SemanticRetrievalMode {
     Int8Exact,
     /// Full-scan 1-bit binary only (for benchmarking and diagnostics).
     BinaryOnly,
+}
+
+impl SemanticRetrievalMode {
+    /// Stable canonical telemetry identifier for retrieval mode comparisons.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Fp32Exact => "FP32_EXACT",
+            Self::HybridBinaryInt8 => "HYBRID_BINARY_INT8",
+            Self::Int8Exact => "INT8_EXACT",
+            Self::BinaryOnly => "BINARY_ONLY",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -621,6 +644,31 @@ impl HybridVectorIndex {
         threshold: f32,
         cancel: Option<&AtomicBool>,
     ) -> Result<Vec<(i64, f64)>, CoreError> {
+        self.search_by_vector_profiled(
+            query_fp32,
+            exclude_passage_rowid,
+            exclude_doc_id,
+            config,
+            limit,
+            threshold,
+            cancel,
+            None,
+        )
+    }
+
+    /// Profiled hybrid vector search capturing binary scan and INT8 rerank timings.
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_by_vector_profiled(
+        &self,
+        query_fp32: &[f32],
+        exclude_passage_rowid: Option<i64>,
+        exclude_doc_id: Option<&str>,
+        config: &SemanticRetrievalConfig,
+        limit: usize,
+        threshold: f32,
+        cancel: Option<&AtomicBool>,
+        mut profile: Option<&mut VectorSearchProfile>,
+    ) -> Result<Vec<(i64, f64)>, CoreError> {
         let dims = self.manifest.dimensions as usize;
         if query_fp32.len() != dims || query_fp32.iter().any(|v| !v.is_finite()) {
             return Err(CoreError::Validation(
@@ -628,6 +676,12 @@ impl HybridVectorIndex {
             ));
         }
         let n = self.manifest.vector_count;
+        if let Some(p) = profile.as_deref_mut() {
+            p.mode = Some(config.mode);
+            p.total_vectors = n;
+            p.candidate_pool_size = config.candidate_pool_size;
+            p.used_hybrid_index = true;
+        }
         if n == 0 || limit == 0 {
             return Ok(Vec::new());
         }
@@ -637,6 +691,7 @@ impl HybridVectorIndex {
         match config.mode {
             SemanticRetrievalMode::HybridBinaryInt8 => {
                 let pool_k = config.candidate_pool_size.max(limit).max(1);
+                let stage1_t = profile.is_some().then(std::time::Instant::now);
                 let qb = quantize_1bit(query_fp32)?;
                 let (qi, q_scale) = quantize_int8(query_fp32)?;
                 let b1_stride = stride_1bit(dims);
@@ -678,7 +733,14 @@ impl HybridVectorIndex {
                 // Sort candidates by vec_idx ascending for sequential mmap page access during rerank.
                 let mut candidates: Vec<usize> = cand_heap.into_iter().map(|c| c.vec_idx).collect();
                 candidates.sort_unstable();
+                if let Some(p) = profile.as_deref_mut() {
+                    p.binary_scan_ms =
+                        stage1_t.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1_000.0);
+                    p.candidate_pool_size = pool_k;
+                    p.binary_candidates_selected = candidates.len();
+                }
 
+                let stage2_t = profile.is_some().then(std::time::Instant::now);
                 let mut top_heap: BinaryHeap<FloatCand> = BinaryHeap::with_capacity(limit + 1);
                 let thresh_f64 = f64::from(threshold);
                 for (step, &vec_idx) in candidates.iter().enumerate() {
@@ -713,12 +775,17 @@ impl HybridVectorIndex {
                         .total_cmp(&a.score)
                         .then_with(|| a.vec_idx.cmp(&b.vec_idx))
                 });
+                if let Some(p) = profile.as_deref_mut() {
+                    p.int8_rerank_ms =
+                        stage2_t.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1_000.0);
+                }
                 Ok(ranked
                     .into_iter()
                     .map(|c| (self.rowid_at(c.vec_idx), c.score))
                     .collect())
             }
             SemanticRetrievalMode::Int8Exact => {
+                let stage_t = profile.is_some().then(std::time::Instant::now);
                 let (qi, q_scale) = quantize_int8(query_fp32)?;
                 let i8_stride = stride_int8(dims);
                 let thresh_f64 = f64::from(threshold);
@@ -760,12 +827,16 @@ impl HybridVectorIndex {
                         .total_cmp(&a.score)
                         .then_with(|| a.vec_idx.cmp(&b.vec_idx))
                 });
+                if let Some(p) = profile.as_deref_mut() {
+                    p.int8_rerank_ms = stage_t.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1_000.0);
+                }
                 Ok(ranked
                     .into_iter()
                     .map(|c| (self.rowid_at(c.vec_idx), c.score))
                     .collect())
             }
             SemanticRetrievalMode::BinaryOnly => {
+                let stage_t = profile.is_some().then(std::time::Instant::now);
                 let qb = quantize_1bit(query_fp32)?;
                 let b1_stride = stride_1bit(dims);
                 let mut top_heap: BinaryHeap<IntCand> = BinaryHeap::with_capacity(limit + 1);
@@ -809,6 +880,10 @@ impl HybridVectorIndex {
                         .cmp(&a.score)
                         .then_with(|| a.vec_idx.cmp(&b.vec_idx))
                 });
+                if let Some(p) = profile {
+                    p.binary_scan_ms = stage_t.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1_000.0);
+                    p.binary_candidates_selected = ranked.len();
+                }
                 Ok(ranked
                     .into_iter()
                     .map(|c| {

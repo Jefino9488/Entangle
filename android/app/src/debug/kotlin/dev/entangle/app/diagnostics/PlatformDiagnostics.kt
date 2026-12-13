@@ -13,13 +13,14 @@ import dev.entangle.app.domain.ContextualReference
 import dev.entangle.app.domain.GroupedReferences
 import dev.entangle.app.domain.LibraryDocument
 import dev.entangle.app.domain.SourcePassage
+import dev.entangle.app.telemetry.EntangleTelemetry
+import dev.entangle.app.telemetry.TelemetryRedactor
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.time.Instant
-import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 
@@ -101,20 +102,20 @@ internal object PlatformDiagnostics {
 
     fun recordDocumentOpened(document: LibraryDocument) {
         val now = SystemClock.elapsedRealtime()
-        val prevTitle = lastDocumentTitle
+        val prevDocRef = lastDocumentTitle
         val prevDwellMs = if (lastDocumentEnterMs > 0L) now - lastDocumentEnterMs else 0L
         lastDocumentEnterMs = now
-        lastDocumentTitle = document.title
+        val docRef = TelemetryRedactor.documentRef(document.id)
+        lastDocumentTitle = docRef
         incrementCounter("documentsOpened")
         appendEvent(
             "document_opened",
             JSONObject()
-                .put("documentId", document.id)
-                .put("documentTitle", document.title)
+                .put("documentRef", docRef)
                 .put("mediaType", document.mediaType)
                 .put("pageIndex", document.pageIndex)
                 .put("indexedPassages", document.indexedPassages)
-                .put("previousDocumentTitle", prevTitle)
+                .put("previousDocumentRef", prevDocRef)
                 .put("previousDwellMs", prevDwellMs),
         )
     }
@@ -127,8 +128,7 @@ internal object PlatformDiagnostics {
         appendEvent(
             "page_changed",
             JSONObject()
-                .put("documentId", document.id)
-                .put("documentTitle", document.title)
+                .put("documentRef", TelemetryRedactor.documentRef(document.id))
                 .put("fromPageIndex", document.pageIndex)
                 .put("toPageIndex", newPageIndex),
         )
@@ -139,21 +139,18 @@ internal object PlatformDiagnostics {
         domainProfile: String?,
         otherBooksOnly: Boolean,
     ): String {
-        val interactionId = "tap-${UUID.randomUUID().toString().take(12)}"
+        val interactionId = EntangleTelemetry.newRetrievalRequestId()
         incrementCounter("passagesDoubleTapped")
         appendEvent(
             "passage_double_tapped",
             JSONObject()
                 .put("interactionId", interactionId)
-                .put("sourcePassageId", passage.id)
-                .put("sourceDocumentId", passage.documentId)
-                .put("sourceDocumentTitle", passage.documentTitle)
+                .put("sourcePassageRef", TelemetryRedactor.passageRef(passage.id))
+                .put("sourceDocumentRef", TelemetryRedactor.documentRef(passage.documentId))
                 .put("pageNumber", passage.pageNumber)
                 .put("ordinal", passage.ordinal)
-                .put("section", passage.section)
-                .put("domainProfile", domainProfile)
-                .put("otherBooksOnly", otherBooksOnly)
-                .put("sourceExcerpt", passage.text.trim().take(1200)),
+                .put("domainProfile", TelemetryRedactor.sanitizeCategoryLabel(domainProfile))
+                .put("otherBooksOnly", otherBooksOnly),
         )
         return interactionId
     }
@@ -168,23 +165,23 @@ internal object PlatformDiagnostics {
         incrementCounter("totalConnectionsShown", references.size)
         val candidatesJson = JSONArray()
         references.take(25).forEachIndexed { idx, ref ->
+            val connId = ref.resolvedConnectionId(passage.id)
+            val stmtId = ref.resolvedStatementId(connId, idx + 1)
             val obj =
                 JSONObject()
                     .put("rank", idx + 1)
-                    .put("referenceId", ref.id)
-                    .put("targetDocumentId", ref.location.documentId)
-                    .put("targetDocumentTitle", ref.documentTitle)
+                    .put("connectionId", connId)
+                    .put("statementId", stmtId)
+                    .put("targetDocumentRef", TelemetryRedactor.documentRef(ref.location.documentId))
                     .put("targetPageNumber", ref.location.pageNumber)
                     .put("targetOrdinal", ref.location.passageOrdinal)
-                    .put("targetSection", ref.location.section)
                     .put("channel", ref.discoveryChannel)
                     .put("relationshipType", ref.relationshipType)
                     .put("verificationStatus", ref.verificationStatus)
                     .put("epistemicStatus", ref.epistemicStatus)
                     .put("score", ref.score)
                     .put("feedback", ref.feedback?.name)
-                    .put("explanation", ref.explanation)
-                    .put("excerpt", ref.excerpt.trim().take(800))
+                    .put("feedbackReason", ref.feedbackReason)
             ref.scoreBreakdown?.let { sb ->
                 obj.put(
                     "scoreBreakdown",
@@ -198,20 +195,16 @@ internal object PlatformDiagnostics {
             }
             candidatesJson.put(obj)
         }
-        val conceptsJson = JSONArray()
-        grouped?.sourceConcepts?.forEach { c ->
-            conceptsJson.put(JSONObject().put("id", c.id).put("label", c.label))
-        }
         appendEvent(
             "connections_shown",
             JSONObject()
                 .put("interactionId", interactionId)
-                .put("sourcePassageId", passage.id)
-                .put("sourceDocumentTitle", passage.documentTitle)
+                .put("sourcePassageRef", TelemetryRedactor.passageRef(passage.id))
+                .put("sourceDocumentRef", TelemetryRedactor.documentRef(passage.documentId))
                 .put("sourcePageNumber", passage.pageNumber)
                 .put("retrievalMillis", retrievalMillis)
                 .put("shownCount", references.size)
-                .put("sourceConcepts", conceptsJson)
+                .put("sourceConceptCount", grouped?.sourceConcepts?.size ?: 0)
                 .put("candidates", candidatesJson),
         )
     }
@@ -224,21 +217,20 @@ internal object PlatformDiagnostics {
         rankIndex: Int,
     ) {
         incrementCounter("connectionsClicked")
+        val connId = sourcePassage?.let { reference.resolvedConnectionId(it.id) } ?: reference.connectionId
         appendEvent(
             "connection_clicked",
             JSONObject()
                 .put("interactionId", interactionId)
-                .put("sourcePassageId", sourcePassage?.id)
+                .put("connectionId", connId)
+                .put("sourcePassageRef", TelemetryRedactor.passageRef(sourcePassage?.id))
                 .put("groupTab", group.name)
                 .put("rank", if (rankIndex >= 0) rankIndex + 1 else null)
-                .put("selectedReferenceId", reference.id)
-                .put("targetDocumentId", reference.location.documentId)
-                .put("targetDocumentTitle", reference.documentTitle)
+                .put("targetDocumentRef", TelemetryRedactor.documentRef(reference.location.documentId))
                 .put("targetPageNumber", reference.location.pageNumber)
                 .put("relationshipType", reference.relationshipType)
                 .put("channel", reference.discoveryChannel)
-                .put("score", reference.score)
-                .put("excerpt", reference.excerpt.trim().take(600)),
+                .put("score", reference.score),
         )
     }
 
@@ -250,23 +242,26 @@ internal object PlatformDiagnostics {
         viewer: String,
     ) {
         incrementCounter("connectedPassagesOpened")
+        val connId =
+            if (sourcePassage != null && reference != null) {
+                reference.resolvedConnectionId(sourcePassage.id)
+            } else {
+                reference?.connectionId
+            }
         appendEvent(
             "connected_passage_opened",
             JSONObject()
                 .put("interactionId", interactionId)
                 .put("viewer", viewer)
-                .put("sourcePassageId", sourcePassage?.id)
-                .put("sourceDocumentTitle", sourcePassage?.documentTitle)
+                .put("connectionId", connId)
+                .put("sourcePassageRef", TelemetryRedactor.passageRef(sourcePassage?.id))
+                .put("sourceDocumentRef", TelemetryRedactor.documentRef(sourcePassage?.documentId))
                 .put("sourcePageNumber", sourcePassage?.pageNumber)
-                .put("referenceId", reference?.id)
                 .put("relationshipType", reference?.relationshipType)
                 .put("score", reference?.score)
-                .put("openedPassageId", openedPassage.id)
-                .put("openedDocumentId", openedPassage.documentId)
-                .put("openedDocumentTitle", openedPassage.documentTitle)
-                .put("openedPageNumber", openedPassage.pageNumber)
-                .put("openedSection", openedPassage.section)
-                .put("openedExcerpt", openedPassage.text.trim().take(800)),
+                .put("openedPassageRef", TelemetryRedactor.passageRef(openedPassage.id))
+                .put("openedDocumentRef", TelemetryRedactor.documentRef(openedPassage.documentId))
+                .put("openedPageNumber", openedPassage.pageNumber),
         )
     }
 
@@ -277,8 +272,8 @@ internal object PlatformDiagnostics {
         appendEvent(
             "connected_passage_closed",
             JSONObject()
-                .put("openedPassageId", openedPassage?.id)
-                .put("openedDocumentTitle", openedPassage?.documentTitle)
+                .put("openedPassageRef", TelemetryRedactor.passageRef(openedPassage?.id))
+                .put("openedDocumentRef", TelemetryRedactor.documentRef(openedPassage?.documentId))
                 .put("openedPageNumber", openedPassage?.pageNumber)
                 .put("dwellMillis", dwellMillis)
                 .put("dwellSeconds", "%.1f".format(dwellMillis / 1000.0).toDouble()),
@@ -296,23 +291,22 @@ internal object PlatformDiagnostics {
             ConnectionFeedback.UNHELPFUL -> incrementCounter("thumbsDownCount")
             null -> Unit
         }
+        val connId = targetReference.resolvedConnectionId(sourcePassage.id)
         appendEvent(
             "connection_feedback",
             JSONObject()
                 .put("interactionId", interactionId)
+                .put("connectionId", connId)
                 .put("vote", feedback?.name ?: "CLEARED")
-                .put("sourcePassageId", sourcePassage.id)
-                .put("sourceDocumentTitle", sourcePassage.documentTitle)
+                .put("feedbackReason", targetReference.feedbackReason)
+                .put("sourcePassageRef", TelemetryRedactor.passageRef(sourcePassage.id))
+                .put("sourceDocumentRef", TelemetryRedactor.documentRef(sourcePassage.documentId))
                 .put("sourcePageNumber", sourcePassage.pageNumber)
-                .put("sourceExcerpt", sourcePassage.text.trim().take(800))
-                .put("targetReferenceId", targetReference.id)
-                .put("targetDocumentTitle", targetReference.documentTitle)
+                .put("targetDocumentRef", TelemetryRedactor.documentRef(targetReference.location.documentId))
                 .put("targetPageNumber", targetReference.location.pageNumber)
                 .put("relationshipType", targetReference.relationshipType)
                 .put("channel", targetReference.discoveryChannel)
-                .put("score", targetReference.score)
-                .put("explanation", targetReference.explanation)
-                .put("targetExcerpt", targetReference.excerpt.trim().take(800)),
+                .put("score", targetReference.score),
         )
     }
 
@@ -324,10 +318,10 @@ internal object PlatformDiagnostics {
         appendEvent(
             "word_lookup",
             JSONObject()
-                .put("documentId", document.id)
-                .put("documentTitle", document.title)
+                .put("documentRef", TelemetryRedactor.documentRef(document.id))
                 .put("pageIndex", document.pageIndex)
-                .put("term", term)
+                .put("termRef", TelemetryRedactor.dictionaryTermRef(term))
+                .put("termCategory", TelemetryRedactor.normalizeTermCategory(term))
                 .put("crossBookMatches", citationsCount),
         )
     }
@@ -341,10 +335,10 @@ internal object PlatformDiagnostics {
         appendEvent(
             "assistant_query",
             JSONObject()
-                .put("query", query.take(400))
+                .put("queryLength", query.length)
                 .put("method", method)
                 .put("sourcesCount", sourcesCount)
-                .put("answerPreview", answerPreview.take(400)),
+                .put("answerLength", answerPreview.length),
         )
     }
 
@@ -356,7 +350,7 @@ internal object PlatformDiagnostics {
             "app_error",
             JSONObject()
                 .put("area", area)
-                .put("message", message.take(600)),
+                .put("message", TelemetryRedactor.redactString(message).take(240)),
         )
     }
 
@@ -401,17 +395,15 @@ internal object PlatformDiagnostics {
                                             .put(
                                                 "sourcePassage",
                                                 JSONObject()
-                                                    .put("passageId", event.optString("sourcePassageId"))
-                                                    .put("documentTitle", event.optString("sourceDocumentTitle"))
-                                                    .put("pageNumber", event.opt("pageNumber"))
-                                                    .put("section", event.opt("section"))
-                                                    .put("excerpt", event.optString("sourceExcerpt")),
+                                                    .put("passageRef", event.optString("sourcePassageRef"))
+                                                    .put("documentRef", event.optString("sourceDocumentRef"))
+                                                    .put("pageNumber", event.opt("pageNumber")),
                                             )
                                     }
                                     "connections_shown" -> {
                                         caseObj
                                             .put("retrievalMillis", event.optLong("retrievalMillis"))
-                                            .put("sourceConcepts", event.optJSONArray("sourceConcepts"))
+                                            .put("sourceConceptCount", event.optInt("sourceConceptCount"))
                                             .put("shownConnections", event.optJSONArray("candidates") ?: JSONArray())
                                     }
                                     "connection_clicked" -> {
@@ -419,8 +411,8 @@ internal object PlatformDiagnostics {
                                             JSONObject()
                                                 .put("rank", event.opt("rank"))
                                                 .put("groupTab", event.optString("groupTab"))
-                                                .put("referenceId", event.optString("selectedReferenceId"))
-                                                .put("targetDocumentTitle", event.optString("targetDocumentTitle"))
+                                                .put("connectionId", event.optString("connectionId"))
+                                                .put("targetDocumentRef", event.optString("targetDocumentRef"))
                                                 .put("targetPageNumber", event.opt("targetPageNumber"))
                                                 .put("relationshipType", event.opt("relationshipType"))
                                                 .put("score", event.optDouble("score")),
@@ -430,26 +422,25 @@ internal object PlatformDiagnostics {
                                         caseObj.getJSONArray("openedTargets").put(
                                             JSONObject()
                                                 .put("viewer", event.optString("viewer"))
-                                                .put("openedPassageId", event.optString("openedPassageId"))
-                                                .put("openedDocumentTitle", event.optString("openedDocumentTitle"))
+                                                .put("connectionId", event.optString("connectionId"))
+                                                .put("openedPassageRef", event.optString("openedPassageRef"))
+                                                .put("openedDocumentRef", event.optString("openedDocumentRef"))
                                                 .put("openedPageNumber", event.opt("openedPageNumber"))
                                                 .put("relationshipType", event.opt("relationshipType"))
-                                                .put("score", event.opt("score"))
-                                                .put("excerpt", event.optString("openedExcerpt")),
+                                                .put("score", event.opt("score")),
                                         )
                                     }
                                     "connection_feedback" -> {
                                         caseObj.getJSONArray("feedbackGiven").put(
                                             JSONObject()
                                                 .put("vote", event.optString("vote"))
-                                                .put("targetReferenceId", event.optString("targetReferenceId"))
-                                                .put("targetDocumentTitle", event.optString("targetDocumentTitle"))
+                                                .put("feedbackReason", event.opt("feedbackReason"))
+                                                .put("connectionId", event.optString("connectionId"))
+                                                .put("targetDocumentRef", event.optString("targetDocumentRef"))
                                                 .put("targetPageNumber", event.opt("targetPageNumber"))
                                                 .put("relationshipType", event.opt("relationshipType"))
                                                 .put("channel", event.optString("channel"))
-                                                .put("score", event.optDouble("score"))
-                                                .put("explanation", event.optString("explanation"))
-                                                .put("targetExcerpt", event.optString("targetExcerpt")),
+                                                .put("score", event.optDouble("score")),
                                         )
                                     }
                                 }
@@ -515,6 +506,7 @@ internal object PlatformDiagnostics {
 
     fun clearLogs(context: Context) {
         val ctx = context.applicationContext
+        EntangleTelemetry.clearLocalData()
         io.execute {
             logFile(ctx).delete()
             ctx
@@ -549,9 +541,11 @@ internal object PlatformDiagnostics {
         type: String,
         payload: JSONObject,
     ) {
+        if (EntangleTelemetry.isInitialized() && !EntangleTelemetry.isTelemetryEnabled()) return
         val ctx = appContext ?: return
         val record =
             payload
+                .put("schema_version", dev.entangle.app.telemetry.TelemetrySchema.SCHEMA_VERSION)
                 .put("timestamp", Instant.now().toString())
                 .put("type", type)
                 .toString()
@@ -591,11 +585,11 @@ internal object PlatformDiagnostics {
                             val ts = obj.optString("timestamp").substringAfter('T').substringBefore('.')
                             val t = obj.optString("type")
                             val detail =
-                                obj.optString("sourceDocumentTitle").ifBlank {
-                                    obj.optString("documentTitle").ifBlank {
-                                        obj.optString("targetDocumentTitle").ifBlank {
-                                            obj.optString("term").ifBlank {
-                                                obj.optString("query")
+                                obj.optString("sourceDocumentRef").ifBlank {
+                                    obj.optString("documentRef").ifBlank {
+                                        obj.optString("targetDocumentRef").ifBlank {
+                                            obj.optString("termRef").ifBlank {
+                                                obj.optString("area")
                                             }
                                         }
                                     }

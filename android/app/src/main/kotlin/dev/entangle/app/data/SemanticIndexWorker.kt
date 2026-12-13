@@ -4,6 +4,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.ServiceInfo
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
@@ -14,6 +15,7 @@ import androidx.work.WorkerParameters
 import androidx.work.await
 import androidx.work.workDataOf
 import dev.entangle.app.R
+import dev.entangle.app.telemetry.EntangleTelemetry
 import kotlinx.coroutines.CancellationException
 import uniffi.entangle_android.EngineException
 import uniffi.entangle_android.SemanticProgressRecord
@@ -25,6 +27,9 @@ class SemanticIndexWorker(
     override suspend fun doWork(): Result {
         val fingerprint = inputData.getString(FINGERPRINT) ?: return Result.failure()
         val repository = LocalLibraryRepository(applicationContext)
+        val telemetry = EntangleTelemetry.clientOrNull()
+        val activeMode = EntangleTelemetry.activeRetrievalMode()
+        val startedMs = SystemClock.elapsedRealtime()
         return try {
             val progress = repository.semanticProgress()
             val model = progress.model
@@ -37,6 +42,31 @@ class SemanticIndexWorker(
                 setProgress(workDataOf("embedded" to update.embeddedPassages.toLong(), "total" to update.totalPassages.toLong()))
                 setForeground(notification(update))
             }
+            val finalProgress = repository.semanticProgress()
+            val indexDurationMs = (SystemClock.elapsedRealtime() - startedMs).toDouble()
+            val validateStartMs = SystemClock.elapsedRealtime()
+            val sidecarStatus = runCatching { repository.validateHybridSemanticIndex() }.getOrNull()
+            val validateMs = (SystemClock.elapsedRealtime() - validateStartMs).toDouble()
+            telemetry?.onSemanticIndexGenerated(
+                retrievalMode = activeMode,
+                embeddedPassages = finalProgress.embeddedPassages.toInt(),
+                totalPassages = finalProgress.totalPassages.toInt(),
+                durationMs = indexDurationMs,
+                vectorCount = sidecarStatus?.vectorCount?.toLong() ?: finalProgress.embeddedPassages.toLong(),
+                documentCount = sidecarStatus?.documentCount?.toInt() ?: 0,
+                success = true,
+            )
+            if (activeMode != "FP32_EXACT" || sidecarStatus != null) {
+                telemetry?.onSemanticSidecarValidated(
+                    valid = sidecarStatus != null,
+                    retrievalMode = activeMode,
+                    vectorCount = sidecarStatus?.vectorCount?.toLong() ?: 0L,
+                    documentCount = sidecarStatus?.documentCount?.toInt() ?: 0,
+                    dimensions = sidecarStatus?.dimensions?.toInt() ?: 0,
+                    durationMs = validateMs,
+                    failureCategory = if (sidecarStatus == null) "sidecar_missing_or_corrupt" else null,
+                )
+            }
             Result.success()
         } catch (error: CancellationException) {
             throw error
@@ -46,6 +76,18 @@ class SemanticIndexWorker(
         } catch (error: Exception) {
             val message = (error.message ?: "Semantic indexing failed").take(1024)
             repository.recordSemanticIndexError(fingerprint, message)
+            val totalMs = (SystemClock.elapsedRealtime() - startedMs).toDouble()
+            telemetry?.onSemanticIndexGenerated(
+                retrievalMode = activeMode,
+                embeddedPassages = 0,
+                totalPassages = 0,
+                durationMs = totalMs,
+                vectorCount = 0L,
+                documentCount = 0,
+                success = false,
+                failureCategory = error.javaClass.simpleName,
+            )
+            telemetry?.recordError("semantic_index", error)
             Result.failure(workDataOf("error" to message))
         }
     }

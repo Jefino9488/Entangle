@@ -25,8 +25,8 @@ pub use vault::VaultRestoreReport;
 pub use vector_index::{
     quantize_1bit, quantize_int8, reconstruct_int8, score_1bit, score_int8, stride_1bit,
     stride_int8, HybridIndexManifest, HybridIndexStats, HybridVectorIndex, SemanticRetrievalConfig,
-    SemanticRetrievalMode, SemanticVectorRetriever, DEFAULT_CANDIDATE_POOL_SIZE,
-    HYBRID_INDEX_FORMAT_VERSION,
+    SemanticRetrievalMode, SemanticVectorRetriever, VectorSearchProfile,
+    DEFAULT_CANDIDATE_POOL_SIZE, HYBRID_INDEX_FORMAT_VERSION,
 };
 
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, TransactionBehavior};

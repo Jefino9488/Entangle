@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
@@ -39,6 +41,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -46,8 +49,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -61,9 +66,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.work.WorkInfo
+import dev.entangle.app.BuildConfig
 import dev.entangle.app.core.AppState
 import dev.entangle.app.core.EntangleViewModel
 import dev.entangle.app.diagnostics.DebugDiagnosticsSettingsSection
+import dev.entangle.app.telemetry.TelemetrySchema
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -75,9 +85,39 @@ internal fun SettingsScreen(
 ) {
     val settings = state.readingSettings
     val haptics = rememberEntangleHaptics(settings.hapticsEnabled)
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var activeSheet by rememberSaveable { mutableStateOf<String?>(null) }
     var removingCatId by rememberSaveable { mutableStateOf<String?>(null) }
     var cacheNotice by rememberSaveable { mutableStateOf<String?>(null) }
+    var telemetryNotice by rememberSaveable { mutableStateOf<String?>(null) }
+    var testerAliasInput by rememberSaveable(state.telemetryStatus?.testerAlias) {
+        mutableStateOf(state.telemetryStatus?.testerAlias ?: BuildConfig.TELEMETRY_TESTER_ALIAS)
+    }
+
+    LaunchedEffect(activeSheet) {
+        if (activeSheet == "privacy") {
+            viewModel.refreshTelemetryStatus()
+        }
+    }
+
+    val feedbackExportLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+            if (uri != null) {
+                scope.launch {
+                    val saved =
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                val json = viewModel.exportFeedbackEvaluationJson()
+                                context.contentResolver.openOutputStream(uri)?.use { out ->
+                                    out.write(json.toByteArray(Charsets.UTF_8))
+                                }
+                            }.isSuccess
+                        }
+                    telemetryNotice = if (saved) "Saved evaluation feedback JSON (no source text)." else "Could not write feedback export."
+                }
+            }
+        }
 
     val terminologyPicker =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -292,6 +332,27 @@ internal fun SettingsScreen(
                     }
                     HorizontalDivider()
                     SemanticIndexSettings(state, viewModel)
+                    HorizontalDivider()
+                    Text("Semantic Retrieval Mode", style = MaterialTheme.typography.titleSmall)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(
+                            listOf(
+                                "FP32_EXACT" to "FP32 Exact",
+                                "HYBRID_BINARY_INT8" to "Hybrid Binary + INT8",
+                            ),
+                            key = { it.first },
+                        ) { (mode, label) ->
+                            FilterChip(
+                                selected = settings.semanticRetrievalMode == mode,
+                                onClick = {
+                                    haptics.tap()
+                                    viewModel.setSemanticRetrievalMode(mode)
+                                },
+                                label = { Text(label) },
+                                modifier = Modifier.testTag("retrievalMode-$mode"),
+                            )
+                        }
+                    }
                     val weights = state.retrievalWeights
                     Text(
                         "Hybrid ranking · L ${"%.2f".format(weights.lexicalWeight)} · " +
@@ -315,6 +376,154 @@ internal fun SettingsScreen(
                         valueRange =
                             0f..1f,
                     )
+                }
+            }
+        }
+
+        "privacy" -> {
+            val status = state.telemetryStatus
+            val telemetryEnabled = status?.telemetryEnabled ?: BuildConfig.TELEMETRY_DEFAULT_ENABLED
+            ModalBottomSheet(
+                onDismissRequest = { activeSheet = null },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            ) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 660.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text("Privacy & Diagnostics", style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        if (BuildConfig.DEBUG) {
+                            "Debug build: anonymous telemetry starts enabled to evaluate cross-book connections and troubleshoot Drive/PDF errors. You can turn it off anytime."
+                        } else {
+                            "Release build: telemetry is disabled by default unless you explicitly opt in below."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        "Never collected: book text, excerpts, document filenames, file paths, emails, Google accounts, advertising IDs, or OAuth tokens.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Share anonymous diagnostics", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "Connection relevance feedback, latency, dictionary stats, and Drive/PDF failure categories.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = telemetryEnabled,
+                            onCheckedChange = {
+                                haptics.tap()
+                                viewModel.setTelemetryEnabled(it)
+                                telemetryNotice = if (it) "Diagnostics collection enabled." else "Diagnostics collection paused."
+                            },
+                            modifier = Modifier.testTag("telemetryOptInSwitch"),
+                        )
+                    }
+                    status?.let { s ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("Install ID: ${s.installId}", style = MaterialTheme.typography.labelSmall)
+                                Text(
+                                    "Tester alias: ${s.testerAlias} · Mode: ${s.activeRetrievalMode}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    "Queued events: ${s.queuedEventCount} · Rated connections: ${s.feedbackRecordCount} · PostHog SDK: ${if (s.sdkConfigured) "connected" else "local queue only"}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                s.lastFlushError?.let { err ->
+                                    Text(
+                                        "Last sync note: $err",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (BuildConfig.DEBUG) {
+                        Text("Debug tester alias", style = MaterialTheme.typography.titleSmall)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(TelemetrySchema.TESTER_ALIAS_PRESETS, key = { it }) { preset ->
+                                FilterChip(
+                                    selected = (status?.testerAlias ?: testerAliasInput) == preset,
+                                    onClick = {
+                                        testerAliasInput = preset
+                                        viewModel.setTesterAlias(preset)
+                                        telemetryNotice = "Tester alias set to $preset"
+                                    },
+                                    label = { Text(preset) },
+                                    modifier = Modifier.testTag("testerAliasChip-$preset"),
+                                )
+                            }
+                        }
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedTextField(
+                                value = testerAliasInput,
+                                onValueChange = { testerAliasInput = it },
+                                label = { Text("Custom tester alias") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f).testTag("customTesterAliasInput"),
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.setTesterAlias(testerAliasInput)
+                                    telemetryNotice = "Tester alias updated."
+                                },
+                                modifier = Modifier.testTag("applyTesterAliasButton"),
+                            ) { Text("Apply") }
+                        }
+                    }
+                    telemetryNotice?.let { msg ->
+                        Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                feedbackExportLauncher.launch("entangle-feedback-eval-${BuildConfig.VERSION_NAME}.json")
+                            },
+                            modifier = Modifier.weight(1f).testTag("exportFeedbackJsonButton"),
+                        ) { Text("Export Feedback JSON") }
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.flushTelemetryNow()
+                                telemetryNotice = "Requested telemetry sync."
+                            },
+                            enabled = telemetryEnabled,
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Sync Now") }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.clearTelemetryData()
+                            telemetryNotice = "Cleared local telemetry queue & feedback ledger."
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Clear Local Telemetry Data") }
                 }
             }
         }
@@ -503,6 +712,28 @@ internal fun SettingsScreen(
                         viewModel.clearAppCache()
                         cacheNotice = "Temporary cache cleared"
                     },
+                )
+            }
+        }
+
+        item {
+            val status = state.telemetryStatus
+            val enabled = status?.telemetryEnabled ?: BuildConfig.TELEMETRY_DEFAULT_ENABLED
+            SettingsGroup("PRIVACY & DIAGNOSTICS") {
+                SettingsRow(
+                    icon = Icons.Default.Lock,
+                    title = "Telemetry & Diagnostics",
+                    subtitle =
+                        if (enabled) {
+                            "Opted in · ${status?.testerAlias ?: BuildConfig.TELEMETRY_TESTER_ALIAS} · ${status?.queuedEventCount ?: 0} queued"
+                        } else {
+                            "Disabled · Anonymous diagnostics off by default"
+                        },
+                    onClick = {
+                        haptics.tap()
+                        activeSheet = "privacy"
+                    },
+                    tag = "telemetrySettingsRow",
                 )
             }
         }

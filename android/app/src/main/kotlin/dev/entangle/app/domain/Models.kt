@@ -103,6 +103,7 @@ data class ReadingSettings(
     val activeDomainId: String = "general",
     val aiOptInEnabled: Boolean = false,
     val hapticsEnabled: Boolean = true,
+    val semanticRetrievalMode: String = "FP32_EXACT",
 )
 
 data class SourcePassage(
@@ -201,7 +202,34 @@ data class ContextualReference(
     val conflictKind: String? = null,
     val modalityNote: String? = null,
     val scoreBreakdown: ScoreBreakdown? = null,
-)
+    val connectionId: String = "",
+    val statementId: String = "",
+    val feedbackReason: String? = null,
+    val rankIndex: Int = 0,
+) {
+    fun resolvedConnectionId(sourcePassageId: String): String =
+        connectionId.ifBlank {
+            dev.entangle.app.telemetry.TelemetryRedactor.connectionId(
+                sourcePassageId = sourcePassageId,
+                targetPassageId = id,
+                channel = discoveryChannel,
+                relationshipType = relationshipType,
+            )
+        }
+
+    fun resolvedStatementId(
+        resolvedConnId: String,
+        rank: Int,
+    ): String =
+        statementId.ifBlank {
+            dev.entangle.app.telemetry.TelemetryRedactor.statementId(
+                connectionId = resolvedConnId,
+                assertionIds = citations.map { "${it.passage.id}:${it.startOffset}-${it.endOffset}" },
+                relationshipType = relationshipType.orEmpty(),
+                rank = rank,
+            )
+        }
+}
 
 data class GroupedReferences(
     val sourcePassage: SourcePassage,
@@ -294,6 +322,9 @@ data class ReferencePanelState(
     val selectedGroup: ConnectionGroup = ConnectionGroup.ALL,
     val trailNotice: String? = null,
     val returnReader: BottomReaderState? = null,
+    val retrievalRequestId: String = "",
+    val retrievalMode: String = "FP32_EXACT",
+    val dismissedReferenceIds: Set<String> = emptySet(),
 ) {
     val canGoBack: Boolean get() = reading != null || selectedReferenceId != null || previous != null || returnReader != null
 
@@ -343,6 +374,13 @@ data class WordLookupState(
     val citations: List<SourcePassage> = emptyList(),
     val loading: Boolean = true,
     val notice: String? = null,
+    val lookupId: String = "",
+    val detectedDomain: String = "general",
+    val bookSubject: String = "Uncategorized",
+    val dictionaryProvider: String = "wordnet31_offline",
+    val onlineSource: Boolean = false,
+    val selectedSenseRank: Int? = null,
+    val senseFeedback: Map<Int, String> = emptyMap(),
 )
 
 interface ReferenceRepository {
@@ -351,6 +389,25 @@ interface ReferenceRepository {
         sourceDocumentId: String?,
     ): List<ContextualReference>
 }
+
+data class RetrievalTelemetryProfile(
+    val totalMs: Double,
+    val binaryScanMs: Double,
+    val int8RerankMs: Double,
+    val denseSemanticMs: Double,
+    val candidatePoolSize: Int,
+    val binaryCandidateCount: Int,
+    val semanticCandidateCount: Int,
+    val semanticMode: String,
+    val usedHybridIndex: Boolean,
+    val cacheHit: Boolean,
+    val channelDurationsMs: Map<String, Double>,
+)
+
+data class GroupedRetrievalOutcome(
+    val grouped: GroupedReferences,
+    val profile: RetrievalTelemetryProfile? = null,
+)
 
 interface PassageConnectionRepository {
     suspend fun passageRelations(
@@ -363,6 +420,12 @@ interface PassageConnectionRepository {
         otherBooksOnly: Boolean,
         limitPerGroup: Int = 8,
     ): GroupedReferences? = null
+
+    suspend fun groupedPassageRelationsProfiled(
+        id: String,
+        otherBooksOnly: Boolean,
+        limitPerGroup: Int = 8,
+    ): GroupedRetrievalOutcome? = groupedPassageRelations(id, otherBooksOnly, limitPerGroup)?.let { GroupedRetrievalOutcome(it, null) }
 
     suspend fun passageContext(id: String): List<SourcePassage>
 

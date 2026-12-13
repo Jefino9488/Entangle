@@ -28,6 +28,27 @@ val googleDriveEnabled =
         .orElse(providers.environmentVariable("ENTANGLE_GOOGLE_DRIVE_ENABLED"))
         .orElse(localProps.getProperty("ENTANGLE_GOOGLE_DRIVE_ENABLED", "false"))
         .map { it.toBooleanStrict() }
+
+val posthogApiKey =
+    providers
+        .gradleProperty("posthogApiKey")
+        .orElse(providers.environmentVariable("POSTHOG_API_KEY"))
+        .orElse(localProps.getProperty("POSTHOG_API_KEY", ""))
+
+val posthogHost =
+    providers
+        .gradleProperty("posthogHost")
+        .orElse(providers.environmentVariable("POSTHOG_HOST"))
+        .orElse(localProps.getProperty("POSTHOG_HOST", "https://us.i.posthog.com"))
+
+val telemetryTesterAlias =
+    providers
+        .gradleProperty("telemetryTesterAlias")
+        .orElse(providers.environmentVariable("ENTANGLE_TESTER_ALIAS"))
+        .orElse(localProps.getProperty("ENTANGLE_TESTER_ALIAS", "tester_01"))
+
+fun escapeBuildConfigString(raw: String): String = "\"${raw.replace("\\", "\\\\").replace("\"", "\\\"")}\""
+
 val resolvedVersionName =
     providers
         .gradleProperty("versionName")
@@ -75,7 +96,12 @@ android {
         versionCode = resolvedVersionCode
         versionName = resolvedVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        val resolvedPosthogHost = posthogHost.get().trim().ifBlank { "https://us.i.posthog.com" }
+        val resolvedTesterAlias = telemetryTesterAlias.get().trim().ifBlank { "tester_01" }
         buildConfigField("boolean", "GOOGLE_DRIVE_ENABLED", googleDriveEnabled.get().toString())
+        buildConfigField("String", "POSTHOG_API_KEY", escapeBuildConfigString(posthogApiKey.get().trim()))
+        buildConfigField("String", "POSTHOG_HOST", escapeBuildConfigString(resolvedPosthogHost))
+        buildConfigField("String", "TELEMETRY_TESTER_ALIAS", escapeBuildConfigString(resolvedTesterAlias))
         ndk { abiFilters += nativeAbis.get().split(",") }
     }
     signingConfigs {
@@ -92,8 +118,10 @@ android {
     buildTypes {
         debug {
             versionNameSuffix = "-debug"
+            buildConfigField("boolean", "TELEMETRY_DEFAULT_ENABLED", "true")
         }
         release {
+            buildConfigField("boolean", "TELEMETRY_DEFAULT_ENABLED", "false")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -183,6 +211,7 @@ dependencies {
     implementation("com.google.android.gms:play-services-auth:22.0.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("net.java.dev.jna:jna:5.17.0@aar")
+    implementation("com.posthog:posthog-android:4.3.4")
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation(composeBom)

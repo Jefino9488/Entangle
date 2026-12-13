@@ -12,8 +12,12 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -35,6 +39,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,6 +65,8 @@ import dev.entangle.app.domain.ReaderRelationship
 import dev.entangle.app.domain.ReferencePanelState
 import dev.entangle.app.domain.SourcePassage
 import dev.entangle.app.features.knowledge.ReaderRelationshipDialog
+import dev.entangle.app.telemetry.TelemetrySchema
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -79,9 +87,28 @@ fun ReferencePanel(
     onFeedback: ((String, ConnectionFeedback?) -> Unit)? = null,
     onSelectGroup: (ConnectionGroup) -> Unit = {},
     onSaveTrail: () -> Unit = {},
+    onFeedbackReason: ((String, ConnectionFeedback, String) -> Unit)? = null,
+    onDismissResult: ((String) -> Unit)? = null,
+    onStatementOpened: ((ContextualReference, Int, Int) -> Unit)? = null,
+    onResultsRendered: ((ReferencePanelState, List<ContextualReference>) -> Unit)? = null,
+    onResultImpressed: ((ContextualReference, Int, Float, Long) -> Unit)? = null,
 ) {
-    val selected = state.references.find { it.id == state.selectedReferenceId }
+    val visibleReferences =
+        remember(state.references, state.dismissedReferenceIds) {
+            state.references.filterNot { it.id in state.dismissedReferenceIds }
+        }
+    val selected = visibleReferences.find { it.id == state.selectedReferenceId }
     val sourcePassage = state.sourcePassage
+    val requestKey = state.retrievalRequestId.ifBlank { sourcePassage?.id ?: state.concept }
+    val listState = rememberLazyListState()
+    val impressedKeys = remember(requestKey) { mutableSetOf<String>() }
+
+    LaunchedEffect(requestKey, state.isLoading, state.error, visibleReferences.size) {
+        if (!state.isLoading && state.error == null && selected == null && sourcePassage != null) {
+            onResultsRendered?.invoke(state, visibleReferences)
+        }
+    }
+
     var explore by remember(sourcePassage?.id) { mutableStateOf(false) }
     var addRelationship by remember(sourcePassage?.id) { mutableStateOf(false) }
     var showSource by remember(sourcePassage?.id) { mutableStateOf(false) }
@@ -230,7 +257,8 @@ fun ReferencePanel(
             Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error)
         }
         LazyColumn(
-            Modifier.weight(1f, fill = false).testTag(if (selected == null) "referenceList" else "referencePreview"),
+            state = listState,
+            modifier = Modifier.weight(1f, fill = false).testTag(if (selected == null) "referenceList" else "referencePreview"),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -247,13 +275,14 @@ fun ReferencePanel(
             when {
                 state.isLoading -> item { CircularProgressIndicator(Modifier.padding(vertical = 12.dp)) }
                 state.error != null -> item { Text(state.error, Modifier.padding(vertical = 12.dp)) }
-                state.references.isEmpty() ->
+                visibleReferences.isEmpty() ->
                     item {
                         val scope = if (state.otherBooksOnly) "other indexed books" else "your indexed books"
                         Text("No supported matches in $scope.", Modifier.padding(vertical = 12.dp))
                     }
                 selected != null ->
                     item {
+                        val selectedRank = (visibleReferences.indexOfFirst { it.id == selected.id }.takeIf { it >= 0 } ?: 0) + 1
                         RelatedPassage(
                             selected,
                             onOpenSource,
@@ -262,6 +291,8 @@ fun ReferencePanel(
                             sourcePassage?.documentId,
                             onFeedback = onFeedback,
                             feedbackSaving = selected.id in state.feedbackSaving,
+                            onFeedbackReason = onFeedbackReason,
+                            onStatementOpened = { idx -> onStatementOpened?.invoke(selected, selectedRank, idx) },
                         )
                     }
                 else -> {
@@ -276,9 +307,14 @@ fun ReferencePanel(
                                     ConnectionGroup.SAME_PHRASE to grouped.samePhrase,
                                     ConnectionGroup.LEXICAL to grouped.lexicalMatches,
                                     ConnectionGroup.BIBLIOGRAPHIC to grouped.bibliographic,
-                                ).filter { it.second.isNotEmpty() }
+                                ).map { (group, refs) ->
+                                    group to refs.filterNot { it.id in state.dismissedReferenceIds }
+                                }.filter { it.second.isNotEmpty() }
                             } else {
-                                val itemsForTab = grouped.itemsForGroup(state.selectedGroup)
+                                val itemsForTab =
+                                    grouped
+                                        .itemsForGroup(state.selectedGroup)
+                                        .filterNot { it.id in state.dismissedReferenceIds }
                                 if (itemsForTab.isEmpty()) emptyList() else listOf(state.selectedGroup to itemsForTab)
                             }
                         if (sections.isEmpty()) {
@@ -287,6 +323,7 @@ fun ReferencePanel(
                             }
                         } else {
                             val seenIds = mutableSetOf<String>()
+                            var runningRank = 0
                             sections.forEach { (group, groupRefs) ->
                                 val uniqueRefs = groupRefs.filter { seenIds.add(it.id) }
                                 if (uniqueRefs.isNotEmpty()) {
@@ -298,40 +335,57 @@ fun ReferencePanel(
                                             color = MaterialTheme.colorScheme.primary,
                                         )
                                     }
-                                    items(uniqueRefs, key = { it.id }) { reference ->
-                                        Surface(
-                                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                            shape = MaterialTheme.shapes.medium,
-                                        ) {
-                                            RelatedPassage(
-                                                reference,
-                                                onOpenSource,
-                                                onRelatedRelations,
-                                                onSelectReference,
-                                                sourcePassage?.documentId,
-                                                modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp),
-                                                onFeedback = onFeedback,
-                                                feedbackSaving = reference.id in state.feedbackSaving,
-                                            )
-                                        }
+                                    val baseRank = runningRank
+                                    runningRank += uniqueRefs.size
+                                    itemsIndexed(uniqueRefs, key = { _, ref -> ref.id }) { index, reference ->
+                                        val rank = if (reference.rankIndex > 0) reference.rankIndex else baseRank + index + 1
+                                        ImpressionTrackedReferenceCard(
+                                            reference = reference,
+                                            rank = rank,
+                                            itemKey = reference.id,
+                                            requestKey = requestKey,
+                                            listState = listState,
+                                            enabled = true,
+                                            impressedKeys = impressedKeys,
+                                            sourcePassageId = sourcePassage?.id,
+                                            sourceDocumentId = sourcePassage?.documentId,
+                                            feedbackSaving = reference.id in state.feedbackSaving,
+                                            onOpenSource = onOpenSource,
+                                            onRelatedRelations = onRelatedRelations,
+                                            onInspect = onSelectReference,
+                                            onFeedback = onFeedback,
+                                            onFeedbackReason = onFeedbackReason,
+                                            onDismissResult = onDismissResult,
+                                            onStatementOpened = onStatementOpened,
+                                            onResultImpressed = onResultImpressed,
+                                        )
                                     }
                                 }
                             }
                         }
                     } else {
-                        items(state.references, key = { it.id }) { reference ->
-                            Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.medium) {
-                                RelatedPassage(
-                                    reference,
-                                    onOpenSource,
-                                    onRelatedRelations,
-                                    onSelectReference,
-                                    sourcePassage?.documentId,
-                                    modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp),
-                                    onFeedback = onFeedback,
-                                    feedbackSaving = reference.id in state.feedbackSaving,
-                                )
-                            }
+                        itemsIndexed(visibleReferences, key = { _, ref -> ref.id }) { index, reference ->
+                            val rank = if (reference.rankIndex > 0) reference.rankIndex else index + 1
+                            ImpressionTrackedReferenceCard(
+                                reference = reference,
+                                rank = rank,
+                                itemKey = reference.id,
+                                requestKey = requestKey,
+                                listState = listState,
+                                enabled = true,
+                                impressedKeys = impressedKeys,
+                                sourcePassageId = sourcePassage?.id,
+                                sourceDocumentId = sourcePassage?.documentId,
+                                feedbackSaving = reference.id in state.feedbackSaving,
+                                onOpenSource = onOpenSource,
+                                onRelatedRelations = onRelatedRelations,
+                                onInspect = onSelectReference,
+                                onFeedback = onFeedback,
+                                onFeedbackReason = onFeedbackReason,
+                                onDismissResult = onDismissResult,
+                                onStatementOpened = onStatementOpened,
+                                onResultImpressed = onResultImpressed,
+                            )
                         }
                     }
                 }
@@ -359,6 +413,75 @@ private fun BookVisibilityIcon(hidden: Boolean) {
 }
 
 @Composable
+private fun ImpressionTrackedReferenceCard(
+    reference: ContextualReference,
+    rank: Int,
+    itemKey: String,
+    requestKey: String,
+    listState: LazyListState,
+    enabled: Boolean,
+    impressedKeys: MutableSet<String>,
+    sourcePassageId: String?,
+    sourceDocumentId: String?,
+    feedbackSaving: Boolean,
+    onOpenSource: (SourcePassage) -> Unit,
+    onRelatedRelations: (SourcePassage) -> Unit,
+    onInspect: (String) -> Unit,
+    onFeedback: ((String, ConnectionFeedback?) -> Unit)?,
+    onFeedbackReason: ((String, ConnectionFeedback, String) -> Unit)?,
+    onDismissResult: ((String) -> Unit)?,
+    onStatementOpened: ((ContextualReference, Int, Int) -> Unit)?,
+    onResultImpressed: ((ContextualReference, Int, Float, Long) -> Unit)?,
+) {
+    val visibleRatio by remember(listState, itemKey) {
+        derivedStateOf { visibleFractionForKey(listState.layoutInfo, itemKey) }
+    }
+    val eligibleForImpression = enabled && visibleRatio >= 0.5f
+    val connKey =
+        sourcePassageId?.let { reference.resolvedConnectionId(it) }
+            ?: "${reference.id}:${reference.discoveryChannel}"
+    LaunchedEffect(requestKey, connKey, eligibleForImpression) {
+        if (eligibleForImpression && connKey !in impressedKeys) {
+            delay(1_000L)
+            val confirmedRatio = visibleFractionForKey(listState.layoutInfo, itemKey)
+            if (confirmedRatio >= 0.5f && impressedKeys.add(connKey)) {
+                onResultImpressed?.invoke(reference, rank, confirmedRatio, 1_000L)
+            }
+        }
+    }
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.medium,
+    ) {
+        RelatedPassage(
+            reference,
+            onOpenSource,
+            onRelatedRelations,
+            onInspect,
+            sourceDocumentId,
+            modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp),
+            onFeedback = onFeedback,
+            feedbackSaving = feedbackSaving,
+            onFeedbackReason = onFeedbackReason,
+            onDismissResult = onDismissResult,
+            onStatementOpened = { index -> onStatementOpened?.invoke(reference, rank, index) },
+        )
+    }
+}
+
+private fun visibleFractionForKey(
+    layoutInfo: LazyListLayoutInfo,
+    key: Any,
+): Float {
+    val item = layoutInfo.visibleItemsInfo.firstOrNull { it.key == key } ?: return 0f
+    if (item.size <= 0) return 0f
+    val top = maxOf(item.offset, layoutInfo.viewportStartOffset)
+    val bottom = minOf(item.offset + item.size, layoutInfo.viewportEndOffset)
+    val visiblePixels = (bottom - top).coerceAtLeast(0)
+    return (visiblePixels.toFloat() / item.size.toFloat()).coerceIn(0f, 1f)
+}
+
+@Composable
 private fun RelatedPassage(
     reference: ContextualReference,
     onOpenSource: (SourcePassage) -> Unit,
@@ -368,6 +491,9 @@ private fun RelatedPassage(
     modifier: Modifier = Modifier,
     onFeedback: ((String, ConnectionFeedback?) -> Unit)? = null,
     feedbackSaving: Boolean = false,
+    onFeedbackReason: ((String, ConnectionFeedback, String) -> Unit)? = null,
+    onDismissResult: ((String) -> Unit)? = null,
+    onStatementOpened: ((Int) -> Unit)? = null,
 ) {
     val ai = reference.reviewModel != null
     val typed =
@@ -470,6 +596,7 @@ private fun RelatedPassage(
                     )
                     SelectionContainer { Text("“${citation.quote}”", style = MaterialTheme.typography.bodyMedium) }
                     TextButton(onClick = {
+                        onStatementOpened?.invoke(index)
                         onOpenSource(citation.passage)
                     }, modifier = Modifier.testTag("openCitation-${reference.id}-$index")) { Text("Open citation [${index + 1}]") }
                 }
@@ -495,12 +622,46 @@ private fun RelatedPassage(
                     Icon(Icons.Default.ThumbUp, contentDescription = "Unhelpful connection", modifier = Modifier.rotate(180f))
                 }
             }
+            val currentVote = reference.feedback
+            if (currentVote != null && onFeedbackReason != null) {
+                val reasons =
+                    if (currentVote == ConnectionFeedback.HELPFUL) {
+                        TelemetrySchema.POSITIVE_FEEDBACK_REASONS
+                    } else {
+                        TelemetrySchema.NEGATIVE_FEEDBACK_REASONS
+                    }
+                val selectedLabel = reasons.firstOrNull { it.first == reference.feedbackReason }?.second
+                Text(
+                    if (selectedLabel != null) "Feedback saved · $selectedLabel" else "Feedback recorded (optional reason):",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.testTag("feedbackConfirmed-${reference.id}"),
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(reasons, key = { it.first }) { (code, label) ->
+                        FilterChip(
+                            selected = reference.feedbackReason == code,
+                            onClick = { onFeedbackReason(reference.id, currentVote, code) },
+                            label = { Text(label) },
+                            modifier = Modifier.testTag("reason-${reference.id}-$code"),
+                        )
+                    }
+                }
+            }
         }
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (onInspect != null && onDismissResult != null) {
+                TextButton(
+                    onClick = { onDismissResult(reference.id) },
+                    modifier = Modifier.testTag("dismiss-${reference.id}"),
+                ) {
+                    Text("Hide")
+                }
+            }
             if (onInspect != null) {
                 TextButton(onClick = { onInspect(reference.id) }, modifier = Modifier.testTag("open-${reference.id}")) {
                     Text("Details")

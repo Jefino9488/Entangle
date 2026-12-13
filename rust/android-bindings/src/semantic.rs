@@ -305,6 +305,15 @@ impl Engine {
             Ok(None)
         }
     }
+
+    pub fn validate_hybrid_semantic_index(
+        &self,
+    ) -> Result<Option<HybridIndexStatusRecord>, EngineError> {
+        Ok(self
+            .lock()?
+            .validate_hybrid_semantic_index()?
+            .map(Into::into))
+    }
 }
 
 impl Engine {
@@ -551,6 +560,25 @@ mod tests {
         assert_eq!(status.vector_count, 2);
         assert_eq!(status.document_count, 2);
         assert_eq!(status.dimensions, 384);
-        assert_eq!(engine.hybrid_index_status().unwrap(), Some(status));
+        assert_eq!(engine.hybrid_index_status().unwrap(), Some(status.clone()));
+        assert_eq!(
+            engine.validate_hybrid_semantic_index().unwrap(),
+            Some(status)
+        );
+
+        let a_passage = engine
+            .lock()
+            .unwrap()
+            .passages("a", None)
+            .unwrap()
+            .remove(0);
+        let profiled = engine
+            .grouped_passage_relations_profiled(a_passage.id, true, 5)
+            .unwrap();
+        assert_eq!(profiled.profile.semantic_mode, "HYBRID_BINARY_INT8");
+        assert!(profiled.profile.used_hybrid_index);
+        assert_eq!(profiled.profile.candidate_pool_size, 1000);
+        assert!(!profiled.profile.cache_hit);
+        assert!(profiled.profile.total_ms >= 0.0);
     }
 }

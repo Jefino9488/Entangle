@@ -2,7 +2,7 @@
 use crate::semantic::{decode_f32_le, encode_f32_le, hydrate_semantic_hits_by_rowid, SemanticHit};
 use crate::vector_index::{
     build_hybrid_index_from_db, HybridIndexManifest, HybridIndexStats, HybridVectorIndex,
-    SemanticRetrievalConfig, SemanticRetrievalMode,
+    SemanticRetrievalConfig, SemanticRetrievalMode, VectorSearchProfile,
 };
 use crate::{passage_row, CoreError, Passage, Store, PASSAGE_COLUMNS, PASSAGE_JOIN};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -343,6 +343,11 @@ impl Store {
         Ok(serde_json::from_slice(&bytes).ok())
     }
 
+    /// Validate the mmap sidecar against the selected semantic model and SQLite vector count.
+    pub fn validate_hybrid_semantic_index(&self) -> Result<Option<HybridIndexManifest>, CoreError> {
+        Ok(self.load_hybrid_index()?.map(|h| h.manifest.clone()))
+    }
+
     pub fn rebuild_hybrid_semantic_index(&mut self) -> Result<Option<HybridIndexStats>, CoreError> {
         self.rebuild_hybrid_semantic_index_cancellable(None)
     }
@@ -434,7 +439,31 @@ impl Store {
         threshold: f32,
         cancel: Option<&AtomicBool>,
     ) -> Result<Option<Vec<SemanticHit>>, CoreError> {
+        self.dense_hits_configured_profiled(
+            source,
+            other_books_only,
+            limit,
+            threshold,
+            cancel,
+            None,
+        )
+    }
+
+    pub(crate) fn dense_hits_configured_profiled(
+        &self,
+        source: &Passage,
+        other_books_only: bool,
+        limit: usize,
+        threshold: f32,
+        cancel: Option<&AtomicBool>,
+        mut profile: Option<&mut VectorSearchProfile>,
+    ) -> Result<Option<Vec<SemanticHit>>, CoreError> {
         let config = self.semantic_retrieval_config();
+        if let Some(p) = profile.as_deref_mut() {
+            p.mode = Some(config.mode);
+            p.candidate_pool_size = config.candidate_pool_size;
+            p.used_hybrid_index = false;
+        }
         if config.mode == SemanticRetrievalMode::Fp32Exact {
             return dense_hits(&self.connection, source, other_books_only, limit, threshold);
         }
@@ -480,7 +509,7 @@ impl Store {
             return Ok(None);
         }
         let excluded_doc = other_books_only.then_some(source.document_id.as_str());
-        let row_hits = hybrid.search_by_vector(
+        let row_hits = hybrid.search_by_vector_profiled(
             &source_vector,
             Some(source_rowid),
             excluded_doc,
@@ -488,6 +517,7 @@ impl Store {
             limit,
             threshold,
             cancel,
+            profile,
         )?;
         let short_fp: String = fingerprint.chars().take(12).collect();
         let label = format!("{model_id} · {short_fp}");

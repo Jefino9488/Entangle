@@ -8,13 +8,24 @@ import dev.entangle.app.domain.ContextualReference
 import dev.entangle.app.domain.GroupedReferences
 import dev.entangle.app.domain.LibraryDocument
 import dev.entangle.app.domain.SourcePassage
+import dev.entangle.app.telemetry.EntangleTelemetry
+import dev.entangle.app.telemetry.TelemetryRedactor
 
 internal object AppDiagnostics {
-    fun init(context: Context) = PlatformDiagnostics.init(context)
+    fun init(context: Context) {
+        PlatformDiagnostics.init(context)
+        runCatching { EntangleTelemetry.initialize(context) }
+    }
 
-    fun onAppResume(context: Context) = PlatformDiagnostics.onAppResume(context)
+    fun onAppResume(context: Context) {
+        PlatformDiagnostics.onAppResume(context)
+        runCatching { EntangleTelemetry.onAppForegrounded() }
+    }
 
-    fun onAppPause(context: Context) = PlatformDiagnostics.onAppPause(context)
+    fun onAppPause(context: Context) {
+        PlatformDiagnostics.onAppPause(context)
+        runCatching { EntangleTelemetry.onAppBackgrounded() }
+    }
 
     fun recordDocumentOpened(document: LibraryDocument) = PlatformDiagnostics.recordDocumentOpened(document)
 
@@ -87,7 +98,17 @@ internal object AppDiagnostics {
     fun recordAppError(
         area: String,
         message: String,
-    ) = PlatformDiagnostics.recordAppError(area, message)
+    ) {
+        PlatformDiagnostics.recordAppError(area, message)
+        runCatching {
+            EntangleTelemetry.clientOrNull()?.logDiagnostic(
+                severity = "error",
+                category = area,
+                message = TelemetryRedactor.redactString(message),
+                attributes = mapOf("area" to area),
+            )
+        }
+    }
 }
 
 @Composable

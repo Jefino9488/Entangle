@@ -2,7 +2,7 @@
 //! integration, and configurable hybrid retrieval weights (`w1 L + w2 C + w3 R + w4 V`).
 use crate::models::{EmbeddingStats, Passage, RetrievalWeights};
 use crate::relevance;
-use crate::{passage_row, CoreError, Store, PASSAGE_COLUMNS, PASSAGE_JOIN};
+use crate::{passage_row, CoreError, Store, VectorSearchProfile, PASSAGE_COLUMNS, PASSAGE_JOIN};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -246,7 +246,24 @@ pub(crate) fn semantic_similar_passages_for_store(
     other_books_only: bool,
     limit: usize,
 ) -> Result<Vec<SemanticHit>, CoreError> {
-    if let Some(hits) = store.dense_hits_configured(source, other_books_only, limit, 0.42, None)? {
+    semantic_similar_passages_for_store_profiled(store, source, other_books_only, limit, None)
+}
+
+pub(crate) fn semantic_similar_passages_for_store_profiled(
+    store: &Store,
+    source: &Passage,
+    other_books_only: bool,
+    limit: usize,
+    profile: Option<&mut VectorSearchProfile>,
+) -> Result<Vec<SemanticHit>, CoreError> {
+    if let Some(hits) = store.dense_hits_configured_profiled(
+        source,
+        other_books_only,
+        limit,
+        0.42,
+        None,
+        profile,
+    )? {
         return Ok(hits);
     }
     semantic_similar_passages_fallback(&store.connection, source, other_books_only, limit)
