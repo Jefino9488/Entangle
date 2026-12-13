@@ -10,15 +10,32 @@ shift
 mkdir -p "$cache"
 
 verify() {
-    printf '%s  %s\n' "$sha256" "$1" | sha256sum --check --status
+    printf '%s  %s\n' "$sha256" "$1" | sha256sum --check --status >/dev/null 2>&1
 }
-if ! verify "$artifact" 2>/dev/null; then
+
+download_aar() {
+    local out="$1"
+    local path="com/microsoft/onnxruntime/onnxruntime-android/$version/onnxruntime-android-$version.aar"
+    local urls=(
+        "https://maven-central.storage-download.googleapis.com/maven2/$path"
+        "https://repo1.maven.org/maven2/$path"
+        "https://repo.maven.apache.org/maven2/$path"
+    )
+    local url
+    for url in "${urls[@]}"; do
+        if curl --fail --silent --show-error --location --retry 3 --retry-delay 2 --retry-all-errors \
+            "$url" --output "$out" && verify "$out"; then
+            return 0
+        fi
+        rm -f "$out"
+    done
+    return 1
+}
+
+if [[ ! -f "$artifact" ]] || ! verify "$artifact"; then
     tmp="$(mktemp "$cache/onnxruntime.XXXXXXXX")"
     trap 'rm -f "$tmp"' EXIT
-    curl --fail --silent --show-error --location --retry 2 \
-        "https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/$version/onnxruntime-android-$version.aar" \
-        --output "$tmp"
-    verify "$tmp"
+    download_aar "$tmp"
     mv "$tmp" "$artifact"
 fi
 # Ship only the native C runtime used by Rust.
