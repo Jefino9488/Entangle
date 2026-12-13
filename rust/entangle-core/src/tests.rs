@@ -261,7 +261,7 @@ fn migration_preserves_foundation_documents_and_unknown_schema_is_rejected() {
     old.execute_batch("INSERT INTO documents(id,title,local_path,media_type) VALUES ('d','Original','/original','text/plain'); INSERT INTO document_editions(id,document_id) VALUES ('d:initial','d'); INSERT INTO reading_positions(document_id,page_index,scroll_offset) VALUES ('d',8,321);").unwrap();
     drop(old);
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, 14);
+    assert_eq!(store.status().unwrap().schema_version, 18);
     assert_eq!(store.documents().unwrap()[0].scroll_offset, 321);
     let future = Connection::open(dir.path().join("future.sqlite")).unwrap();
     future.execute_batch("PRAGMA user_version=99;").unwrap();
@@ -282,7 +282,7 @@ fn concurrent_first_opens_migrate_the_same_database_once() {
                 scope.spawn(|| {
                     barrier.wait();
                     let store = Store::open(&path).unwrap();
-                    assert_eq!(store.status().unwrap().schema_version, 14);
+                    assert_eq!(store.status().unwrap().schema_version, 18);
                 })
             })
             .collect();
@@ -793,7 +793,7 @@ fn upgrading_and_backfilling_assertions_preserves_passages_and_annotations() {
     drop(store);
 
     let mut upgraded = Store::open(&db).unwrap();
-    assert_eq!(upgraded.status().unwrap().schema_version, 14);
+    assert_eq!(upgraded.status().unwrap().schema_version, 18);
     assert_eq!(upgraded.backfill_passage_assertions(1).unwrap(), 1);
     assert_eq!(upgraded.backfill_passage_assertions(1).unwrap(), 0);
     assert_eq!(
@@ -904,7 +904,7 @@ fn migration_v5_to_v6_preserves_existing_graph_and_populates_defaults() {
     drop(old);
 
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, 14);
+    assert_eq!(store.status().unwrap().schema_version, 18);
     assert_eq!(store.graph("c:solar flares").unwrap().len(), 1);
 
     let assertions = store
@@ -2551,7 +2551,7 @@ fn populated_schema_v9_gains_current_assertions_and_embeddings() {
     drop(legacy);
 
     let mut store = Store::open(&db).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, 14);
+    assert_eq!(store.status().unwrap().schema_version, 18);
     assert_eq!(store.backfill_passage_assertions(32).unwrap(), 1);
     assert_eq!(
         store.passages("book", None).unwrap()[0].id,
@@ -2749,7 +2749,7 @@ fn migration_from_v11_preserves_data_and_isolates_partial_semantic_coverage() {
     drop(store);
 
     let mut store = Store::open(&db).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, 14);
+    assert_eq!(store.status().unwrap().schema_version, 18);
     assert_eq!(store.documents().unwrap().len(), 3);
     assert_eq!(store.embedding_stats().unwrap().neural_passages, 2);
 
@@ -3373,7 +3373,7 @@ fn cloud_lifecycle_eviction_preserves_search_connections_and_backfill() {
     .unwrap();
 
     let mut store = Store::open(&db).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, 14);
+    assert_eq!(store.status().unwrap().schema_version, 18);
 
     register_file(&mut store, &file_a, "doc_a", "text/plain");
     register_file(&mut store, &file_b, "doc_b", "text/plain");
@@ -3640,7 +3640,7 @@ fn upgrades_early_schema_thirteen_without_cloud_columns_and_keeps_existing_data(
     drop(original);
 
     let reopened = Store::open(&path).unwrap();
-    assert_eq!(reopened.status().unwrap().schema_version, 14);
+    assert_eq!(reopened.status().unwrap().schema_version, 18);
     let book = reopened.document("existing").unwrap();
     assert_eq!(book.source_provider, "local");
     assert!(book.cached_locally);
@@ -3727,4 +3727,735 @@ fn drive_replacement_preserves_older_passage_anchors() {
     assert_eq!(store.passages("old", None).unwrap()[0].id, original.id);
     assert_eq!(store.search("hippocampal", None, 8).unwrap().len(), 1);
     assert_eq!(store.search("declarative", None, 8).unwrap().len(), 1);
+}
+
+#[test]
+fn hybrid_quantization_math_handles_arbitrary_dims_edge_values_and_accuracy() {
+    use crate::vector_index::{
+        quantize_1bit, quantize_1bit_bytes, quantize_int8, quantize_int8_bytes, reconstruct_int8,
+        score_1bit, score_int8, stride_1bit, stride_int8,
+    };
+
+    let norm_vec = |mut v: Vec<f32>| -> Vec<f32> {
+        semantic::l2_normalize(&mut v);
+        v
+    };
+
+    // Non-64-divisible dimensions: 3, 65, 100, and standard 384
+    for dims in [3_usize, 65, 100, 384] {
+        assert_eq!(stride_1bit(dims), dims.div_ceil(64) * 8);
+        assert_eq!(stride_int8(dims), dims + 4);
+
+        let a_norm = norm_vec((0..dims).map(|i| ((i as f32 * 0.37).sin()) * 0.5).collect());
+        let mut b_raw = a_norm.clone();
+        b_raw[0] = -b_raw[0];
+        if dims > 2 {
+            b_raw[dims - 1] = -b_raw[dims - 1];
+        }
+        let b_norm = norm_vec(b_raw);
+
+        let qa = quantize_1bit(&a_norm).unwrap();
+        let mut a_bytes = Vec::new();
+        quantize_1bit_bytes(&a_norm, &mut a_bytes).unwrap();
+        let mut b_bytes = Vec::new();
+        quantize_1bit_bytes(&b_norm, &mut b_bytes).unwrap();
+
+        assert_eq!(a_bytes.len(), stride_1bit(dims));
+        assert_eq!(score_1bit(&qa, &a_bytes, dims), dims as i32);
+        let expected_flips = a_norm
+            .iter()
+            .zip(b_norm.iter())
+            .filter(|(&x, &y)| (x >= 0.0) != (y >= 0.0))
+            .count() as i32;
+        assert_eq!(
+            score_1bit(&qa, &b_bytes, dims),
+            (dims as i32) - 2 * expected_flips
+        );
+
+        let (qi, qscale) = quantize_int8(&a_norm).unwrap();
+        let mut i_bytes = Vec::new();
+        quantize_int8_bytes(&b_norm, &mut i_bytes).unwrap();
+        assert_eq!(i_bytes.len(), stride_int8(dims));
+
+        let int8_sim = score_int8(&qi, qscale, &i_bytes, dims);
+        let fp32_sim = semantic::cosine_similarity(&a_norm, &b_norm);
+        assert!(
+            (int8_sim - fp32_sim).abs() < 0.03,
+            "dims={dims}: int8_sim={int8_sim} vs fp32_sim={fp32_sim}"
+        );
+
+        let recon = reconstruct_int8(&i_bytes, dims).unwrap();
+        assert_eq!(recon.len(), dims);
+        let recon_sim = semantic::cosine_similarity(&recon, &b_norm);
+        assert!(recon_sim > 0.995, "dims={dims}: recon_sim={recon_sim}");
+    }
+
+    // Standard 384-dim layout size assertions
+    assert_eq!(stride_1bit(384), 48);
+    assert_eq!(stride_int8(384), 388);
+
+    // Zero scale and non-finite inputs
+    let zero_vec = vec![0.0_f32; 384];
+    let (z_vals, z_scale) = quantize_int8(&zero_vec).unwrap();
+    assert_eq!(z_scale, 0.0);
+    assert!(z_vals.iter().all(|&v| v == 0));
+    let mut z_bytes = Vec::new();
+    quantize_int8_bytes(&zero_vec, &mut z_bytes).unwrap();
+    assert_eq!(score_int8(&z_vals, z_scale, &z_bytes, 384), 0.0);
+    assert_eq!(reconstruct_int8(&z_bytes, 384).unwrap(), zero_vec);
+
+    assert!(quantize_1bit(&[]).is_err());
+    assert!(quantize_1bit(&[1.0, f32::NAN, 0.0]).is_err());
+    assert!(quantize_int8(&[1.0, f32::INFINITY, 0.0]).is_err());
+    assert!(reconstruct_int8(&[0_u8; 4], 384).is_none());
+}
+
+#[test]
+fn hybrid_index_lifecycle_atomic_corruption_cancellation_and_large_doc_ids() {
+    use crate::vector_index::{
+        HybridIndexManifest, HybridVectorIndex, SemanticRetrievalConfig, SemanticRetrievalMode,
+        HYBRID_INDEX_FORMAT_VERSION,
+    };
+    use std::sync::atomic::AtomicBool;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("hybrid_lifecycle.sqlite");
+    let mut store = Store::open(&db).unwrap();
+
+    let make_vec = |seed: usize, dims: usize| -> Vec<f32> {
+        let mut raw: Vec<f32> = (0..dims)
+            .map(|d| (((seed * 31 + d * 17) as f32) * 0.13).sin())
+            .collect();
+        semantic::l2_normalize(&mut raw);
+        raw
+    };
+
+    for (doc_id, body) in [
+        ("book_a", "The radial nerve runs in the spiral groove along the posterior humerus.\n\nSecond passage in book A about humerus."),
+        ("book_b", "The spiral groove of the posterior humerus transmits the radial nerve.\n\nAnother anatomy paragraph on biceps."),
+        ("book_c", "Glomerular filtration rate depends on afferent arteriolar hydrostatic pressure.\n\nRenal tubules reabsorb glucose."),
+        ("book_d", "Mitochondrial oxidative phosphorylation generates adenosine triphosphate across cristae."),
+    ] {
+        register(&mut store, dir.path(), doc_id, body);
+        finish(&mut store, doc_id);
+    }
+
+    let a_passages = store.passages("book_a", None).unwrap();
+    let b_passages = store.passages("book_b", None).unwrap();
+    let a0_id = a_passages[0].id.clone();
+    let b0_id = b_passages[0].id.clone();
+    let b1_id = b_passages[1].id.clone();
+
+    let fingerprint = "a".repeat(64);
+    store
+        .select_semantic_model(&fingerprint, "all-MiniLM-L6-v2", "v1", 384)
+        .unwrap();
+    let model = store.semantic_model().unwrap().unwrap();
+    let batch = store.semantic_batch(&model, i64::MIN, 64).unwrap();
+    assert_eq!(batch.len(), 7);
+
+    let anchor_vec = make_vec(1, 384);
+    let mut near_vec = anchor_vec.clone();
+    near_vec[0] = -near_vec[0];
+    semantic::l2_normalize(&mut near_vec);
+    let mut vectors = Vec::with_capacity(batch.len());
+    for (idx, p) in batch.iter().enumerate() {
+        let v = if p.id == a0_id || p.id == b0_id {
+            anchor_vec.clone()
+        } else if p.id == b1_id {
+            near_vec.clone()
+        } else {
+            make_vec(idx + 50, 384)
+        };
+        vectors.push(v);
+    }
+    store
+        .persist_semantic_batch(&model, &batch, &vectors)
+        .unwrap();
+
+    // Default remains Fp32Exact until validated & switched
+    assert_eq!(
+        store.semantic_retrieval_config().mode,
+        SemanticRetrievalMode::Fp32Exact
+    );
+    assert_eq!(store.semantic_retrieval_config().candidate_pool_size, 500);
+
+    // Build hybrid index atomically
+    let stats = store
+        .rebuild_hybrid_semantic_index()
+        .unwrap()
+        .expect("sidecar built on disk DB");
+    assert_eq!(stats.vector_count, 7);
+    assert_eq!(stats.document_count, 4);
+    assert_eq!(stats.dimensions, 384);
+    assert_eq!(stats.bit1_bytes, 7 * 48);
+    assert_eq!(stats.int8_bytes, 7 * 388);
+
+    let manifest = store.hybrid_index_status().unwrap().unwrap();
+    assert_eq!(manifest.format_version, HYBRID_INDEX_FORMAT_VERSION);
+    assert_eq!(manifest.model_id, "all-MiniLM-L6-v2");
+    assert_eq!(manifest.model_version, "v1");
+    assert_eq!(manifest.fingerprint, fingerprint);
+    assert_eq!(manifest.dimensions, 384);
+    assert_eq!(manifest.pooling, "mean");
+    assert_eq!(manifest.normalization, "l2");
+
+    // Leftover interrupted staging dir does not affect valid generation
+    let sidecar_dir = store.sidecar_vector_dir().unwrap();
+    let stale_staging = sidecar_dir.join("staging_999_0");
+    std::fs::create_dir_all(&stale_staging).unwrap();
+    std::fs::write(stale_staging.join("partial.bin"), b"garbage").unwrap();
+
+    // Compare FP32 vs HybridBinaryInt8 vs Int8Exact vs BinaryOnly
+    let fp32_hits = store.dense_neighbors(&a0_id, true, 5).unwrap();
+    assert_eq!(fp32_hits[0].0.id, b0_id);
+
+    for mode in [
+        SemanticRetrievalMode::HybridBinaryInt8,
+        SemanticRetrievalMode::Int8Exact,
+        SemanticRetrievalMode::BinaryOnly,
+    ] {
+        store.set_semantic_retrieval_config(SemanticRetrievalConfig {
+            mode,
+            candidate_pool_size: 4,
+        });
+        let hits = store.dense_neighbors(&a0_id, true, 5).unwrap();
+        assert_eq!(hits[0].0.id, b0_id, "mode={mode:?} lost top cross-book hit");
+        assert!(
+            hits.iter().all(|(p, _)| p.document_id != "book_a"),
+            "other_books_only violated in mode={mode:?}"
+        );
+    }
+
+    // Reconstructing a stored vector via rowid works
+    store.set_semantic_retrieval_config(SemanticRetrievalConfig {
+        mode: SemanticRetrievalMode::HybridBinaryInt8,
+        candidate_pool_size: 500,
+    });
+    let idx_arc = HybridVectorIndex::open_and_validate(
+        &sidecar_dir,
+        &model,
+        manifest.embedding_version,
+        manifest.vectors_revision,
+        manifest.vector_count,
+        true,
+    )
+    .unwrap()
+    .unwrap();
+    assert!(idx_arc.reconstruct_vector_for_rowid(1).is_some());
+
+    // Cancellation mid-search and mid-rebuild leaves live index intact
+    let cancel = AtomicBool::new(true);
+    let cancelled_build = store.rebuild_hybrid_semantic_index_cancellable(Some(&cancel));
+    assert!(matches!(cancelled_build, Err(CoreError::Cancelled)));
+    let cancelled_search =
+        store.semantic_search_by_vector(&anchor_vec, None, None, 5, 0.0, Some(&cancel));
+    assert!(matches!(cancelled_search, Err(CoreError::Cancelled)));
+    assert_eq!(
+        store.dense_neighbors(&a0_id, true, 5).unwrap()[0].0.id,
+        b0_id
+    );
+
+    // Corrupted vectors_1bit.bin triggers CRC rejection and graceful FP32 fallback in Store
+    let gen_dir = sidecar_dir.join(format!("gen_{}", manifest.generation));
+    let bit1_path = gen_dir.join("vectors_1bit.bin");
+    let mut bit1_data = std::fs::read(&bit1_path).unwrap();
+    bit1_data[0] ^= 0xFF;
+    std::fs::write(&bit1_path, &bit1_data).unwrap();
+    assert!(HybridVectorIndex::open_and_validate(
+        &sidecar_dir,
+        &model,
+        manifest.embedding_version,
+        manifest.vectors_revision,
+        manifest.vector_count,
+        true,
+    )
+    .unwrap()
+    .is_none());
+    drop(idx_arc);
+    // Corrupt manifest.json too -> still gracefully falls back to FP32!
+    let saved_manifest = std::fs::read(sidecar_dir.join("manifest.json")).unwrap();
+    std::fs::write(sidecar_dir.join("manifest.json"), b"{corrupt json").unwrap();
+    assert!(HybridVectorIndex::open_and_validate(
+        &sidecar_dir,
+        &model,
+        manifest.embedding_version,
+        manifest.vectors_revision,
+        manifest.vector_count,
+        true,
+    )
+    .unwrap()
+    .is_none());
+    std::fs::write(sidecar_dir.join("manifest.json"), saved_manifest).unwrap();
+
+    let mut store = Store::open(&db).unwrap();
+    store.set_semantic_retrieval_config(SemanticRetrievalConfig {
+        mode: SemanticRetrievalMode::HybridBinaryInt8,
+        candidate_pool_size: 500,
+    });
+    // Automatic fallback to FP32 still returns valid hits!
+    let fallback_hits = store.dense_neighbors(&a0_id, true, 5).unwrap();
+    assert_eq!(fallback_hits[0].0.id, b0_id);
+
+    // Rebuild produces new generation and cleans stale staging dir + old generation
+    let stats2 = store.rebuild_hybrid_semantic_index().unwrap().unwrap();
+    assert!(stats2.generation > manifest.generation);
+    assert!(!stale_staging.exists());
+    assert!(!gen_dir.exists());
+
+    // Before book deletion, binary_candidate_passage_ids serves candidates from live mmap index
+    let cands_before = store
+        .binary_candidate_passage_ids(&a0_id, true, 10)
+        .unwrap();
+    assert!(cands_before.iter().any(|id| id == &b0_id));
+
+    // Document removal bumps vectors_revision -> stale sidecar is rejected -> fallback returns remaining books
+    store.remove_document("book_b").unwrap();
+    assert!(store
+        .binary_candidate_passage_ids(&a0_id, true, 10)
+        .is_err());
+    let post_delete_hits = store.dense_neighbors(&a0_id, true, 5).unwrap();
+    assert!(post_delete_hits
+        .iter()
+        .all(|(p, _)| p.document_id != "book_b"));
+    // Rebuilding restores hybrid index cleanly without stale deleted book passages
+    let stats3 = store.rebuild_hybrid_semantic_index().unwrap().unwrap();
+    assert_eq!(stats3.document_count, 3);
+    assert_eq!(stats3.vector_count, 5);
+    let cands_after = store
+        .binary_candidate_passage_ids(&a0_id, true, 10)
+        .unwrap();
+    assert!(!cands_after.iter().any(|id| id == &b0_id));
+
+    // Large doc index > u16::MAX (70,000 synthetic doc strings) works without u16 truncation
+    let large_dir = dir.path().join("u32_docs_test");
+    let gen_large = large_dir.join("gen_1");
+    std::fs::create_dir_all(&gen_large).unwrap();
+    let mut docs_bytes = Vec::new();
+    for i in 0..70_000_usize {
+        let name = format!("doc_{i}");
+        docs_bytes.extend_from_slice(&(name.len() as u32).to_le_bytes());
+        docs_bytes.extend_from_slice(name.as_bytes());
+    }
+    let mut v1 = Vec::new();
+    let mut vi = Vec::new();
+    let mut rowids = Vec::new();
+    let mut doc_idx_bytes = Vec::new();
+    for i in 0..2_usize {
+        let v = make_vec(i + 1, 384);
+        crate::vector_index::quantize_1bit_bytes(&v, &mut v1).unwrap();
+        crate::vector_index::quantize_int8_bytes(&v, &mut vi).unwrap();
+        rowids.extend_from_slice(&((i + 1) as i64).to_le_bytes());
+        let didx = if i == 0 { 0_u32 } else { 69_999_u32 };
+        doc_idx_bytes.extend_from_slice(&didx.to_le_bytes());
+    }
+    let large_manifest = HybridIndexManifest {
+        format_version: HYBRID_INDEX_FORMAT_VERSION,
+        model_id: model.model_id.clone(),
+        model_version: model.model_version.clone(),
+        fingerprint: model.fingerprint.clone(),
+        dimensions: 384,
+        embedding_version: manifest.embedding_version,
+        pooling: "mean".into(),
+        normalization: "l2".into(),
+        vectors_revision: 1,
+        generation: 1,
+        vector_count: 2,
+        document_count: 70_000,
+        crc32_1bit: crc32fast::hash(&v1),
+        crc32_int8: crc32fast::hash(&vi),
+        crc32_rowids: crc32fast::hash(&rowids),
+        crc32_doc_indices: crc32fast::hash(&doc_idx_bytes),
+        crc32_documents: crc32fast::hash(&docs_bytes),
+    };
+    std::fs::write(gen_large.join("vectors_1bit.bin"), &v1).unwrap();
+    std::fs::write(gen_large.join("vectors_int8.bin"), &vi).unwrap();
+    std::fs::write(gen_large.join("passage_rowids.bin"), &rowids).unwrap();
+    std::fs::write(gen_large.join("doc_indices.bin"), &doc_idx_bytes).unwrap();
+    std::fs::write(gen_large.join("documents.bin"), &docs_bytes).unwrap();
+    std::fs::write(
+        large_dir.join("manifest.json"),
+        serde_json::to_vec(&large_manifest).unwrap(),
+    )
+    .unwrap();
+    let large_idx = HybridVectorIndex::open_and_validate(
+        &large_dir,
+        &model,
+        manifest.embedding_version,
+        1,
+        2,
+        true,
+    )
+    .unwrap()
+    .unwrap();
+    let q = make_vec(2, 384);
+    let hits = large_idx
+        .search_by_vector(
+            &q,
+            None,
+            Some("doc_0"),
+            &SemanticRetrievalConfig {
+                mode: SemanticRetrievalMode::HybridBinaryInt8,
+                candidate_pool_size: 100,
+            },
+            5,
+            0.0,
+            None,
+        )
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].0, 2);
+}
+
+#[test]
+fn db_optimization_on_demand_cooccur_fts5_concepts_and_without_rowid_cascade() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("db_opt.sqlite");
+    let mut store = Store::open(&db).unwrap();
+
+    register(
+        &mut store,
+        dir.path(),
+        "neuro",
+        "The radial nerve traverses the spiral groove behind the humerus.\n\nAnother paragraph mentioning brachioradialis.",
+    );
+    finish(&mut store, "neuro");
+    register(
+        &mut store,
+        dir.path(),
+        "anatomy",
+        "Damage compresses the radial nerve inside the spiral groove during humerus fractures.",
+    );
+    finish(&mut store, "anatomy");
+
+    // Verify ZERO materialized boilerplate CO_OCCURS_WITH rows are inserted on fresh indexing
+    let stored_co_occur: i64 = store
+        .connection
+        .query_row(
+            "SELECT count(*) FROM relationships WHERE relationship_type='CO_OCCURS_WITH'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored_co_occur, 0);
+
+    // Yet graph(), graph_neighborhood(), relationship_assertions(), and grouped_passage_relations() work on-demand!
+    let radial_edges = store.graph("c:radial nerve").unwrap();
+    assert!(radial_edges
+        .iter()
+        .any(|e| e.relationship_type == "CO_OCCURS_WITH"
+            && (e.source.id == "c:spiral groove" || e.target.id == "c:spiral groove")));
+    let co_assertions = store
+        .relationship_assertions("c:radial nerve", "c:spiral groove", Some("CO_OCCURS_WITH"))
+        .unwrap();
+    assert_eq!(co_assertions.len(), 2);
+    assert!(co_assertions
+        .iter()
+        .all(|a| !a.evidence.is_empty() && !a.evidence[0].excerpt_quote.is_empty()));
+
+    // Verify FTS5 concept search finds canonical names, aliases, and trigram substrings
+    store
+        .connection
+        .execute(
+            "INSERT INTO concept_aliases(concept_id, alias) VALUES ('c:radial nerve', 'musculospiral nerve')",
+            [],
+        )
+        .unwrap();
+    let alias_hits = store.concepts("musculospiral", 20).unwrap();
+    assert_eq!(alias_hits.len(), 1);
+    assert_eq!(alias_hits[0].id, "c:radial nerve");
+
+    let trigram_hits = store.concepts("ospir", 20).unwrap();
+    assert!(trigram_hits.iter().any(|c| c.id == "c:radial nerve"));
+
+    // Deleting a document cascades cleanly through WITHOUT ROWID concept_mentions & triggers
+    store.remove_document("anatomy").unwrap();
+    let co_after_delete = store
+        .relationship_assertions("c:radial nerve", "c:spiral groove", Some("CO_OCCURS_WITH"))
+        .unwrap();
+    assert_eq!(co_after_delete.len(), 1);
+    assert_eq!(co_after_delete[0].evidence[0].document_id, "neuro");
+
+    let fk_errors: i64 = store
+        .connection
+        .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(fk_errors, 0);
+    let integrity: String = store
+        .connection
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(integrity, "ok");
+}
+
+#[test]
+fn hybrid_incremental_import_vector_search_lazy_graph_pagination_and_v14_migration() {
+    use crate::vector_index::{
+        SemanticRetrievalConfig, SemanticRetrievalMode, SemanticVectorRetriever,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("incremental_and_graph.sqlite");
+    let mut store = Store::open(&db).unwrap();
+
+    let make_vec = |seed: usize, dims: usize| -> Vec<f32> {
+        let mut raw: Vec<f32> = (0..dims)
+            .map(|d| (((seed * 41 + d * 19) as f32) * 0.11).sin())
+            .collect();
+        semantic::l2_normalize(&mut raw);
+        raw
+    };
+
+    register(
+        &mut store,
+        dir.path(),
+        "book1",
+        "The radial nerve runs in the spiral groove behind the humerus.\n\nThe median nerve passes through the carpal tunnel.",
+    );
+    finish(&mut store, "book1");
+    register(
+        &mut store,
+        dir.path(),
+        "book2",
+        "Damage compresses the radial nerve inside the spiral groove during humerus fractures.\n\nCarpal tunnel compression affects the median nerve.",
+    );
+    finish(&mut store, "book2");
+
+    // Verify mention_count accuracy & FTS5 special query characters / short substrings
+    let initial_mentions: u32 = store
+        .concepts("radial nerve", 5)
+        .unwrap()
+        .into_iter()
+        .find(|c| c.id == "c:radial nerve")
+        .unwrap()
+        .mention_count;
+    assert_eq!(initial_mentions, 2);
+    assert!(store
+        .concepts("ra", 10)
+        .unwrap()
+        .iter()
+        .any(|c| c.id == "c:radial nerve"));
+    assert!(store.concepts("\"radial\"*", 10).is_ok());
+    assert!(!store.concepts("", 10).unwrap().is_empty());
+
+    // Graph neighborhood: 1-hop, 2-hop, truncation, exclude_co_occurrence, and cursor pagination
+    let one_hop = store
+        .graph_neighborhood("c:radial nerve", 1, &[], None, 10)
+        .unwrap();
+    assert!(one_hop
+        .edges
+        .iter()
+        .any(|e| e.relationship_type == "CO_OCCURS_WITH"));
+    let truncated = store
+        .graph_neighborhood("c:radial nerve", 2, &[], None, 1)
+        .unwrap();
+    assert!(truncated.truncated);
+    assert_eq!(truncated.nodes.len(), 1);
+    let no_co = store
+        .graph_overview_filtered("c:radial nerve", 1, &[], None, true, 20)
+        .unwrap();
+    assert!(no_co
+        .edges
+        .iter()
+        .all(|e| e.relationship_type != "CO_OCCURS_WITH"));
+
+    let co_edge = one_hop
+        .edges
+        .iter()
+        .find(|e| e.relationship_type == "CO_OCCURS_WITH")
+        .unwrap();
+    let page1 = store
+        .graph_evidence(&co_edge.relationship_id, None, None, 1)
+        .unwrap();
+    assert_eq!(page1.items.len(), 1);
+    if let Some(cursor) = page1.next_cursor {
+        let page2 = store
+            .graph_evidence(&co_edge.relationship_id, None, Some(cursor), 1)
+            .unwrap();
+        assert!(!page2.items.is_empty());
+        assert_ne!(page1.items[0].passage.id, page2.items[0].passage.id);
+    }
+
+    // Select model, embed existing 4 passages, build hybrid index
+    let fp = "b".repeat(64);
+    store
+        .select_semantic_model(&fp, "all-MiniLM-L6-v2", "v1", 384)
+        .unwrap();
+    let model = store.semantic_model().unwrap().unwrap();
+    let batch1 = store.semantic_batch(&model, i64::MIN, 32).unwrap();
+    assert_eq!(batch1.len(), 4);
+    let anchor = make_vec(7, 384);
+    let mut vecs1 = Vec::new();
+    for (idx, p) in batch1.iter().enumerate() {
+        if p.id.starts_with("book1:p:0") || p.id.starts_with("book2:p:0") {
+            vecs1.push(anchor.clone());
+        } else {
+            vecs1.push(make_vec(idx + 100, 384));
+        }
+    }
+    store
+        .persist_semantic_batch(&model, &batch1, &vecs1)
+        .unwrap();
+    let stats1 = store.rebuild_hybrid_semantic_index().unwrap().unwrap();
+    assert_eq!(stats1.vector_count, 4);
+
+    // Exercise SemanticVectorRetriever trait + semantic_search_by_vector
+    store.set_semantic_retrieval_config(SemanticRetrievalConfig {
+        mode: SemanticRetrievalMode::HybridBinaryInt8,
+        candidate_pool_size: 100,
+    });
+    let idx = store.load_hybrid_index().unwrap().unwrap();
+    let trait_ref: &dyn SemanticVectorRetriever = idx.as_ref();
+    let trait_hits = trait_ref
+        .search_by_vector(
+            &anchor,
+            None,
+            Some("book1"),
+            &store.semantic_retrieval_config(),
+            5,
+            0.0,
+            None,
+        )
+        .unwrap();
+    assert!(!trait_hits.is_empty());
+
+    let search_hits = store
+        .semantic_search_by_vector(&anchor, Some("book1:p:0"), Some("book1"), 5, 0.0, None)
+        .unwrap();
+    assert_eq!(search_hits[0].0.id, "book2:p:0");
+
+    // Incremental document import bumps vectors_revision -> sidecar is rejected -> FP32 fallback finds book3 -> rebuild restores hybrid!
+    register(
+        &mut store,
+        dir.path(),
+        "book3",
+        "Humerus shaft fractures frequently injure the radial nerve inside the spiral groove.",
+    );
+    finish(&mut store, "book3");
+    let batch2 = store.semantic_batch(&model, i64::MIN, 32).unwrap();
+    assert_eq!(batch2.len(), 1);
+    store
+        .persist_semantic_batch(&model, &batch2, std::slice::from_ref(&anchor))
+        .unwrap();
+    // Stale sidecar is bypassed safely; FP32 fallback already sees book3:p:0
+    assert!(store.load_hybrid_index().unwrap().is_none());
+    let fallback_search = store
+        .semantic_search_by_vector(&anchor, Some("book1:p:0"), Some("book1"), 5, 0.5, None)
+        .unwrap();
+    assert!(fallback_search
+        .iter()
+        .any(|(p, _)| p.document_id == "book3"));
+    let stats2 = store.rebuild_hybrid_semantic_index().unwrap().unwrap();
+    assert_eq!(stats2.vector_count, 5);
+    assert!(store.load_hybrid_index().unwrap().is_some());
+
+    // Remove book2 -> mention_count decrements from 2 to 1 (book1 + book3 = 2, wait: book1 + book3 = 2, was 3!)
+    let mentions_before_del = store
+        .concepts("radial nerve", 5)
+        .unwrap()
+        .into_iter()
+        .find(|c| c.id == "c:radial nerve")
+        .unwrap()
+        .mention_count;
+    assert_eq!(mentions_before_del, 3);
+    store.remove_document("book2").unwrap();
+    let mentions_after_del = store
+        .concepts("radial nerve", 5)
+        .unwrap()
+        .into_iter()
+        .find(|c| c.id == "c:radial nerve")
+        .unwrap()
+        .mention_count;
+    assert_eq!(mentions_after_del, 2);
+
+    // Verify v14 -> v18 migration preserves reviewed CO_OCCURS_WITH & legacy neural passage_embeddings
+    // while pruning unreviewed deterministic CO_OCCURS_WITH and redundant is_neural=0 passage_embeddings.
+    let v14_db = dir.path().join("legacy_v14.sqlite");
+    let conn = rusqlite::Connection::open(&v14_db).unwrap();
+    conn.execute_batch(include_str!("schema.sql")).unwrap();
+    conn.execute_batch(include_str!("migration_v2.sql"))
+        .unwrap();
+    conn.execute_batch(include_str!("migration_v3.sql"))
+        .unwrap();
+    conn.execute_batch(include_str!("migration_v4.sql"))
+        .unwrap();
+    conn.execute_batch(include_str!("migration_v5.sql"))
+        .unwrap();
+    conn.execute_batch(include_str!("migration_v6.sql"))
+        .unwrap();
+    conn.execute_batch(include_str!("migration_v7.sql"))
+        .unwrap();
+    conn.execute_batch(include_str!("migration_v8.sql"))
+        .unwrap();
+    conn.execute_batch(include_str!("migration_v9.sql"))
+        .unwrap();
+    conn.execute(
+        "ALTER TABLE assertions ADD COLUMN condition_text TEXT NOT NULL DEFAULT ''",
+        [],
+    )
+    .unwrap();
+    conn.execute_batch(include_str!("migration_v10.sql"))
+        .unwrap();
+    conn.execute_batch(include_str!("migration_v11.sql"))
+        .unwrap();
+    conn.execute_batch(include_str!("migration_v12.sql"))
+        .unwrap();
+    for ddl in [
+        "ALTER TABLE documents ADD COLUMN source_provider TEXT NOT NULL DEFAULT 'local'",
+        "ALTER TABLE documents ADD COLUMN source_locator TEXT",
+        "ALTER TABLE documents ADD COLUMN remote_etag TEXT",
+        "ALTER TABLE documents ADD COLUMN content_hash TEXT",
+        "ALTER TABLE documents ADD COLUMN file_size_bytes INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE documents ADD COLUMN cached_locally INTEGER NOT NULL DEFAULT 1 CHECK(cached_locally IN (0,1))",
+        "ALTER TABLE documents ADD COLUMN last_accessed_at TEXT",
+    ] {
+        conn.execute(ddl, []).unwrap();
+    }
+    conn.execute_batch(include_str!("migration_v13.sql"))
+        .unwrap();
+    conn.execute("PRAGMA user_version = 14", []).unwrap();
+    conn.execute("INSERT INTO documents(id,title,local_path,media_type) VALUES ('d1','Book','/tmp/d1.txt','text/plain')", []).unwrap();
+    conn.execute(
+        "INSERT INTO document_editions(id,document_id) VALUES ('d1:initial','d1')",
+        [],
+    )
+    .unwrap();
+    conn.execute("INSERT INTO passages(id,edition_id,text,extraction_method,processing_version,ordinal) VALUES ('d1:p:0','d1:initial','Alpha and beta interact closely in tissue.','text','v1',0)", []).unwrap();
+    conn.execute("INSERT INTO concepts(id,canonical_name,label) VALUES ('c:alpha','alpha','Alpha'),('c:beta','beta','Beta')", []).unwrap();
+    conn.execute("INSERT INTO concept_mentions(id,concept_id,passage_id,start_offset,end_offset) VALUES ('m1','c:alpha','d1:p:0',0,5),('m2','c:beta','d1:p:0',10,14)", []).unwrap();
+    conn.execute("INSERT INTO relationships(id,source_concept_id,target_concept_id,relationship_type) VALUES ('r:alpha|beta','c:alpha','c:beta','CO_OCCURS_WITH')", []).unwrap();
+    conn.execute("INSERT INTO assertions(id,relationship_id,edition_id,verification_status,processing_version,provenance,claim_summary,confidence,subject_concept_id,predicate,object_concept_id,modality,negated,review_status) VALUES ('a:boiler','r:alpha|beta','d1:initial','observed-co-occurrence','v1','deterministic','Observed co-occurrence of ''Alpha'' and ''Beta'' in the same passage.',1.0,'c:alpha','CO_OCCURS_WITH','c:beta','observed',0,'observed')", []).unwrap();
+    conn.execute("INSERT INTO assertions(id,relationship_id,edition_id,verification_status,processing_version,provenance,claim_summary,confidence,subject_concept_id,predicate,object_concept_id,modality,negated,review_status) VALUES ('a:reviewed','r:alpha|beta','d1:initial','observed-co-occurrence','v1','deterministic','Observed co-occurrence of ''Alpha'' and ''Beta'' in the same passage.',1.0,'c:alpha','CO_OCCURS_WITH','c:beta','observed',0,'user-confirmed')", []).unwrap();
+    conn.execute("INSERT INTO assertion_reviews(id,assertion_id,decision,notes) VALUES ('rev1','a:reviewed','confirmed','keep')", []).unwrap();
+    conn.execute("INSERT INTO semantic_model(selected,fingerprint,model_id,model_version,dimensions,embedding_version) VALUES (1,?1,'minilm','v1',4,1)", [fp.as_str()]).unwrap();
+    let blob = vec![0_u8; 16];
+    let crc = crc32fast::hash(&blob);
+    conn.execute("INSERT INTO semantic_vectors(passage_id,fingerprint,dimensions,embedding_version,vector_blob,checksum) VALUES ('d1:p:0',?1,4,1,?2,?3)", rusqlite::params![fp, blob, crc]).unwrap();
+    conn.execute("INSERT INTO passage_embeddings(passage_id,model_id,dimensions,vector_blob,is_neural) VALUES ('d1:p:0','dist',4,?1,0)", [&blob]).unwrap();
+    drop(conn);
+
+    let migrated = Store::open(&v14_db).unwrap();
+    assert_eq!(migrated.status().unwrap().schema_version, 18);
+    let boiler_exists: bool = migrated
+        .connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM assertions WHERE id='a:boiler')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let reviewed_exists: bool = migrated
+        .connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM assertions WHERE id='a:reviewed')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let dist_exists: bool = migrated.connection.query_row("SELECT EXISTS(SELECT 1 FROM passage_embeddings WHERE passage_id='d1:p:0' AND is_neural=0)", [], |r| r.get(0)).unwrap();
+    assert!(!boiler_exists);
+    assert!(reviewed_exists);
+    assert!(!dist_exists);
 }

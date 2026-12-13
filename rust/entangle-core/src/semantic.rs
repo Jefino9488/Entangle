@@ -181,6 +181,14 @@ pub(crate) fn index_distributional_embedding_tx(
     if text.split_whitespace().count() < 4 {
         return Ok(());
     }
+    let has_neural_model: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM semantic_model WHERE selected = 1)",
+        [],
+        |r| r.get(0),
+    )?;
+    if has_neural_model {
+        return Ok(());
+    }
     let vec = compute_distributional_vector(text);
     let blob = encode_f32_le(&vec);
     let mut stmt = tx.prepare_cached(
@@ -232,17 +240,24 @@ pub(crate) fn load_retrieval_weights(conn: &Connection, profile_key: &str) -> Re
 
 /// Retrieve same-model neural neighbors when available. The offline fallback shortlists
 /// passages across the whole FTS index and reranks their fixed lexical projections.
-pub(crate) fn semantic_similar_passages(
+pub(crate) fn semantic_similar_passages_for_store(
+    store: &Store,
+    source: &Passage,
+    other_books_only: bool,
+    limit: usize,
+) -> Result<Vec<SemanticHit>, CoreError> {
+    if let Some(hits) = store.dense_hits_configured(source, other_books_only, limit, 0.42, None)? {
+        return Ok(hits);
+    }
+    semantic_similar_passages_fallback(&store.connection, source, other_books_only, limit)
+}
+
+fn semantic_similar_passages_fallback(
     conn: &Connection,
     source: &Passage,
     other_books_only: bool,
     limit: usize,
 ) -> Result<Vec<SemanticHit>, CoreError> {
-    if let Some(hits) =
-        crate::semantic_index::dense_hits(conn, source, other_books_only, limit, 0.42)?
-    {
-        return Ok(hits);
-    }
     if source.text.split_whitespace().count() < 4 {
         return Ok(Vec::new());
     }
@@ -364,6 +379,56 @@ pub(crate) fn batch_passage_terms_df(
         }
     }
     Ok(out)
+}
+
+pub(crate) fn hydrate_semantic_hits_by_rowid(
+    conn: &Connection,
+    scored: Vec<(i64, f64)>,
+    limit: usize,
+    model_id: &str,
+    is_neural: bool,
+) -> Result<Vec<SemanticHit>, CoreError> {
+    const BATCH_SIZE: usize = 32;
+    if scored.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sql = format!(
+        "SELECT p.rowid, {PASSAGE_COLUMNS} FROM {PASSAGE_JOIN}
+         WHERE p.rowid IN (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32)"
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let mut by_rowid = HashMap::with_capacity(scored.len());
+    let rowids: Vec<i64> = scored.iter().map(|(rid, _)| *rid).collect();
+    for chunk in rowids.chunks(BATCH_SIZE) {
+        let mut slots: [Option<i64>; BATCH_SIZE] = [None; BATCH_SIZE];
+        for (slot, &rid) in slots.iter_mut().zip(chunk.iter()) {
+            *slot = Some(rid);
+        }
+        let mut rows = stmt.query(rusqlite::params_from_iter(slots))?;
+        while let Some(row) = rows.next()? {
+            let rid: i64 = row.get(0)?;
+            let passage = crate::passage_row_at(row, 1)?;
+            by_rowid.insert(rid, passage);
+        }
+    }
+    let mut hydrated: Vec<SemanticHit> = scored
+        .into_iter()
+        .filter_map(|(rid, similarity)| {
+            by_rowid.remove(&rid).map(|passage| SemanticHit {
+                passage,
+                similarity,
+                is_neural,
+                model_id: model_id.to_owned(),
+            })
+        })
+        .collect();
+    hydrated.sort_by(|a, b| {
+        b.similarity
+            .total_cmp(&a.similarity)
+            .then_with(|| a.passage.id.cmp(&b.passage.id))
+    });
+    hydrated.truncate(limit);
+    Ok(hydrated)
 }
 
 pub(crate) fn bm25_expression(

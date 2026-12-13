@@ -5,6 +5,7 @@ mod clause_extraction;
 mod concept_extraction;
 mod extraction;
 mod graph;
+mod graph_sqlite;
 mod models;
 mod passage_connections;
 mod relevance;
@@ -13,6 +14,7 @@ mod semantic_index;
 pub use semantic_index::{SemanticModel, SemanticPassage, SemanticProgress};
 mod terminology;
 mod vault;
+mod vector_index;
 pub use concept_extraction::{
     domain_agnostic_stopwords, extract_keyphrases_legacy, extract_keyphrases_legacy_n,
     extract_keyphrases_upgraded, extract_keyphrases_upgraded_n, resolve_spans_for_candidate,
@@ -20,15 +22,22 @@ pub use concept_extraction::{
 };
 pub use models::*;
 pub use vault::VaultRestoreReport;
+pub use vector_index::{
+    quantize_1bit, quantize_int8, reconstruct_int8, score_1bit, score_int8, stride_1bit,
+    stride_int8, HybridIndexManifest, HybridIndexStats, HybridVectorIndex, SemanticRetrievalConfig,
+    SemanticRetrievalMode, SemanticVectorRetriever, DEFAULT_CANDIDATE_POOL_SIZE,
+    HYBRID_INDEX_FORMAT_VERSION,
+};
 
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
 
-const CURRENT_SCHEMA_VERSION: i32 = 14;
+const CURRENT_SCHEMA_VERSION: i32 = 18;
 const PROCESSING_VERSION: &str = "entangle-keyphrases-v4";
 const ASSERTION_INDEX_VERSION: u32 = 2;
 const ASSERTION_PROCESSING_VERSION: &str = "entangle-assertions-v2";
@@ -58,14 +67,19 @@ pub enum CoreError {
     Processing(String),
     #[error("Invalid graph query or assertion: {0}")]
     Validation(String),
+    #[error("Operation cancelled")]
+    Cancelled,
 }
 
 pub struct Store {
     connection: Connection,
+    db_path: Option<PathBuf>,
+    semantic_config: RefCell<SemanticRetrievalConfig>,
     relation_cache: RefCell<(CacheEpoch, RelationCache)>,
     grouped_cache: RefCell<(CacheEpoch, GroupedCache)>,
     metadata_cache: RefCell<Option<(CacheEpoch, RetrievalMetadata)>>,
     graph_cache: RefCell<Option<(CacheEpoch, graph::GraphProjection)>>,
+    hybrid_index_cache: RefCell<Option<(CacheEpoch, u64, Arc<vector_index::HybridVectorIndex>)>>,
 }
 
 type CacheEpoch = (i64, u64);
@@ -89,7 +103,18 @@ type BatchPassageContexts = (
 
 impl Store {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, CoreError> {
-        let mut connection = Connection::open(path)?;
+        let path_ref = path.as_ref();
+        let raw_str = path_ref.to_string_lossy();
+        let db_path = if raw_str.is_empty()
+            || raw_str == ":memory:"
+            || raw_str.starts_with("file::memory:")
+            || raw_str.contains("mode=memory")
+        {
+            None
+        } else {
+            Some(path_ref.to_path_buf())
+        };
+        let mut connection = Connection::open(path_ref)?;
         connection.busy_timeout(Duration::from_secs(30))?;
         for attempt in 0..5 {
             match connection.execute_batch(
@@ -217,6 +242,31 @@ impl Store {
                     }
                 }
                 tx.execute_batch(include_str!("migration_v13.sql"))?;
+            }
+            if version < 15 {
+                tx.execute_batch(include_str!("migration_v15.sql"))?;
+            }
+            if version < 16 {
+                let has_mention_count: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('concepts') WHERE name='mention_count')",
+                    [],
+                    |r| r.get(0),
+                )?;
+                if !has_mention_count {
+                    tx.execute(
+                        "ALTER TABLE concepts ADD COLUMN mention_count INTEGER NOT NULL DEFAULT 0",
+                        [],
+                    )?;
+                }
+                tx.execute_batch(include_str!("migration_v16.sql"))?;
+            }
+            if version < 17 {
+                tx.execute_batch(include_str!("migration_v17.sql"))?;
+            }
+            if version < 18 {
+                tx.execute_batch(include_str!("migration_v18.sql"))?;
+            }
+            if version < CURRENT_SCHEMA_VERSION {
                 tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
             }
             if version < 11 {
@@ -235,10 +285,13 @@ impl Store {
         )?;
         Ok(Self {
             connection,
+            db_path,
+            semantic_config: RefCell::new(SemanticRetrievalConfig::default()),
             relation_cache: RefCell::new(((-1, 0), BTreeMap::new())),
             grouped_cache: RefCell::new(((-1, 0), BTreeMap::new())),
             metadata_cache: RefCell::new(None),
             graph_cache: RefCell::new(None),
+            hybrid_index_cache: RefCell::new(None),
         })
     }
 
@@ -304,6 +357,7 @@ impl Store {
         self.grouped_cache.borrow_mut().1.clear();
         *self.metadata_cache.borrow_mut() = None;
         *self.graph_cache.borrow_mut() = None;
+        *self.hybrid_index_cache.borrow_mut() = None;
     }
 
     fn with_graph_projection<T>(
@@ -1088,15 +1142,91 @@ impl Store {
     }
 
     pub fn concepts(&self, query: &str, limit: u32) -> Result<Vec<Concept>, CoreError> {
-        let mut statement=self.connection.prepare("SELECT c.id,c.label,count(m.id) FROM concepts c LEFT JOIN concept_mentions m ON m.concept_id=c.id WHERE (?1='' OR instr(lower(c.label),lower(?1))>0 OR EXISTS(SELECT 1 FROM concept_aliases a WHERE a.concept_id=c.id AND instr(lower(a.alias),lower(?1))>0)) GROUP BY c.id ORDER BY count(m.id) DESC,length(c.label) DESC,c.label LIMIT ?2")?;
-        let items = statement
-            .query_map(params![query.trim(), limit.clamp(1, 1000)], concept_row)?
-            .collect::<Result<_, _>>()?;
-        Ok(items)
+        let trimmed = query.trim();
+        let cap = limit.clamp(1, 1000) as usize;
+        if trimmed.is_empty() {
+            let mut statement = self.connection.prepare_cached(
+                "SELECT id, label, mention_count FROM concepts
+                 ORDER BY mention_count DESC, length(label) DESC, label
+                 LIMIT ?1",
+            )?;
+            let items = statement
+                .query_map([cap as u32], concept_row)?
+                .collect::<Result<_, _>>()?;
+            return Ok(items);
+        }
+
+        let mut results: Vec<Concept> = Vec::with_capacity(cap.min(64));
+        let mut seen = std::collections::HashSet::new();
+        let tokens: Vec<String> = trimmed
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("\"{}\"*", s.replace('"', "\"\"")))
+            .collect();
+        if !tokens.is_empty() {
+            let fts_query = tokens.join(" ");
+            let mut stmt = self.connection.prepare_cached(
+                "SELECT c.id, c.label, c.mention_count
+                 FROM concepts_fts f
+                 JOIN concepts c ON c.rowid = f.rowid
+                 WHERE concepts_fts MATCH ?1
+                 ORDER BY bm25(concepts_fts), c.mention_count DESC, length(c.label) DESC, c.label
+                 LIMIT ?2",
+            )?;
+            for row in stmt.query_map(params![fts_query, cap as u32], concept_row)? {
+                let c = row?;
+                if seen.insert(c.id.clone()) {
+                    results.push(c);
+                }
+            }
+        }
+
+        if results.len() < cap {
+            if trimmed.chars().count() >= 3 {
+                let trigram_query = format!("\"{}\"", trimmed.replace('"', "\"\""));
+                let mut stmt = self.connection.prepare_cached(
+                    "SELECT c.id, c.label, c.mention_count
+                     FROM concepts_trigram_fts f
+                     JOIN concepts c ON c.rowid = f.rowid
+                     WHERE concepts_trigram_fts MATCH ?1
+                     ORDER BY c.mention_count DESC, length(c.label) DESC, c.label
+                     LIMIT ?2",
+                )?;
+                for row in stmt.query_map(params![trigram_query, (cap * 2) as u32], concept_row)? {
+                    let c = row?;
+                    if seen.insert(c.id.clone()) {
+                        results.push(c);
+                        if results.len() >= cap {
+                            break;
+                        }
+                    }
+                }
+            } else {
+                let mut stmt = self.connection.prepare_cached(
+                    "SELECT c.id, c.label, c.mention_count
+                     FROM concepts c
+                     WHERE instr(lower(c.label), lower(?1)) > 0
+                        OR EXISTS(SELECT 1 FROM concept_aliases a WHERE a.concept_id = c.id AND instr(lower(a.alias), lower(?1)) > 0)
+                     ORDER BY c.mention_count DESC, length(c.label) DESC, c.label
+                     LIMIT ?2",
+                )?;
+                for row in stmt.query_map(params![trimmed, (cap * 2) as u32], concept_row)? {
+                    let c = row?;
+                    if seen.insert(c.id.clone()) {
+                        results.push(c);
+                        if results.len() >= cap {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(results)
     }
 
     pub fn concepts_for_passage(&self, id: &str) -> Result<Vec<Concept>, CoreError> {
-        let mut statement=self.connection.prepare("SELECT c.id,c.label,count(m.id) FROM concepts c JOIN concept_mentions m ON m.concept_id=c.id WHERE m.passage_id=?1 GROUP BY c.id ORDER BY length(c.label) DESC,c.label LIMIT 16")?;
+        let mut statement=self.connection.prepare("SELECT c.id,c.label,count(*) FROM concepts c JOIN concept_mentions m ON m.concept_id=c.id WHERE m.passage_id=?1 GROUP BY c.id ORDER BY length(c.label) DESC,c.label LIMIT 16")?;
         let items = statement
             .query_map([id], concept_row)?
             .collect::<Result<_, _>>()?;
@@ -1285,8 +1415,7 @@ impl Store {
                 .or_insert(reference);
         }
 
-        for hit in
-            semantic::semantic_similar_passages(&self.connection, source, other_books_only, 8)?
+        for hit in semantic::semantic_similar_passages_for_store(self, source, other_books_only, 8)?
         {
             // In flat `scoped_passage_relations`, only promote neural embeddings (or distributional hits
             // backed by multi-term overlap) so isolated single-word coincidences never pass the gate.
@@ -1563,34 +1692,7 @@ impl Store {
     }
 
     pub fn graph(&self, concept_id: &str) -> Result<Vec<GraphEdge>, CoreError> {
-        let sql=format!("SELECT r.id,r.source_concept_id,r.target_concept_id,r.relationship_type,a.verification_status,{PASSAGE_COLUMNS} FROM {PASSAGE_JOIN} JOIN evidence v ON p.id=v.passage_id JOIN assertions a ON v.assertion_id=a.id JOIN relationships r ON a.relationship_id=r.id WHERE r.source_concept_id=?1 OR r.target_concept_id=?1 ORDER BY d.title,p.ordinal LIMIT 80");
-        let mut statement = self.connection.prepare(&sql)?;
-        let rows = statement
-            .query_map([concept_id], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                    passage_row_at(r, 5)?,
-                ))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        rows.into_iter()
-            .map(
-                |(id, source, target, relationship_type, verification_status, evidence)| {
-                    Ok(GraphEdge {
-                        id,
-                        source: self.concept(&source)?,
-                        target: self.concept(&target)?,
-                        relationship_type,
-                        evidence,
-                        verification_status,
-                    })
-                },
-            )
-            .collect()
+        graph_sqlite::graph_edges_sqlite(&self.connection, concept_id)
     }
 
     pub fn graph_neighborhood(
@@ -1601,16 +1703,16 @@ impl Store {
         provenance_filter: Option<&str>,
         limit: u32,
     ) -> Result<GraphSubgraph, CoreError> {
-        self.with_graph_projection(|projection| {
-            projection.graph_neighborhood(
-                Some(&self.connection),
-                concept_id,
-                depth,
-                relationship_types,
-                provenance_filter,
-                limit,
-            )
-        })
+        graph_sqlite::graph_neighborhood_sqlite(
+            &self.connection,
+            true,
+            concept_id,
+            depth,
+            relationship_types,
+            provenance_filter,
+            false,
+            limit,
+        )
     }
 
     pub fn graph_overview(
@@ -1621,16 +1723,16 @@ impl Store {
         provenance_filter: Option<&str>,
         limit: u32,
     ) -> Result<GraphSubgraph, CoreError> {
-        self.with_graph_projection(|projection| {
-            projection.graph_neighborhood(
-                None,
-                concept_id,
-                depth,
-                relationship_types,
-                provenance_filter,
-                limit,
-            )
-        })
+        graph_sqlite::graph_neighborhood_sqlite(
+            &self.connection,
+            false,
+            concept_id,
+            depth,
+            relationship_types,
+            provenance_filter,
+            false,
+            limit,
+        )
     }
 
     pub fn graph_overview_filtered(
@@ -1642,17 +1744,16 @@ impl Store {
         exclude_co_occurrence: bool,
         limit: u32,
     ) -> Result<GraphSubgraph, CoreError> {
-        self.with_graph_projection(|projection| {
-            projection.graph_neighborhood_filtered(
-                None,
-                concept_id,
-                depth,
-                relationship_types,
-                provenance_filter,
-                exclude_co_occurrence,
-                limit,
-            )
-        })
+        graph_sqlite::graph_neighborhood_sqlite(
+            &self.connection,
+            false,
+            concept_id,
+            depth,
+            relationship_types,
+            provenance_filter,
+            exclude_co_occurrence,
+            limit,
+        )
     }
 
     pub fn shortest_path(
@@ -1712,36 +1813,13 @@ impl Store {
         cursor: Option<i64>,
         limit: u32,
     ) -> Result<GraphEvidencePage, CoreError> {
-        let limit = limit.clamp(1, 50) as usize;
-        let mut stmt = self.connection.prepare(&format!(
-            "SELECT {PASSAGE_COLUMNS}, v.rowid, v.excerpt_quote, a.claim_summary, a.provenance, a.verification_status, a.id
-             FROM {PASSAGE_JOIN}
-             JOIN evidence v ON v.passage_id=p.id
-             JOIN assertions a ON a.id=v.assertion_id
-             WHERE a.relationship_id=?1 AND v.rowid>?2 AND a.review_status <> 'rejected'
-                   AND (?3 IS NULL OR a.provenance=?3 COLLATE NOCASE)
-             ORDER BY v.rowid LIMIT ?4"
-        ))?;
-        let mut items = stmt
-            .query_map(
-                params![relationship_id, cursor.unwrap_or(0), provenance, limit + 1],
-                |r| {
-                    Ok(GraphEvidence {
-                        passage: passage_row(r)?,
-                        id: r.get(12)?,
-                        quote: r.get(13)?,
-                        claim: r.get(14)?,
-                        provenance: r.get(15)?,
-                        verification_status: r.get(16)?,
-                        assertion_id: r.get(17)?,
-                    })
-                },
-            )?
-            .collect::<Result<Vec<_>, _>>()?;
-        let has_more = items.len() > limit;
-        items.truncate(limit);
-        let next_cursor = items.last().filter(|_| has_more).map(|item| item.id);
-        Ok(GraphEvidencePage { items, next_cursor })
+        graph_sqlite::graph_evidence_sqlite(
+            &self.connection,
+            relationship_id,
+            provenance,
+            cursor,
+            limit,
+        )
     }
 
     pub fn connected_components(&self, limit: u32) -> Result<Vec<ConnectedComponent>, CoreError> {
@@ -1753,9 +1831,10 @@ impl Store {
         concept_id: Option<&str>,
         limit: u32,
     ) -> Result<Vec<RankedConcept>, CoreError> {
-        self.with_graph_projection(
-            |projection| Ok(projection.ranked_connections(concept_id, limit)),
-        )
+        if let Some(cid) = concept_id.map(str::trim).filter(|s| !s.is_empty()) {
+            return graph_sqlite::ranked_neighbors_sqlite(&self.connection, cid, limit);
+        }
+        self.with_graph_projection(|projection| Ok(projection.ranked_connections(None, limit)))
     }
 
     pub fn relationship_assertions(
@@ -1764,14 +1843,12 @@ impl Store {
         target_concept_id: &str,
         relationship_type: Option<&str>,
     ) -> Result<Vec<AssertionDetail>, CoreError> {
-        self.with_graph_projection(|projection| {
-            projection.relationship_assertions(
-                &self.connection,
-                source_concept_id,
-                target_concept_id,
-                relationship_type,
-            )
-        })
+        graph_sqlite::relationship_assertions_sqlite(
+            &self.connection,
+            source_concept_id,
+            target_concept_id,
+            relationship_type,
+        )
     }
 
     pub fn save_reader_assertion(
@@ -1962,7 +2039,11 @@ impl Store {
     }
 
     fn concept(&self, id: &str) -> Result<Concept, CoreError> {
-        Ok(self.connection.query_row("SELECT c.id,c.label,(SELECT count(*) FROM concept_mentions WHERE concept_id=c.id) FROM concepts c WHERE c.id=?1",[id],concept_row)?)
+        Ok(self.connection.query_row(
+            "SELECT id,label,mention_count FROM concepts WHERE id=?1",
+            [id],
+            concept_row,
+        )?)
     }
 
     pub fn annotations(&self, id: &str) -> Result<Vec<Annotation>, CoreError> {
@@ -2621,7 +2702,7 @@ fn index_concepts_fast(
             )?;
         }
         for (start, end) in &phrase.mentions {
-            execute_cached(tx, "INSERT OR IGNORE INTO concept_mentions(id,concept_id,passage_id,start_offset,end_offset) VALUES (?1,?2,?3,?4,?5)",params![format!("{passage}:{id}:{start}"),id,passage,start,end])?;
+            execute_cached(tx, "INSERT OR IGNORE INTO concept_mentions(concept_id,passage_id,start_offset,end_offset) VALUES (?1,?2,?3,?4)",params![id,passage,start,end])?;
         }
         terminology::resolve_concept_in_tx_fast(
             tx,
@@ -2644,32 +2725,6 @@ fn index_concepts_fast(
         &tagged_sentences,
         false,
     )?;
-    // At most 28 observed co-occurrence edges per passage, avoiding unbounded quadratic fan-out.
-    let selected: Vec<_> = phrases.iter().take(8).collect();
-    for (index, source) in selected.iter().enumerate() {
-        for target in selected.iter().skip(index + 1) {
-            let (source, target) = if source.canonical < target.canonical {
-                (source, target)
-            } else {
-                (target, source)
-            };
-            let relationship = format!("r:{}|{}", source.canonical, target.canonical);
-            let assertion = format!("{passage}:{relationship}");
-            let claim_summary = format!(
-                "Observed co-occurrence of '{}' and '{}' in the same passage.",
-                source.label, target.label
-            );
-            let (excerpt_quote, start_offset, end_offset) =
-                co_occurrence_excerpt(text, &source.mentions, &target.mentions);
-            execute_cached(tx, "INSERT OR IGNORE INTO relationships(id,source_concept_id,target_concept_id,relationship_type) VALUES (?1,?2,?3,'CO_OCCURS_WITH')",params![relationship,format!("c:{}",source.canonical),format!("c:{}",target.canonical)])?;
-            execute_cached(tx, "INSERT OR IGNORE INTO assertions(id,relationship_id,edition_id,verification_status,processing_version,provenance,claim_summary,confidence,subject_concept_id,predicate,object_concept_id,modality,negated,review_status) VALUES (?1,?2,?3,'observed-co-occurrence',?4,'deterministic',?5,1.0,?6,'CO_OCCURS_WITH',?7,'observed',0,'observed')",params![assertion,relationship,edition,PROCESSING_VERSION,claim_summary,format!("c:{}",source.canonical),format!("c:{}",target.canonical)])?;
-            execute_cached(
-                tx,
-                "INSERT OR IGNORE INTO evidence(assertion_id,passage_id,excerpt_quote,start_offset,end_offset) VALUES (?1,?2,?3,?4,?5)",
-                params![assertion, passage, excerpt_quote, start_offset, end_offset],
-            )?;
-        }
-    }
     Ok(())
 }
 
@@ -2708,7 +2763,7 @@ fn index_typed_assertions_cached(
                 params![id, phrase.canonical, phrase.label],
             )?;
             for (start, end) in &phrase.mentions {
-                execute_cached(tx, "INSERT OR IGNORE INTO concept_mentions(id,concept_id,passage_id,start_offset,end_offset) VALUES (?1,?2,?3,?4,?5)",params![format!("{passage}:{id}:{start}"),id,passage,start,end])?;
+                execute_cached(tx, "INSERT OR IGNORE INTO concept_mentions(concept_id,passage_id,start_offset,end_offset) VALUES (?1,?2,?3,?4)",params![id,passage,start,end])?;
             }
         }
         let rel_id = ensure_relationship(tx, &subj_id, &obj_id, &cand.predicate)?;

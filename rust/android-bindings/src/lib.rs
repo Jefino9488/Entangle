@@ -1999,7 +1999,7 @@ mod tests {
         .unwrap();
 
         let engine = Engine::open(db.to_string_lossy().into_owned()).unwrap();
-        assert_eq!(engine.status().unwrap().schema_version, 14);
+        assert_eq!(engine.status().unwrap().schema_version, 18);
 
         engine
             .register_document(

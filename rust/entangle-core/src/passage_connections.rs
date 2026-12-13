@@ -686,8 +686,8 @@ impl Store {
         let stage_t = profile_start(profile.is_some());
         let scan_t = profile_start(profile.is_some());
         let semantic_fetch = cap + seen_rel_ids.len();
-        let semantic_hits = semantic::semantic_similar_passages(
-            &self.connection,
+        let semantic_hits = semantic::semantic_similar_passages_for_store(
+            self,
             &source,
             other_books_only,
             semantic_fetch,

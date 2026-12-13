@@ -1,6 +1,6 @@
 use crate::models::{
     AssertionDetail, Concept, ConnectedComponent, EvidenceDetail, GraphEdgeSummary, GraphPath,
-    GraphSubgraph, RankedConcept, RelationshipType,
+    RankedConcept, RelationshipType,
 };
 use crate::CoreError;
 use petgraph::algo::astar;
@@ -9,7 +9,7 @@ use petgraph::unionfind::UnionFind;
 use petgraph::visit::{EdgeFiltered, EdgeRef};
 use petgraph::Direction;
 use rusqlite::{params_from_iter, Connection};
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 #[derive(Clone, Debug)]
 struct ConceptNode {
@@ -58,10 +58,8 @@ impl GraphProjection {
 
         {
             let mut stmt = connection.prepare(
-                "SELECT c.id, c.label, count(m.id) \
+                "SELECT c.id, c.label, c.mention_count \
                  FROM concepts c \
-                 LEFT JOIN concept_mentions m ON m.concept_id = c.id \
-                 GROUP BY c.id \
                  ORDER BY c.id",
             )?;
             let rows = stmt.query_map([], |r| {
@@ -243,217 +241,6 @@ impl GraphProjection {
             node_index,
             pagerank,
             opposing_predicates,
-        })
-    }
-
-    pub(crate) fn graph_neighborhood(
-        &self,
-        evidence_connection: Option<&Connection>,
-        concept_id: &str,
-        depth: u32,
-        relationship_types: &[String],
-        provenance_filter: Option<&str>,
-        limit: u32,
-    ) -> Result<GraphSubgraph, CoreError> {
-        self.graph_neighborhood_filtered(
-            evidence_connection,
-            concept_id,
-            depth,
-            relationship_types,
-            provenance_filter,
-            false,
-            limit,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn graph_neighborhood_filtered(
-        &self,
-        evidence_connection: Option<&Connection>,
-        concept_id: &str,
-        depth: u32,
-        relationship_types: &[String],
-        provenance_filter: Option<&str>,
-        exclude_co_occurrence: bool,
-        limit: u32,
-    ) -> Result<GraphSubgraph, CoreError> {
-        let allowed_types =
-            self.parse_type_filter(relationship_types.iter().map(String::as_str))?;
-        let prov_filter = normalize_filter(provenance_filter);
-
-        let Some(&center_idx) = self.node_index.get(concept_id) else {
-            return Ok(GraphSubgraph {
-                center_concept_id: concept_id.to_string(),
-                nodes: Vec::new(),
-                edges: Vec::new(),
-                truncated: false,
-            });
-        };
-
-        let max_depth = depth.min(4);
-        let max_nodes = limit.clamp(1, 200) as usize;
-
-        let mut visited: HashSet<NodeIndex> = HashSet::new();
-        visited.insert(center_idx);
-        let mut node_order: Vec<NodeIndex> = vec![center_idx];
-        let mut frontier: VecDeque<NodeIndex> = VecDeque::new();
-        frontier.push_back(center_idx);
-        let mut truncated = false;
-
-        for _ in 0..max_depth {
-            if frontier.is_empty() {
-                break;
-            }
-            let mut candidates: HashMap<NodeIndex, (u32, u32)> = HashMap::new();
-            while let Some(u) = frontier.pop_front() {
-                for dir in [Direction::Outgoing, Direction::Incoming] {
-                    for edge in self.graph.edges_directed(u, dir) {
-                        let meta = edge.weight();
-                        if exclude_co_occurrence
-                            && meta.relationship_type == RelationshipType::CoOccursWith.as_str()
-                        {
-                            continue;
-                        }
-                        if !edge_matches_filters(meta, &allowed_types, prov_filter) {
-                            continue;
-                        }
-                        let neighbor = match dir {
-                            Direction::Outgoing => edge.target(),
-                            Direction::Incoming => edge.source(),
-                        };
-                        if visited.contains(&neighbor) {
-                            continue;
-                        }
-                        let ev_count: u32 = meta
-                            .assertions
-                            .iter()
-                            .filter(|a| provenance_matches(a, prov_filter))
-                            .map(|a| a.evidence_count)
-                            .sum();
-                        let entry = candidates.entry(neighbor).or_insert((0, 0));
-                        entry.0 = entry.0.max(ev_count);
-                        entry.1 = entry.1.saturating_add(1);
-                    }
-                }
-            }
-            if candidates.is_empty() {
-                break;
-            }
-            let mut sorted_candidates: Vec<(NodeIndex, u32, u32)> = candidates
-                .into_iter()
-                .map(|(idx, (best_ev, links))| (idx, best_ev, links))
-                .collect();
-            sorted_candidates.sort_by(|a, b| {
-                b.1.cmp(&a.1)
-                    .then_with(|| b.2.cmp(&a.2))
-                    .then_with(|| {
-                        self.graph[b.0]
-                            .concept
-                            .mention_count
-                            .cmp(&self.graph[a.0].concept.mention_count)
-                    })
-                    .then_with(|| self.node_rank(b.0).total_cmp(&self.node_rank(a.0)))
-                    .then_with(|| self.graph[a.0].concept.id.cmp(&self.graph[b.0].concept.id))
-            });
-
-            let mut next_frontier = VecDeque::new();
-            for (idx, _, _) in sorted_candidates {
-                if node_order.len() >= max_nodes {
-                    truncated = true;
-                    break;
-                }
-                if visited.insert(idx) {
-                    node_order.push(idx);
-                    next_frontier.push_back(idx);
-                }
-            }
-            frontier = next_frontier;
-            if truncated {
-                break;
-            }
-        }
-
-        let mut selected_edges: Vec<(EdgeIndex, Vec<&AssertionMeta>)> = Vec::new();
-        let mut needed_assertion_ids: BTreeSet<String> = BTreeSet::new();
-
-        for edge in self.graph.edge_references() {
-            if !visited.contains(&edge.source()) || !visited.contains(&edge.target()) {
-                continue;
-            }
-            let meta = edge.weight();
-            if exclude_co_occurrence
-                && meta.relationship_type == RelationshipType::CoOccursWith.as_str()
-            {
-                continue;
-            }
-            if !allowed_types.is_empty() && !allowed_types.contains(meta.relationship_type.as_str())
-            {
-                continue;
-            }
-            let filtered_assertions: Vec<&AssertionMeta> = meta
-                .assertions
-                .iter()
-                .filter(|a| provenance_matches(a, prov_filter))
-                .collect();
-            if filtered_assertions.is_empty() {
-                continue;
-            }
-            if evidence_connection.is_some() {
-                needed_assertion_ids.extend(filtered_assertions.iter().map(|a| a.id.clone()));
-            }
-            selected_edges.push((edge.id(), filtered_assertions));
-        }
-
-        let evidence_map = evidence_connection
-            .map(|connection| hydrate_evidence(connection, &needed_assertion_ids))
-            .transpose()?;
-        let contradiction_pairs = self.filtered_contradiction_pairs(prov_filter);
-
-        let mut edges: Vec<GraphEdgeSummary> = selected_edges
-            .into_iter()
-            .map(|(edge_idx, assertions)| {
-                build_edge_summary(
-                    &self.graph[edge_idx],
-                    &assertions,
-                    evidence_map.as_ref(),
-                    &contradiction_pairs,
-                )
-            })
-            .collect();
-        edges.sort_by(|a, b| {
-            b.evidence_count
-                .cmp(&a.evidence_count)
-                .then_with(|| b.assertion_count.cmp(&a.assertion_count))
-                .then_with(|| a.relationship_id.cmp(&b.relationship_id))
-        });
-
-        let mut nodes: Vec<RankedConcept> = node_order
-            .into_iter()
-            .map(|idx| {
-                self.build_filtered_ranked_concept(
-                    idx,
-                    &allowed_types,
-                    prov_filter,
-                    exclude_co_occurrence,
-                )
-            })
-            .collect();
-        if nodes.len() > 1 {
-            let mut rest = nodes.split_off(1);
-            rest.sort_by(|a, b| {
-                b.score
-                    .total_cmp(&a.score)
-                    .then_with(|| b.evidence_count.cmp(&a.evidence_count))
-                    .then_with(|| a.concept.id.cmp(&b.concept.id))
-            });
-            nodes.extend(rest);
-        }
-
-        Ok(GraphSubgraph {
-            center_concept_id: concept_id.to_string(),
-            nodes,
-            edges,
-            truncated,
         })
     }
 
@@ -745,75 +532,6 @@ impl GraphProjection {
         }
     }
 
-    pub(crate) fn relationship_assertions(
-        &self,
-        connection: &Connection,
-        source_concept_id: &str,
-        target_concept_id: &str,
-        relationship_type: Option<&str>,
-    ) -> Result<Vec<AssertionDetail>, CoreError> {
-        let allowed_types = self.parse_type_filter(relationship_type)?;
-        let (Some(&src_idx), Some(&tgt_idx)) = (
-            self.node_index.get(source_concept_id),
-            self.node_index.get(target_concept_id),
-        ) else {
-            return Ok(Vec::new());
-        };
-
-        let mut seen_ids = HashSet::new();
-        let mut matched = Vec::new();
-
-        for edge in self.graph.edges_connecting(src_idx, tgt_idx) {
-            let meta = edge.weight();
-            if !allowed_types.is_empty() && !allowed_types.contains(meta.relationship_type.as_str())
-            {
-                continue;
-            }
-            for a in &meta.assertions {
-                if seen_ids.insert(a.id.as_str()) {
-                    matched.push((meta, a));
-                }
-            }
-        }
-
-        if src_idx != tgt_idx {
-            for edge in self.graph.edges_connecting(tgt_idx, src_idx) {
-                let meta = edge.weight();
-                if !meta.symmetric {
-                    continue;
-                }
-                if !allowed_types.is_empty()
-                    && !allowed_types.contains(meta.relationship_type.as_str())
-                {
-                    continue;
-                }
-                for a in &meta.assertions {
-                    if seen_ids.insert(a.id.as_str()) {
-                        matched.push((meta, a));
-                    }
-                }
-            }
-        }
-
-        let needed_ids: BTreeSet<String> = matched.iter().map(|(_, a)| a.id.clone()).collect();
-        let evidence_map = hydrate_evidence(connection, &needed_ids)?;
-
-        let mut details: Vec<AssertionDetail> = matched
-            .into_iter()
-            .map(|(edge, assertion)| assertion_detail(edge, assertion, &evidence_map))
-            .collect();
-
-        details.sort_by(|a, b| {
-            b.confidence
-                .total_cmp(&a.confidence)
-                .then_with(|| a.provenance.cmp(&b.provenance))
-                .then_with(|| a.edition_id.cmp(&b.edition_id))
-                .then_with(|| a.id.cmp(&b.id))
-        });
-
-        Ok(details)
-    }
-
     fn node_rank(&self, idx: NodeIndex) -> f64 {
         self.pagerank.get(idx.index()).copied().unwrap_or(0.0)
     }
@@ -1011,27 +729,11 @@ pub(crate) fn hydrate_evidence(
     Ok(map)
 }
 
-fn normalize_filter(raw: Option<&str>) -> Option<&str> {
-    raw.map(str::trim).filter(|s| !s.is_empty())
-}
-
 fn provenance_matches(meta: &AssertionMeta, filter: Option<&str>) -> bool {
     match filter {
         None => true,
         Some(expected) => meta.provenance.eq_ignore_ascii_case(expected),
     }
-}
-
-fn edge_matches_filters(
-    meta: &EdgeMeta,
-    allowed_types: &HashSet<&str>,
-    prov_filter: Option<&str>,
-) -> bool {
-    (allowed_types.is_empty() || allowed_types.contains(meta.relationship_type.as_str()))
-        && meta
-            .assertions
-            .iter()
-            .any(|a| provenance_matches(a, prov_filter))
 }
 
 fn ordered_pair(a: &str, b: &str) -> (String, String) {

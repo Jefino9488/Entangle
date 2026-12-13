@@ -1,7 +1,13 @@
 //! SQLite is the source of truth for the selected model and committed passage vectors.
-use crate::semantic::{decode_f32_le, encode_f32_le, SemanticHit};
+use crate::semantic::{decode_f32_le, encode_f32_le, hydrate_semantic_hits_by_rowid, SemanticHit};
+use crate::vector_index::{
+    build_hybrid_index_from_db, HybridIndexManifest, HybridIndexStats, HybridVectorIndex,
+    SemanticRetrievalConfig, SemanticRetrievalMode,
+};
 use crate::{passage_row, CoreError, Passage, Store, PASSAGE_COLUMNS, PASSAGE_JOIN};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use std::path::PathBuf;
+use std::sync::{atomic::AtomicBool, Arc};
 
 /// Bump when preprocessing, pooling or the persisted vector representation changes.
 const EMBEDDING_VERSION: u32 = 1;
@@ -82,6 +88,12 @@ impl Store {
         )?;
         tx.commit()?;
         self.invalidate_caches();
+        let changed = previous.as_ref().is_some_and(|(old, _)| old != fingerprint);
+        if changed {
+            if let Some(dir) = self.sidecar_vector_dir() {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
         Ok(previous
             .map(|(old, _)| old)
             .filter(|old| old != fingerprint))
@@ -97,6 +109,9 @@ impl Store {
             )
             .optional()?;
         self.invalidate_caches();
+        if let Some(dir) = self.sidecar_vector_dir() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
         Ok(previous)
     }
 
@@ -259,10 +274,13 @@ impl Store {
                  WHERE p.id=?1 AND p.text=?2 AND m.fingerprint=?3 AND m.dimensions=?4 AND m.embedding_version=?5
                  ON CONFLICT(passage_id) DO NOTHING",
             )?;
+            let mut del_dist = tx.prepare_cached(
+                "DELETE FROM passage_embeddings WHERE passage_id=?1 AND is_neural=0",
+            )?;
             for (passage, vector) in passages.iter().zip(vectors) {
                 let bytes = encode_f32_le(vector);
                 let checksum = crc32fast::hash(&bytes);
-                written += stmt.execute(params![
+                let inserted = stmt.execute(params![
                     passage.id,
                     passage.text,
                     model.fingerprint,
@@ -271,6 +289,10 @@ impl Store {
                     bytes,
                     checksum,
                 ])?;
+                if inserted != 0 {
+                    del_dist.execute([&passage.id])?;
+                    written += inserted;
+                }
             }
         }
         tx.commit()?;
@@ -278,6 +300,383 @@ impl Store {
             self.invalidate_caches();
         }
         Ok(written)
+    }
+
+    pub fn sidecar_vector_dir(&self) -> Option<PathBuf> {
+        self.db_path
+            .as_ref()
+            .map(|p| PathBuf::from(format!("{}.semantic-vec", p.display())))
+    }
+
+    pub fn semantic_retrieval_config(&self) -> SemanticRetrievalConfig {
+        *self.semantic_config.borrow()
+    }
+
+    pub fn set_semantic_retrieval_config(&self, config: SemanticRetrievalConfig) {
+        *self.semantic_config.borrow_mut() = SemanticRetrievalConfig {
+            mode: config.mode,
+            candidate_pool_size: config.candidate_pool_size.max(1),
+        };
+    }
+
+    pub(crate) fn vectors_revision(&self) -> Result<u64, CoreError> {
+        let rev: i64 = self
+            .connection
+            .query_row(
+                "SELECT vectors_revision FROM semantic_index_state WHERE singleton = 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        Ok(rev.max(0) as u64)
+    }
+
+    pub fn hybrid_index_status(&self) -> Result<Option<HybridIndexManifest>, CoreError> {
+        let Some(sidecar_dir) = self.sidecar_vector_dir() else {
+            return Ok(None);
+        };
+        let manifest_path = sidecar_dir.join("manifest.json");
+        let Ok(bytes) = std::fs::read(&manifest_path) else {
+            return Ok(None);
+        };
+        Ok(serde_json::from_slice(&bytes).ok())
+    }
+
+    pub fn rebuild_hybrid_semantic_index(&mut self) -> Result<Option<HybridIndexStats>, CoreError> {
+        self.rebuild_hybrid_semantic_index_cancellable(None)
+    }
+
+    pub fn rebuild_hybrid_semantic_index_cancellable(
+        &mut self,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Option<HybridIndexStats>, CoreError> {
+        let Some(sidecar_dir) = self.sidecar_vector_dir() else {
+            return Ok(None);
+        };
+        let Some(model) = self.semantic_model()? else {
+            return Ok(None);
+        };
+        // Drop any cached mmap handles before pruning old generation directories.
+        *self.hybrid_index_cache.borrow_mut() = None;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Deferred)?;
+        let rev: i64 = tx
+            .query_row(
+                "SELECT vectors_revision FROM semantic_index_state WHERE singleton = 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        let stats = build_hybrid_index_from_db(
+            &tx,
+            &sidecar_dir,
+            &model,
+            EMBEDDING_VERSION,
+            rev.max(0) as u64,
+            cancel,
+        )?;
+        tx.commit()?;
+        Ok(Some(stats))
+    }
+
+    pub(crate) fn load_hybrid_index(&self) -> Result<Option<Arc<HybridVectorIndex>>, CoreError> {
+        let Some(sidecar_dir) = self.sidecar_vector_dir() else {
+            return Ok(None);
+        };
+        let Some(model) = self.semantic_model()? else {
+            return Ok(None);
+        };
+        let epoch = self.cache_epoch()?;
+        let rev = self.vectors_revision()?;
+        {
+            let cache = self.hybrid_index_cache.borrow();
+            if let Some((cached_epoch, cached_rev, idx)) = cache.as_ref() {
+                if *cached_epoch == epoch
+                    && *cached_rev == rev
+                    && idx.manifest.fingerprint == model.fingerprint
+                    && idx.manifest.dimensions == model.dimensions
+                {
+                    return Ok(Some(Arc::clone(idx)));
+                }
+            }
+        }
+        let expected_count: usize = self.connection.query_row(
+            "SELECT count(*) FROM semantic_vectors WHERE fingerprint=?1 AND dimensions=?2 AND embedding_version=?3",
+            params![model.fingerprint, model.dimensions, EMBEDDING_VERSION],
+            |r| r.get::<_, i64>(0),
+        )?.max(0) as usize;
+
+        let Some(idx) = HybridVectorIndex::open_and_validate(
+            &sidecar_dir,
+            &model,
+            EMBEDDING_VERSION,
+            rev,
+            expected_count,
+            true,
+        )?
+        else {
+            *self.hybrid_index_cache.borrow_mut() = None;
+            return Ok(None);
+        };
+        let arc = Arc::new(idx);
+        *self.hybrid_index_cache.borrow_mut() = Some((epoch, rev, Arc::clone(&arc)));
+        Ok(Some(arc))
+    }
+
+    pub(crate) fn dense_hits_configured(
+        &self,
+        source: &Passage,
+        other_books_only: bool,
+        limit: usize,
+        threshold: f32,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Option<Vec<SemanticHit>>, CoreError> {
+        let config = self.semantic_retrieval_config();
+        if config.mode == SemanticRetrievalMode::Fp32Exact {
+            return dense_hits(&self.connection, source, other_books_only, limit, threshold);
+        }
+        let Some(hybrid) = self.load_hybrid_index()? else {
+            return dense_hits(&self.connection, source, other_books_only, limit, threshold);
+        };
+        let stored = self
+            .connection
+            .query_row(
+                "SELECT p.rowid, m.fingerprint, m.model_id, m.dimensions, v.vector_blob, v.checksum
+                 FROM semantic_model m
+                 JOIN semantic_vectors v USING(fingerprint, dimensions, embedding_version)
+                 JOIN passages p ON p.id = v.passage_id
+                 WHERE m.selected = 1 AND m.embedding_version = ?1 AND v.passage_id = ?2",
+                params![EMBEDDING_VERSION, source.id],
+                |row| {
+                    let Some((blob, checksum)) =
+                        row.get::<_, Vec<u8>>(4).ok().zip(row.get::<_, u32>(5).ok())
+                    else {
+                        return Ok(None);
+                    };
+                    Ok(Some((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, u32>(3)?,
+                        blob,
+                        checksum,
+                    )))
+                },
+            )
+            .optional()?
+            .flatten();
+        let Some((source_rowid, fingerprint, model_id, dimensions, source_blob, checksum)) = stored
+        else {
+            return Ok(None);
+        };
+        if !valid_blob(&source_blob, checksum, dimensions) {
+            return Ok(None);
+        }
+        let source_vector = decode_f32_le(&source_blob);
+        if !normalized(&source_vector, dimensions) {
+            return Ok(None);
+        }
+        let excluded_doc = other_books_only.then_some(source.document_id.as_str());
+        let row_hits = hybrid.search_by_vector(
+            &source_vector,
+            Some(source_rowid),
+            excluded_doc,
+            &config,
+            limit,
+            threshold,
+            cancel,
+        )?;
+        let label = format!("{model_id} · {}", &fingerprint[..12]);
+        Ok(Some(hydrate_semantic_hits_by_rowid(
+            &self.connection,
+            row_hits,
+            limit,
+            &label,
+            true,
+        )?))
+    }
+
+    pub fn semantic_search_by_vector(
+        &self,
+        query_vector: &[f32],
+        exclude_passage_id: Option<&str>,
+        exclude_document_id: Option<&str>,
+        limit: usize,
+        threshold: f32,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Vec<(Passage, f64)>, CoreError> {
+        let Some(model) = self.semantic_model()? else {
+            return Ok(Vec::new());
+        };
+        if !normalized(query_vector, model.dimensions) {
+            return Err(CoreError::Validation(
+                "Query vector must match selected model dimensions and L2 normalization".into(),
+            ));
+        }
+        let config = self.semantic_retrieval_config();
+        let exclude_rowid = if let Some(pid) = exclude_passage_id {
+            self.connection
+                .query_row("SELECT rowid FROM passages WHERE id=?1", [pid], |r| {
+                    r.get(0)
+                })
+                .optional()?
+        } else {
+            None
+        };
+        if config.mode != SemanticRetrievalMode::Fp32Exact {
+            if let Some(hybrid) = self.load_hybrid_index()? {
+                let row_hits = hybrid.search_by_vector(
+                    query_vector,
+                    exclude_rowid,
+                    exclude_document_id,
+                    &config,
+                    limit,
+                    threshold,
+                    cancel,
+                )?;
+                let label = format!("{} · {}", model.model_id, &model.fingerprint[..12]);
+                return Ok(hydrate_semantic_hits_by_rowid(
+                    &self.connection,
+                    row_hits,
+                    limit,
+                    &label,
+                    true,
+                )?
+                .into_iter()
+                .map(|h| (h.passage, h.similarity))
+                .collect());
+            }
+        }
+        let mut stmt = self.connection.prepare_cached(
+            "SELECT v.passage_id, v.vector_blob, v.checksum FROM semantic_vectors v
+             WHERE v.fingerprint=?1 AND v.dimensions=?2 AND v.embedding_version=?3",
+        )?;
+        let expected_bytes = model.dimensions as usize * 4;
+        let mut rows = stmt.query(params![
+            model.fingerprint,
+            model.dimensions,
+            EMBEDDING_VERSION
+        ])?;
+        let mut top = Vec::<(String, f64, f64)>::with_capacity(limit + 1);
+        while let Some(row) = rows.next()? {
+            if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+                return Err(CoreError::Cancelled);
+            }
+            let Some((blob, checksum)) = row
+                .get_ref(1)?
+                .as_blob()
+                .ok()
+                .zip(row.get::<_, u32>(2).ok())
+            else {
+                continue;
+            };
+            if blob.len() != expected_bytes {
+                continue;
+            }
+            let dot = dot_f32_le(query_vector, blob);
+            if !dot.is_finite() || dot < threshold {
+                continue;
+            }
+            let score = f64::from(dot.clamp(-1.0, 1.0));
+            if top.len() == limit && top.last().is_some_and(|last| score < last.2) {
+                continue;
+            }
+            if !valid_blob(blob, checksum, model.dimensions) {
+                continue;
+            }
+            let id: String = row.get(0)?;
+            if exclude_passage_id.is_some_and(|ep| ep == id) {
+                continue;
+            }
+            let index = top.partition_point(|(other, _, previous)| {
+                *previous > score || (*previous == score && *other < id)
+            });
+            if index < limit {
+                if let Some(excluded_doc) = exclude_document_id {
+                    if !is_other_document(&self.connection, &id, excluded_doc)? {
+                        continue;
+                    }
+                }
+                top.insert(index, (id, score, score));
+                top.truncate(limit);
+            }
+        }
+        let label = format!("{} · {}", model.model_id, &model.fingerprint[..12]);
+        Ok(
+            crate::semantic::hydrate_semantic_hits(&self.connection, top, limit, &label, true)?
+                .into_iter()
+                .map(|h| (h.passage, h.similarity))
+                .collect(),
+        )
+    }
+
+    pub fn binary_candidate_passage_ids(
+        &self,
+        source_passage_id: &str,
+        other_books_only: bool,
+        candidate_k: usize,
+    ) -> Result<Vec<String>, CoreError> {
+        let Some(hybrid) = self.load_hybrid_index()? else {
+            return Err(CoreError::Validation(
+                "Hybrid vector index is not built or is stale".into(),
+            ));
+        };
+        let Some(source) = read_passage(&self.connection, source_passage_id)? else {
+            return Err(CoreError::Validation("Unknown source passage".into()));
+        };
+        let stored = self
+            .connection
+            .query_row(
+                "SELECT p.rowid, v.vector_blob, v.checksum, m.dimensions
+                 FROM semantic_model m
+                 JOIN semantic_vectors v USING(fingerprint, dimensions, embedding_version)
+                 JOIN passages p ON p.id = v.passage_id
+                 WHERE m.selected = 1 AND m.embedding_version = ?1 AND v.passage_id = ?2",
+                params![EMBEDDING_VERSION, source.id],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, Vec<u8>>(1)?,
+                        row.get::<_, u32>(2)?,
+                        row.get::<_, u32>(3)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((source_rowid, source_blob, checksum, dimensions)) = stored else {
+            return Ok(Vec::new());
+        };
+        if !valid_blob(&source_blob, checksum, dimensions) {
+            return Ok(Vec::new());
+        }
+        let source_vector = decode_f32_le(&source_blob);
+        let rowids = hybrid.binary_candidates(
+            &source_vector,
+            Some(source_rowid),
+            other_books_only.then_some(source.document_id.as_str()),
+            candidate_k,
+        )?;
+        let mut by_rowid = std::collections::HashMap::with_capacity(rowids.len());
+        let mut stmt = self.connection.prepare_cached(
+            "SELECT rowid, id FROM passages WHERE rowid IN (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32)",
+        )?;
+        for chunk in rowids.chunks(32) {
+            let mut slots: [Option<i64>; 32] = [None; 32];
+            for (slot, &rid) in slots.iter_mut().zip(chunk.iter()) {
+                *slot = Some(rid);
+            }
+            let mut rows = stmt.query(rusqlite::params_from_iter(slots))?;
+            while let Some(r) = rows.next()? {
+                by_rowid.insert(r.get::<_, i64>(0)?, r.get::<_, String>(1)?);
+            }
+        }
+        Ok(rowids
+            .into_iter()
+            .filter_map(|rid| by_rowid.remove(&rid))
+            .collect())
     }
 
     pub fn dense_neighbors(
@@ -289,17 +688,12 @@ impl Store {
         let Some(source) = read_passage(&self.connection, passage_id)? else {
             return Err(CoreError::Validation("Unknown source passage".into()));
         };
-        Ok(dense_hits(
-            &self.connection,
-            &source,
-            other_books_only,
-            limit.clamp(1, 100),
-            -1.0,
-        )?
-        .unwrap_or_default()
-        .into_iter()
-        .map(|hit| (hit.passage, hit.similarity))
-        .collect())
+        Ok(self
+            .dense_hits_configured(&source, other_books_only, limit.clamp(1, 100), -1.0, None)?
+            .unwrap_or_default()
+            .into_iter()
+            .map(|hit| (hit.passage, hit.similarity))
+            .collect())
     }
 }
 
