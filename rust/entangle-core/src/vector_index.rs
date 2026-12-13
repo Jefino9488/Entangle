@@ -817,12 +817,25 @@ pub fn build_hybrid_index_from_db(
     cancel: Option<&AtomicBool>,
 ) -> Result<HybridIndexStats, CoreError> {
     fs::create_dir_all(sidecar_dir)?;
+    let lock_file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(sidecar_dir.join(".build.lock"))?;
+    lock_file.lock()?;
+
     let prev_gen: u64 = fs::read(sidecar_dir.join("manifest.json"))
         .ok()
         .and_then(|b| serde_json::from_slice::<HybridIndexManifest>(&b).ok())
         .map(|m| m.generation)
         .unwrap_or(0);
-    let next_gen = prev_gen.saturating_add(1).max(1);
+    let mut next_gen = prev_gen.saturating_add(1).max(1);
+    while sidecar_dir.join(format!("gen_{next_gen}")).exists() {
+        next_gen = next_gen
+            .checked_add(1)
+            .ok_or_else(|| CoreError::Processing("Hybrid index generation overflow".into()))?;
+    }
 
     let seq = STAGING_SEQ.fetch_add(1, AtomicOrdering::Relaxed);
     let staging_name = format!(

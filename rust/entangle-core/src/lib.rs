@@ -1517,7 +1517,7 @@ impl Store {
         // Driving from `concept_mentions` uses `mentions_concept_passage` without a temp B-tree,
         // and typed passage membership uses the sparse non-co-occurrence partial indexes once per concept.
         let sql = format!(
-            "SELECT {PASSAGE_COLUMNS}, count(m.id) AS m_cnt
+            "SELECT {PASSAGE_COLUMNS}, count(*) AS m_cnt
              FROM concept_mentions m
              CROSS JOIN passages p ON p.id = m.passage_id
              JOIN document_editions e ON e.id = p.edition_id

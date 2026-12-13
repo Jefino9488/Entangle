@@ -489,7 +489,8 @@ impl Store {
             threshold,
             cancel,
         )?;
-        let label = format!("{model_id} · {}", &fingerprint[..12]);
+        let short_fp: String = fingerprint.chars().take(12).collect();
+        let label = format!("{model_id} · {short_fp}");
         Ok(Some(hydrate_semantic_hits_by_rowid(
             &self.connection,
             row_hits,
@@ -537,7 +538,8 @@ impl Store {
                     threshold,
                     cancel,
                 )?;
-                let label = format!("{} · {}", model.model_id, &model.fingerprint[..12]);
+                let short_fp: String = model.fingerprint.chars().take(12).collect();
+                let label = format!("{} · {short_fp}", model.model_id);
                 return Ok(hydrate_semantic_hits_by_rowid(
                     &self.connection,
                     row_hits,
@@ -604,7 +606,8 @@ impl Store {
                 top.truncate(limit);
             }
         }
-        let label = format!("{} · {}", model.model_id, &model.fingerprint[..12]);
+        let short_fp: String = model.fingerprint.chars().take(12).collect();
+        let label = format!("{} · {short_fp}", model.model_id);
         Ok(
             crate::semantic::hydrate_semantic_hits(&self.connection, top, limit, &label, true)?
                 .into_iter()
@@ -832,7 +835,8 @@ pub(crate) fn dense_hits(
             top.truncate(limit);
         }
     }
-    let label = format!("{model_id} · {}", &fingerprint[..12]);
+    let short_fp: String = fingerprint.chars().take(12).collect();
+    let label = format!("{model_id} · {short_fp}");
     Ok(Some(crate::semantic::hydrate_semantic_hits(
         conn, top, limit, &label, true,
     )?))

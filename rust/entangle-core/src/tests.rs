@@ -4459,3 +4459,91 @@ fn hybrid_incremental_import_vector_search_lazy_graph_pagination_and_v14_migrati
     assert!(reviewed_exists);
     assert!(!dist_exists);
 }
+
+#[test]
+fn concurrent_hybrid_rebuilds_short_fingerprint_and_fts_integrity_hold() {
+    use crate::vector_index::{SemanticRetrievalConfig, SemanticRetrievalMode};
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("concurrent_and_edge.sqlite");
+    let mut store = Store::open(&db).unwrap();
+
+    register(
+        &mut store,
+        dir.path(),
+        "d1",
+        "The radial nerve runs in the spiral groove of the humerus.",
+    );
+    finish(&mut store, "d1");
+    register(
+        &mut store,
+        dir.path(),
+        "d2",
+        "Humerus shaft fracture compresses the radial nerve inside the spiral groove.",
+    );
+    finish(&mut store, "d2");
+
+    // 64-char fingerprint, non-64-divisible dims (8), and label formatting
+    let fp = "f".repeat(64);
+    store.select_semantic_model(&fp, "mini", "v1", 8).unwrap();
+    let model = store.semantic_model().unwrap().unwrap();
+    let batch = store.semantic_batch(&model, i64::MIN, 32).unwrap();
+    let mut vec = vec![0.0_f32; 8];
+    vec[0] = 1.0;
+    let vecs = vec![vec.clone(); batch.len()];
+    store.persist_semantic_batch(&model, &batch, &vecs).unwrap();
+    store.rebuild_hybrid_semantic_index().unwrap().unwrap();
+    store.set_semantic_retrieval_config(SemanticRetrievalConfig {
+        mode: SemanticRetrievalMode::HybridBinaryInt8,
+        candidate_pool_size: 100,
+    });
+    let d1_p0 = store.passages("d1", None).unwrap()[0].id.clone();
+    let hits = store.dense_neighbors(&d1_p0, true, 5).unwrap();
+    assert_eq!(hits.len(), 1);
+    let vec_hits = store
+        .semantic_search_by_vector(&vec, Some(&d1_p0), Some("d1"), 5, 0.0, None)
+        .unwrap();
+    assert_eq!(vec_hits.len(), 1);
+
+    // Concurrent rebuilds from 4 threads against the same sidecar directory must serialize cleanly
+    let db_arc = std::sync::Arc::new(db.clone());
+    let handles: Vec<_> = (0..4)
+        .map(|_| {
+            let db_p = std::sync::Arc::clone(&db_arc);
+            std::thread::spawn(move || {
+                let mut s = Store::open(db_p.as_path()).unwrap();
+                s.rebuild_hybrid_semantic_index().unwrap().unwrap()
+            })
+        })
+        .collect();
+    for h in handles {
+        let stats = h.join().unwrap();
+        assert_eq!(stats.vector_count, 2);
+    }
+    assert!(store.load_hybrid_index().unwrap().is_some());
+
+    // Inserting & removing a document with concept aliases preserves FTS5/trigram index integrity
+    store
+        .connection
+        .execute(
+            "INSERT OR IGNORE INTO concept_aliases(concept_id, alias) VALUES ('c:radial nerve', 'musculospiral nerve')",
+            [],
+        )
+        .unwrap();
+    store.remove_document("d2").unwrap();
+    store.remove_document("d1").unwrap();
+    store
+        .connection
+        .execute(
+            "INSERT INTO concepts_fts(concepts_fts) VALUES('integrity-check')",
+            [],
+        )
+        .unwrap();
+    store
+        .connection
+        .execute(
+            "INSERT INTO concepts_trigram_fts(concepts_trigram_fts) VALUES('integrity-check')",
+            [],
+        )
+        .unwrap();
+}

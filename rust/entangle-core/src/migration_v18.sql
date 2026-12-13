@@ -16,7 +16,7 @@ CREATE TABLE concept_mentions_v18 (
     PRIMARY KEY(concept_id, passage_id, start_offset)
 ) WITHOUT ROWID;
 
-INSERT INTO concept_mentions_v18(concept_id, passage_id, start_offset, end_offset, id)
+INSERT OR IGNORE INTO concept_mentions_v18(concept_id, passage_id, start_offset, end_offset, id)
 SELECT concept_id, passage_id, start_offset, end_offset, '' FROM concept_mentions;
 
 DROP TABLE concept_mentions;

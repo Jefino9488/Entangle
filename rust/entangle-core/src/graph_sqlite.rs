@@ -1246,9 +1246,17 @@ pub(crate) fn graph_evidence_sqlite(
                 } else {
                     format!("c:{}", parts[1])
                 };
-                if let (Some(c1), Some(c2)) =
-                    (load_concept(conn, &c1_id)?, load_concept(conn, &c2_id)?)
-                {
+                let c1 = match load_concept(conn, &c1_id)? {
+                    Some(c) => Some(c),
+                    None if c1_id != parts[0] => load_concept(conn, parts[0])?,
+                    None => None,
+                };
+                let c2 = match load_concept(conn, &c2_id)? {
+                    Some(c) => Some(c),
+                    None if c2_id != parts[1] => load_concept(conn, parts[1])?,
+                    None => None,
+                };
+                if let (Some(c1), Some(c2)) = (c1, c2) {
                     let sql = format!(
                         "SELECT {PASSAGE_COLUMNS}, p.rowid
                          FROM concept_mentions m1
