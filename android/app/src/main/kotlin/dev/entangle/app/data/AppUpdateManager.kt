@@ -203,6 +203,7 @@ class AppUpdateManager(
         includePreReleases: Boolean = includePreReleases(),
         currentVersionName: String = BuildConfig.VERSION_NAME,
         currentIsDebug: Boolean = BuildConfig.DEBUG,
+        preferredAbis: List<String> = Build.SUPPORTED_ABIS.toList(),
     ): AppUpdateRelease? {
         val json =
             transport.fetchText(
@@ -215,6 +216,7 @@ class AppUpdateManager(
             currentVersionName = currentVersionName,
             currentIsDebug = currentIsDebug,
             includePreReleases = includePreReleases,
+            preferredAbis = preferredAbis,
         )
     }
 

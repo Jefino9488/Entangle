@@ -2998,8 +2998,8 @@ class EntangleViewModel(
                                     error = null,
                                     statusNotice =
                                         when {
-                                            readyExisting != null && release != null ->
-                                                "Update v${release.versionName} is verified and ready to install."
+                                            readyExisting != null ->
+                                                "Update v${release?.versionName} is verified and ready to install."
                                             release != null ->
                                                 "Update v${release.versionName} is available."
                                             manual ->

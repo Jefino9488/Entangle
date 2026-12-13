@@ -1,0 +1,28 @@
+# Entangle Changelog
+
+## [0.2.1] - 2026-12-13
+
+### Highlights
+- **Dynamic Material 3 Expressive Navigation Bar**: Added a floating pill capsule navigation dock with continuous spring-physics sliding indicator (squash-and-stretch overshoot), dual-state filled/outlined icons, tactile press scaling, and an update badge indicator on Settings.
+- **Full Pre-Release APK Matrix (All Updatable In-App)**: Every pre-release now ships **Universal (`arm64-v8a` + `x86_64`)**, **Split ARM (`arm64-v8a`)**, and **Debug (`arm64-v8a` + `x86_64`)** APKs signed with the persistent release keystore so every variant updates cleanly in-place via Settings -> App Updates.
+- **Smart Variant Auto-Selection & Curated Changelogs**: In-app updater automatically picks the matching split `arm64-v8a` APK, `universal` APK (on non-ARM64 devices), or `-debug` APK (when running debug builds) and verifies SHA-256 against `SHA256SUMS.txt`.
+
+### UI, Navigation & Performance
+- Smooth horizontal `AnimatedContent` transition between **Books** and **Collections** with pinned search + connected `ButtonGroup` header and memoized sorting/grouping.
+- Responsive `44.dp` GPU-accelerated staggered speed-dial FAB menu (`ToggleFloatingActionButton` + `graphicsLayer` motion + animated scrim + Back dismissal).
+- Material 3 Expressive motion (`MotionScheme.expressive()`), `LoadingIndicator`, shape-morphing `ButtonDefaults.shapes()`, `IconButtonDefaults.toggleableShapes()`, and connected `ToggleButton` controls across Home, Profile, Onboarding, Settings, Word Lookup, and Connections.
+
+### Included APK Downloads
+- `entangle-0.2.1-arm64-v8a.apk` — Compact split ARM64 release APK (~54 MB, recommended for modern ARM64 phones).
+- `entangle-0.2.1-universal.apk` — Universal release APK (`arm64-v8a` + `x86_64`, installs across ARM64 phones and x86_64 tablets/emulators).
+- `entangle-0.2.1-debug.apk` — Universal debug APK (`arm64-v8a` + `x86_64`) with Privacy & Diagnostics telemetry enabled by default for evaluation.
+
+---
+
+## [0.2.0] - 2026-12-13
+
+### Highlights
+- Added **Material 3 Expressive** theming (`Material3 1.5.0-alpha18`), spring physics, interactive shape-morphing buttons, and expressive loading indicators.
+- Built **end-to-end In-App GitHub Releases Updater** with SemVer matching, pre-release opt-in, SHA-256 verification, `REQUEST_INSTALL_PACKAGES` handling, and `EntangleUpdateFileProvider`.
+- Added **Reader Profile & Local Reading Stats**, home corner profile avatar, and bottom-right Library FAB menu.
+- Added privacy-preserving **PostHog Telemetry & Connection Relevance Feedback** controls.

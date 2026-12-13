@@ -104,11 +104,12 @@ object AppUpdateProtocol {
         currentVersionName: String,
         currentIsDebug: Boolean,
         includePreReleases: Boolean,
+        preferredAbis: List<String> = emptyList(),
     ): AppUpdateRelease? {
         val array = runCatching { JSONArray(releasesJson) }.getOrNull() ?: return null
         val parsed =
             (0 until array.length()).mapNotNull { i ->
-                array.optJSONObject(i)?.let { parseRelease(it, currentIsDebug) }
+                array.optJSONObject(i)?.let { parseRelease(it, currentIsDebug, preferredAbis) }
             }
         return selectLatestUpdate(
             releases = parsed,
@@ -139,6 +140,7 @@ object AppUpdateProtocol {
     fun parseRelease(
         json: JSONObject,
         currentIsDebug: Boolean,
+        preferredAbis: List<String> = emptyList(),
     ): AppUpdateRelease? {
         if (json.optBoolean("draft", false)) return null
         val tagName = json.optString("tag_name", "").trim()
@@ -163,14 +165,7 @@ object AppUpdateProtocol {
             }
         }
         if (apkAssets.isEmpty()) return null
-        val chosenApk =
-            if (currentIsDebug) {
-                apkAssets.firstOrNull { it.first.endsWith("-debug.apk", ignoreCase = true) }
-                    ?: apkAssets.first()
-            } else {
-                apkAssets.firstOrNull { !it.first.endsWith("-debug.apk", ignoreCase = true) }
-                    ?: apkAssets.first()
-            }
+        val chosenApk = selectApkAsset(apkAssets, currentIsDebug, preferredAbis) ?: return null
         val title = json.optString("name", "").trim().ifBlank { "Entangle $tagName" }
         val notes = json.optString("body", "").trim()
         val publishedAt = json.optString("published_at", "").trim()
@@ -211,5 +206,29 @@ object AppUpdateProtocol {
             }
         }
         return null
+    }
+
+    private fun selectApkAsset(
+        apkAssets: List<Triple<String, String, Long>>,
+        currentIsDebug: Boolean,
+        preferredAbis: List<String>,
+    ): Triple<String, String, Long>? {
+        val releaseApks = apkAssets.filterNot { it.first.endsWith("-debug.apk", ignoreCase = true) }
+        val abiMatch =
+            preferredAbis.firstNotNullOfOrNull { abi ->
+                releaseApks.firstOrNull { it.first.contains("-$abi.apk", ignoreCase = true) }
+            }
+        val universal = releaseApks.firstOrNull { it.first.endsWith("-universal.apk", ignoreCase = true) }
+        return if (currentIsDebug) {
+            apkAssets.firstOrNull { it.first.endsWith("-debug.apk", ignoreCase = true) }
+                ?: abiMatch
+                ?: universal
+                ?: apkAssets.firstOrNull()
+        } else {
+            abiMatch
+                ?: universal
+                ?: releaseApks.firstOrNull()
+                ?: apkAssets.firstOrNull()
+        }
     }
 }

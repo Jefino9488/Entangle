@@ -119,6 +119,10 @@ android {
         debug {
             versionNameSuffix = "-debug"
             buildConfigField("boolean", "TELEMETRY_DEFAULT_ENABLED", "true")
+            val hasCiKeystore = !System.getenv("ANDROID_KEYSTORE_PATH").isNullOrBlank()
+            if (hasCiKeystore) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
         release {
             buildConfigField("boolean", "TELEMETRY_DEFAULT_ENABLED", "false")

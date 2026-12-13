@@ -85,7 +85,7 @@ class AppUpdateSheetUiTest {
                 "draft": true,
                 "prerelease": false,
                 "assets": [
-                  {"name": "entangle-0.3.0.apk", "browser_download_url": "https://github.com/Jefino9488/Entangle/releases/download/v0.3.0/entangle-0.3.0.apk", "size": 50000000}
+                  {"name": "entangle-0.3.0-universal.apk", "browser_download_url": "https://github.com/Jefino9488/Entangle/releases/download/v0.3.0/entangle-0.3.0-universal.apk", "size": 50000000}
                 ]
               },
               {
@@ -95,23 +95,36 @@ class AppUpdateSheetUiTest {
                 "prerelease": true,
                 "assets": [
                   {"name": "entangle-0.2.1-unsigned.apk", "browser_download_url": "https://github.com/Jefino9488/Entangle/releases/download/v0.2.1/entangle-0.2.1-unsigned.apk", "size": 52000000},
-                  {"name": "entangle-0.2.1.apk", "browser_download_url": "https://github.com/Jefino9488/Entangle/releases/download/v0.2.1/entangle-0.2.1.apk", "size": 54000000},
-                  {"name": "entangle-0.2.1-debug.apk", "browser_download_url": "https://github.com/Jefino9488/Entangle/releases/download/v0.2.1/entangle-0.2.1-debug.apk", "size": 65000000},
+                  {"name": "entangle-0.2.1-universal.apk", "browser_download_url": "https://github.com/Jefino9488/Entangle/releases/download/v0.2.1/entangle-0.2.1-universal.apk", "size": 84000000},
+                  {"name": "entangle-0.2.1-arm64-v8a.apk", "browser_download_url": "https://github.com/Jefino9488/Entangle/releases/download/v0.2.1/entangle-0.2.1-arm64-v8a.apk", "size": 54000000},
+                  {"name": "entangle-0.2.1-debug.apk", "browser_download_url": "https://github.com/Jefino9488/Entangle/releases/download/v0.2.1/entangle-0.2.1-debug.apk", "size": 95000000},
                   {"name": "SHA256SUMS.txt", "browser_download_url": "https://github.com/Jefino9488/Entangle/releases/download/v0.2.1/SHA256SUMS.txt", "size": 256}
                 ]
               }
             ]
             """.trimIndent()
-        val rel =
+        val arm64Rel =
             AppUpdateProtocol.selectLatestUpdate(
                 releasesJson = json,
                 currentVersionName = "0.1.0",
                 currentIsDebug = false,
                 includePreReleases = true,
+                preferredAbis = listOf("arm64-v8a", "armeabi-v7a"),
             )
-        assertNotNull(rel)
-        assertEquals("entangle-0.2.1.apk", rel!!.apkName)
-        assertNotNull(rel.sha256Url)
+        assertNotNull(arm64Rel)
+        assertEquals("entangle-0.2.1-arm64-v8a.apk", arm64Rel!!.apkName)
+        assertNotNull(arm64Rel.sha256Url)
+
+        val x86UniversalRel =
+            AppUpdateProtocol.selectLatestUpdate(
+                releasesJson = json,
+                currentVersionName = "0.1.0",
+                currentIsDebug = false,
+                includePreReleases = true,
+                preferredAbis = listOf("x86_64"),
+            )
+        assertNotNull(x86UniversalRel)
+        assertEquals("entangle-0.2.1-universal.apk", x86UniversalRel!!.apkName)
 
         val dbg =
             AppUpdateProtocol.selectLatestUpdate(
@@ -119,6 +132,7 @@ class AppUpdateSheetUiTest {
                 currentVersionName = "0.1.0-debug",
                 currentIsDebug = true,
                 includePreReleases = true,
+                preferredAbis = listOf("arm64-v8a"),
             )
         assertNotNull(dbg)
         assertEquals("entangle-0.2.1-debug.apk", dbg!!.apkName)
@@ -128,6 +142,7 @@ class AppUpdateSheetUiTest {
                 currentVersionName = "0.1.0",
                 currentIsDebug = false,
                 includePreReleases = false,
+                preferredAbis = listOf("arm64-v8a"),
             ),
         )
     }

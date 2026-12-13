@@ -5,44 +5,74 @@ import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.ShortNavigationBar
-import androidx.compose.material3.ShortNavigationBarItem
-import androidx.compose.material3.ShortNavigationBarItemDefaults
 import androidx.compose.material3.Snackbar
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ripple
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -63,6 +93,8 @@ import dev.entangle.app.features.knowledge.AssistantScreen
 import dev.entangle.app.features.knowledge.KnowledgeScreen
 import dev.entangle.app.features.onboarding.OnboardingScreen
 import dev.entangle.app.features.reader.ReaderWorkspace
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import androidx.lifecycle.viewmodel.compose.viewModel as composeViewModel
 
 private const val KNOWLEDGE = "Knowledge"
@@ -72,12 +104,17 @@ private const val RESEARCH_READER = "ResearchReader"
 
 private enum class Destination(
     val label: String,
-    val icon: @Composable () -> ImageVector,
+    val selectedIcon: @Composable () -> ImageVector,
+    val unselectedIcon: @Composable () -> ImageVector,
 ) {
-    Library("Home", { Icons.Default.Home }),
-    Discover("Discover", { Icons.Default.Search }),
-    History("History", { ImageVector.vectorResource(R.drawable.ic_history) }),
-    Settings("Settings", { Icons.Default.Settings }),
+    Library("Home", { Icons.Filled.Home }, { Icons.Outlined.Home }),
+    Discover("Discover", { Icons.Filled.Search }, { Icons.Outlined.Search }),
+    History(
+        "History",
+        { ImageVector.vectorResource(R.drawable.ic_history) },
+        { ImageVector.vectorResource(R.drawable.ic_history) },
+    ),
+    Settings("Settings", { Icons.Filled.Settings }, { Icons.Outlined.Settings }),
 }
 
 @Composable
@@ -166,39 +203,21 @@ fun EntangleApp(
             }
             return@EntangleTheme
         }
+        val hasPendingUpdate = state.appUpdate.availableRelease != null
         Scaffold(
             bottomBar = {
                 if (!rail && !reading && !research) {
-                    Column {
-                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
-                        ShortNavigationBar(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                        ) {
-                            val navItemColors =
-                                ShortNavigationBarItemDefaults.colors(
-                                    selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                                    selectedIndicatorColor = MaterialTheme.colorScheme.secondaryContainer,
-                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            Destination.entries.forEach { item ->
-                                ShortNavigationBarItem(
-                                    selected = route == item.name,
-                                    onClick = {
-                                        if (route != item.name) {
-                                            haptics.tap()
-                                            navigate(item)
-                                        }
-                                    },
-                                    icon = { Icon(item.icon(), null) },
-                                    label = { Text(item.label, maxLines = 1) },
-                                    colors = navItemColors,
-                                    modifier = Modifier.testTag("nav-${item.name}"),
-                                )
+                    EntangleExpressiveNavBar(
+                        destinations = Destination.entries,
+                        currentRoute = route,
+                        hasSettingsUpdate = hasPendingUpdate,
+                        onSelect = { item ->
+                            if (route != item.name) {
+                                haptics.tap()
+                                navigate(item)
                             }
-                        }
-                    }
+                        },
+                    )
                 }
             },
             snackbarHost = {
@@ -211,10 +230,23 @@ fun EntangleApp(
                 if (rail && !reading && !research) {
                     NavigationRail {
                         Destination.entries.forEach { item ->
+                            val selected = route == item.name
                             NavigationRailItem(
-                                selected = route == item.name,
-                                onClick = { navigate(item) },
-                                icon = { Icon(item.icon(), null) },
+                                selected = selected,
+                                onClick = {
+                                    if (!selected) {
+                                        haptics.tap()
+                                        navigate(item)
+                                    }
+                                },
+                                icon = {
+                                    val vector = if (selected) item.selectedIcon() else item.unselectedIcon()
+                                    if (item == Destination.Settings && hasPendingUpdate) {
+                                        BadgedBox(badge = { Badge() }) { Icon(vector, null) }
+                                    } else {
+                                        Icon(vector, null)
+                                    }
+                                },
                                 label = { Text(item.label) },
                                 modifier = Modifier.testTag("nav-${item.name}"),
                             )
@@ -368,6 +400,135 @@ fun EntangleApp(
                     composable(Destination.Settings.name) { SettingsScreen(state, viewModel, connectDrive, pickDrive) }
                     composable(KNOWLEDGE) { KnowledgeScreen(state, viewModel, { nav.popBackStack() }, readSource) }
                     composable(ASSISTANT) { AssistantScreen(state, viewModel, { nav.popBackStack() }, readSource) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EntangleExpressiveNavBar(
+    destinations: List<Destination>,
+    currentRoute: String,
+    hasSettingsUpdate: Boolean,
+    onSelect: (Destination) -> Unit,
+) {
+    val selectedIndex = destinations.indexOfFirst { it.name == currentRoute }.coerceAtLeast(0)
+    val indicatorPos by animateFloatAsState(
+        targetValue = selectedIndex.toFloat(),
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "navIndicatorSlide",
+    )
+    val travel = abs(indicatorPos - selectedIndex)
+    val stretchX = (1f + travel * 0.22f).coerceAtMost(1.30f)
+    val squashY = (1f - travel * 0.08f).coerceAtLeast(0.90f)
+    val clampedPos = indicatorPos.coerceIn(-0.04f, (destinations.size - 1) + 0.04f)
+    val pillColor = MaterialTheme.colorScheme.secondaryContainer
+    val density = LocalDensity.current
+
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 3.dp,
+            shadowElevation = 6.dp,
+            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.fillMaxWidth().height(64.dp),
+        ) {
+            BoxWithConstraints(
+                Modifier
+                    .fillMaxSize()
+                    .padding(6.dp)
+                    .selectableGroup(),
+            ) {
+                val slotWidth = maxWidth / destinations.size.coerceAtLeast(1)
+                val slotWidthPx = with(density) { slotWidth.toPx() }
+                Box(
+                    Modifier
+                        .offset { IntOffset((clampedPos * slotWidthPx).roundToInt(), 0) }
+                        .width(slotWidth)
+                        .fillMaxHeight()
+                        .graphicsLayer {
+                            scaleX = stretchX
+                            scaleY = squashY
+                        }.background(pillColor, CircleShape),
+                )
+                Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                    destinations.forEach { item ->
+                        val selected = currentRoute == item.name
+                        val interactionSource = remember(item.name) { MutableInteractionSource() }
+                        val pressScale = rememberExpressivePressScale(interactionSource, pressedScale = 0.91f)
+                        val iconPop by animateFloatAsState(
+                            targetValue = if (selected) 1.12f else 1.0f,
+                            animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+                            label = "navIconPop",
+                        )
+                        val contentColor by animateColorAsState(
+                            targetValue =
+                                if (selected) {
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+                            label = "navItemTint",
+                        )
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .graphicsLayer {
+                                    scaleX = pressScale
+                                    scaleY = pressScale
+                                }.clip(CircleShape)
+                                .selectable(
+                                    selected = selected,
+                                    interactionSource = interactionSource,
+                                    indication = ripple(color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                                    role = Role.Tab,
+                                    onClick = { onSelect(item) },
+                                ).testTag("nav-${item.name}"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                val iconVector = if (selected) item.selectedIcon() else item.unselectedIcon()
+                                val iconModifier =
+                                    Modifier
+                                        .size(21.dp)
+                                        .graphicsLayer {
+                                            scaleX = iconPop
+                                            scaleY = iconPop
+                                        }
+                                if (item == Destination.Settings && hasSettingsUpdate) {
+                                    BadgedBox(badge = { Badge(containerColor = MaterialTheme.colorScheme.primary) }) {
+                                        Icon(iconVector, contentDescription = null, tint = contentColor, modifier = iconModifier)
+                                    }
+                                } else {
+                                    Icon(iconVector, contentDescription = null, tint = contentColor, modifier = iconModifier)
+                                }
+                                Text(
+                                    text = item.label,
+                                    style =
+                                        MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        ),
+                                    color = if (selected) MaterialTheme.colorScheme.primary else contentColor,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
