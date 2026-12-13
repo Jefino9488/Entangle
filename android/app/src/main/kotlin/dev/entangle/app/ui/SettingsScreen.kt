@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
@@ -69,6 +70,7 @@ import androidx.work.WorkInfo
 import dev.entangle.app.BuildConfig
 import dev.entangle.app.core.AppState
 import dev.entangle.app.core.EntangleViewModel
+import dev.entangle.app.data.UserProfileStatsStore
 import dev.entangle.app.diagnostics.DebugDiagnosticsSettingsSection
 import dev.entangle.app.telemetry.TelemetrySchema
 import kotlinx.coroutines.Dispatchers
@@ -580,6 +582,15 @@ internal fun SettingsScreen(
         "knowledgeVault" -> {
             RecoveryFileSheet(state, viewModel, onDismiss = { activeSheet = null })
         }
+        "profile" -> {
+            ProfileStatsSheet(
+                profile = state.userProfile,
+                stats = state.readingStats,
+                onSaveProfile = viewModel::saveUserProfile,
+                onResetStats = viewModel::resetReadingStats,
+                onDismiss = { activeSheet = null },
+            )
+        }
     }
 
     LazyColumn(
@@ -589,6 +600,26 @@ internal fun SettingsScreen(
     ) {
         item {
             Text("Settings", style = MaterialTheme.typography.headlineLarge.copy(fontFamily = FontFamily.Serif))
+        }
+
+        item {
+            val profile = state.userProfile
+            val stats = state.readingStats
+            SettingsGroup("READER PROFILE") {
+                SettingsRow(
+                    icon = Icons.Default.Person,
+                    title = profile.displayName.ifBlank { "Set up reader profile" },
+                    subtitle =
+                        "ID: ${profile.profileId.ifBlank { "reader" }} · " +
+                            "${UserProfileStatsStore.formatReadingDuration(stats.totalReadingMs)} read · " +
+                            "${stats.currentStreakDays}d streak",
+                    onClick = {
+                        haptics.tap()
+                        activeSheet = "profile"
+                    },
+                    tag = "settingsProfileRow",
+                )
+            }
         }
 
         item {

@@ -15,6 +15,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import dev.entangle.app.BuildConfig
 import dev.entangle.app.data.CbzMangaArchive
 import dev.entangle.app.data.DocumentPreview
 import dev.entangle.app.data.DriveImportWorker
@@ -31,6 +32,7 @@ import dev.entangle.app.data.PdfRendererGate
 import dev.entangle.app.data.ReadingPreferences
 import dev.entangle.app.data.ReviewRequestException
 import dev.entangle.app.data.SemanticIndexWorker
+import dev.entangle.app.data.UserProfileStatsStore
 import dev.entangle.app.data.WordDictionary
 import dev.entangle.app.data.loadPdfPassageBounds
 import dev.entangle.app.data.loadPdfWord
@@ -61,12 +63,14 @@ import dev.entangle.app.domain.PassageLink
 import dev.entangle.app.domain.ReaderAnnotation
 import dev.entangle.app.domain.ReaderRelationship
 import dev.entangle.app.domain.ReadingSettings
+import dev.entangle.app.domain.ReadingStatsSummary
 import dev.entangle.app.domain.ReferencePanelState
 import dev.entangle.app.domain.ResearchTrail
 import dev.entangle.app.domain.ResearchTrailStep
 import dev.entangle.app.domain.RetrievalWeights
 import dev.entangle.app.domain.SourcePassage
 import dev.entangle.app.domain.TtsState
+import dev.entangle.app.domain.UserProfile
 import dev.entangle.app.domain.WordLookupState
 import dev.entangle.app.features.reader.clearBottomReaderPageCache
 import dev.entangle.app.telemetry.EntangleTelemetry
@@ -83,6 +87,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -169,6 +174,8 @@ data class AppState(
     val bottomReader: BottomReaderState? = null,
     val tts: TtsState = TtsState(),
     val telemetryStatus: TelemetryStatusSnapshot? = null,
+    val userProfile: UserProfile = UserProfile(),
+    val readingStats: ReadingStatsSummary = ReadingStatsSummary(),
 )
 
 class EntangleViewModel(
@@ -178,6 +185,7 @@ class EntangleViewModel(
     private val repository = LocalLibraryRepository(application)
     private val passageConnections: PassageConnectionRepository = repository
     private val preferences = ReadingPreferences(application)
+    private val profileStatsStore = UserProfileStatsStore.create(application)
     private val ttsController = EntangleTtsController(application)
     private val dictionary = WordDictionary(application.assets)
     private val openRouterPreferences = OpenRouterPreferences(application)
@@ -218,12 +226,19 @@ class EntangleViewModel(
     private var activeBottomReaderRank: Int = 0
     private var activeBottomReaderSourceDocId: String? = null
     private var activeBottomReaderStartedMs: Long = 0L
+    private var appInForeground: Boolean = false
+    private var readerSessionActive: Boolean = false
+    private var activeReadingStartElapsedMs: Long = 0L
+    private var activeReadingDocId: String? = null
+    private var activeReadingDocTitle: String? = null
+    private var readingHeartbeatJob: Job? = null
 
     private var semanticWorkInfos = emptyList<WorkInfo>()
 
     init {
         AppDiagnostics.init(application)
         EntangleTelemetry.setActiveRetrievalMode(mutableState.value.readingSettings.semanticRetrievalMode)
+        refreshProfileAndStats()
         viewModelScope.launch {
             runCatching { repository.setSemanticRetrievalMode(mutableState.value.readingSettings.semanticRetrievalMode) }
             refreshTelemetryStatus()
@@ -293,6 +308,7 @@ class EntangleViewModel(
                         IngestionWorker.enqueue(application, it.id)
                     }
                 repository.scheduleSemanticIndexIfNeeded(followUp = false)
+                refreshProfileAndStats()
                 documents.find { it.id == savedState.get<String>("documentId") }?.let { openDocumentInternal(it, false) }
                 restoreBottomReader()
             }
@@ -610,6 +626,103 @@ class EntangleViewModel(
     fun setTesterAlias(alias: String) {
         EntangleTelemetry.setTesterAlias(alias)
         refreshTelemetryStatus()
+    }
+
+    fun saveUserProfile(
+        displayName: String,
+        dailyGoalMinutes: Int = mutableState.value.userProfile.dailyGoalMinutes,
+    ) {
+        val installId = EntangleTelemetry.installId()
+        val previousProfileId = mutableState.value.userProfile.profileId
+        val saved = profileStatsStore.saveProfile(displayName, dailyGoalMinutes, installId)
+        val currentAlias = EntangleTelemetry.testerAlias()
+        if (BuildConfig.DEBUG &&
+            (
+                saved.displayName.isNotBlank() ||
+                    currentAlias == BuildConfig.TELEMETRY_TESTER_ALIAS ||
+                    currentAlias == previousProfileId
+            )
+        ) {
+            EntangleTelemetry.setTesterAlias(saved.profileId)
+        }
+        refreshProfileAndStats()
+        refreshTelemetryStatus()
+    }
+
+    fun resetReadingStats() {
+        profileStatsStore.resetStats()
+        refreshProfileAndStats()
+    }
+
+    fun setAppForeground(foreground: Boolean) {
+        if (appInForeground == foreground) return
+        if (!foreground) {
+            flushReadingTime()
+            appInForeground = false
+            syncReadingClockState()
+        } else {
+            appInForeground = true
+            syncReadingClockState()
+        }
+    }
+
+    fun setReaderSessionActive(active: Boolean) {
+        if (readerSessionActive == active) return
+        flushReadingTime()
+        readerSessionActive = active
+        syncReadingClockState()
+    }
+
+    private fun currentReadingBook(): Pair<String?, String?> {
+        val state = mutableState.value
+        val doc = state.bottomReader?.document ?: state.selectedDocument
+        return doc?.id to doc?.title
+    }
+
+    private fun syncReadingClockState() {
+        val (docId, docTitle) = currentReadingBook()
+        if (appInForeground && readerSessionActive && docId != null) {
+            activeReadingDocId = docId
+            activeReadingDocTitle = docTitle
+            if (activeReadingStartElapsedMs == 0L) {
+                activeReadingStartElapsedMs = SystemClock.elapsedRealtime()
+            }
+            if (readingHeartbeatJob?.isActive != true) {
+                readingHeartbeatJob =
+                    viewModelScope.launch {
+                        while (isActive && appInForeground && readerSessionActive) {
+                            delay(15_000L)
+                            flushReadingTime()
+                        }
+                    }
+            }
+        } else {
+            readingHeartbeatJob?.cancel()
+            readingHeartbeatJob = null
+            activeReadingStartElapsedMs = 0L
+            activeReadingDocId = docId
+            activeReadingDocTitle = docTitle
+        }
+    }
+
+    private fun flushReadingTime() {
+        val started = activeReadingStartElapsedMs
+        if (started <= 0L) return
+        val now = SystemClock.elapsedRealtime()
+        val delta = (now - started).coerceAtLeast(0L)
+        activeReadingStartElapsedMs = if (appInForeground && readerSessionActive && activeReadingDocId != null) now else 0L
+        if (delta >= 1_000L) {
+            profileStatsStore.recordReadingDuration(activeReadingDocId, activeReadingDocTitle, delta)
+            refreshProfileAndStats()
+        }
+    }
+
+    private fun refreshProfileAndStats() {
+        val installId = EntangleTelemetry.installId()
+        val profile = profileStatsStore.profile(installId)
+        val liveTitles = mutableState.value.documents.associate { it.id to it.title }
+        val stats = profileStatsStore.summary(liveTitles)
+        mutableState.update { it.copy(userProfile = profile, readingStats = stats) }
     }
 
     fun setSemanticRetrievalMode(mode: String) {
@@ -963,6 +1076,8 @@ class EntangleViewModel(
                 ?.name
         val retrievalRequestId = EntangleTelemetry.newRetrievalRequestId()
         val interactionId = AppDiagnostics.recordPassageDoubleTapped(passage, domainName, otherBooksOnly) ?: retrievalRequestId
+        profileStatsStore.recordConnectionExplored(passage.documentId, passage.documentTitle)
+        refreshProfileAndStats()
         activeInteractionId = retrievalRequestId
         val activeMode = mutableState.value.readingSettings.semanticRetrievalMode
         val sourceCategory = categoryLabelForDocument(passage.documentId)
@@ -1332,6 +1447,10 @@ class EntangleViewModel(
                         sourceCategory = categoryLabelForDocument(sourcePassageObj.documentId),
                         targetCategory = categoryLabelForDocument(targetRef.location.documentId),
                     )
+                    if (feedback != null) {
+                        profileStatsStore.recordFeedbackSubmitted()
+                        refreshProfileAndStats()
+                    }
                     AppDiagnostics.recordConnectionFeedback(
                         interactionIdSnapshot,
                         sourcePassageObj,
@@ -1606,6 +1725,10 @@ class EntangleViewModel(
             )
         }
         AppDiagnostics.recordWordLookup(document, term, citations.size)
+        if (entries.isNotEmpty()) {
+            profileStatsStore.recordDictionaryLookup(document.id, document.title)
+            refreshProfileAndStats()
+        }
         return WordLookupState(
             term = term,
             headword = headword,
@@ -1732,6 +1855,7 @@ class EntangleViewModel(
         recordRead: Boolean,
     ) {
         val openStartedMs = SystemClock.elapsedRealtime()
+        flushReadingTime()
         val previousDoc = mutableState.value.selectedDocument
         referenceJob?.cancel()
         dismissWordLookup()
@@ -1769,7 +1893,12 @@ class EntangleViewModel(
         if (document.pageIndex > 0 || document.scrollOffset > 0) {
             telemetry?.onReaderPositionRestored("primary", document.id, sourceType, document.pageIndex, document.scrollOffset)
         }
-        if (recordRead) AppDiagnostics.recordDocumentOpened(document)
+        if (recordRead) {
+            AppDiagnostics.recordDocumentOpened(document)
+            profileStatsStore.recordBookOpened(document.id, document.title)
+            refreshProfileAndStats()
+        }
+        syncReadingClockState()
         viewModelScope.launch {
             handleErrors {
                 if (recordRead) repository.markOpened(document.id)
@@ -1827,6 +1956,8 @@ class EntangleViewModel(
             }
         if (pageIndex !in 0 until count || pageIndex == document.pageIndex) return
         AppDiagnostics.recordPageChanged(document, pageIndex)
+        profileStatsStore.recordPageTurned(document.id, document.title)
+        refreshProfileAndStats()
         primaryPageDirection = if (pageIndex > document.pageIndex) 1 else -1
         dismissWordLookup()
         savePosition(pageIndex, 0)
@@ -2085,6 +2216,7 @@ class EntangleViewModel(
             "bottom_reader",
         )
         showBottomReader(passage, returnPanel)
+        syncReadingClockState()
     }
 
     private suspend fun restoreBottomReader() {
@@ -2306,10 +2438,12 @@ class EntangleViewModel(
     }
 
     fun closeBottomReader() {
+        flushReadingTime()
         recordBottomReaderClosed()
         bottomReaderJob?.cancel()
         mutableState.update { it.copy(bottomReader = null) }
         saveBottomReader()
+        syncReadingClockState()
     }
 
     private fun recordBottomReaderClosed() {
@@ -2349,6 +2483,8 @@ class EntangleViewModel(
     fun stopTts() = ttsController.stop()
 
     override fun onCleared() {
+        flushReadingTime()
+        readingHeartbeatJob?.cancel()
         super.onCleared()
         ttsController.shutdown()
         repository.protectReaderOriginals(emptySet())

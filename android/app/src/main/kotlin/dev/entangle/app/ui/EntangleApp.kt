@@ -115,6 +115,10 @@ fun EntangleApp(
     }
     val reading = route == RESEARCH_READER || route == READER
     val research = route == KNOWLEDGE || route == ASSISTANT
+    DisposableEffect(reading) {
+        viewModel.setReaderSessionActive(reading)
+        onDispose { viewModel.setReaderSessionActive(false) }
+    }
     val openKnowledge: (KnowledgeConcept?) -> Unit = { concept ->
         viewModel.selectGraphConcept(concept)
         nav.navigate(KNOWLEDGE) { launchSingleTop = true }
@@ -171,6 +175,7 @@ fun EntangleApp(
                 onImportBooks = { importLauncher.launch(LocalLibraryRepository.supportedTypes.toTypedArray()) },
                 onFinish = viewModel::completeOnboarding,
                 onImportRecoveryFile = { showRecovery = true },
+                onSaveProfile = viewModel::saveUserProfile,
             )
             if (showRecovery) {
                 RecoveryFileSheet(state, viewModel, onDismiss = { showRecovery = false }, importOnly = true)
@@ -223,8 +228,6 @@ fun EntangleApp(
                             onConnectDrive = connectDrive,
                             onPickDrive = pickDrive,
                             onOpen = openReader,
-                            onKnowledge = { openKnowledge(null) },
-                            onAssistant = { nav.navigate(ASSISTANT) },
                         )
                     }
                     composable(Destination.History.name) {

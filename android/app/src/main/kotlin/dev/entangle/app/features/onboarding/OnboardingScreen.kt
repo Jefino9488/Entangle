@@ -9,16 +9,23 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -26,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import dev.entangle.app.core.AppState
+import dev.entangle.app.data.UserProfileStatsStore
 import dev.entangle.app.ui.DriveConnectionDetails
 import dev.entangle.app.ui.DriveHeading
 import dev.entangle.app.ui.DriveImportStatus
@@ -39,8 +47,13 @@ internal fun OnboardingScreen(
     onImportBooks: () -> Unit,
     onFinish: () -> Unit,
     onImportRecoveryFile: () -> Unit,
+    onSaveProfile: (name: String, dailyGoalMinutes: Int) -> Unit = { _, _ -> },
 ) {
     var step by rememberSaveable { mutableIntStateOf(0) }
+    var profileName by rememberSaveable(state.userProfile.displayName) { mutableStateOf(state.userProfile.displayName) }
+    var dailyGoalMinutes by rememberSaveable(state.userProfile.dailyGoalMinutes) {
+        mutableIntStateOf(state.userProfile.dailyGoalMinutes.coerceIn(15, 120))
+    }
     BackHandler(enabled = step > 0) { step-- }
     Scaffold { padding ->
         Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
@@ -53,10 +66,58 @@ internal fun OnboardingScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 if (step == 0) {
+                    val previewProfileId = UserProfileStatsStore.generateProfileId(profileName, state.userProfile.installId)
                     item { Text("Welcome to Entangle", style = MaterialTheme.typography.headlineMedium) }
                     item { Text("Your books, connected. Read your sources and discover related passages across your library.") }
                     item {
-                        Button(onClick = { step = 1 }, modifier = Modifier.testTag("onboardingNext")) { Text("Get started") }
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("Create your reader profile", style = MaterialTheme.typography.titleSmall)
+                                OutlinedTextField(
+                                    value = profileName,
+                                    onValueChange = { profileName = it.take(40) },
+                                    label = { Text("Your name or nickname (optional)") },
+                                    placeholder = { Text("e.g. Alex") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth().testTag("onboardingProfileNameInput"),
+                                )
+                                Text(
+                                    "Unique ID: $previewProfileId",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.testTag("onboardingProfileIdPreview"),
+                                )
+                                Text(
+                                    "Used locally to track your personal reading hours and generate a pseudonymous ID.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text("Daily reading goal", style = MaterialTheme.typography.labelLarge)
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(listOf(15, 30, 45, 60), key = { it }) { goal ->
+                                        FilterChip(
+                                            selected = dailyGoalMinutes == goal,
+                                            onClick = { dailyGoalMinutes = goal },
+                                            label = { Text("${goal}m") },
+                                            modifier = Modifier.testTag("onboardingGoalChip-$goal"),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    item {
+                        Button(
+                            onClick = {
+                                onSaveProfile(profileName, dailyGoalMinutes)
+                                step = 1
+                            },
+                            modifier = Modifier.testTag("onboardingNext"),
+                        ) { Text("Get started") }
                     }
                     item { TextButton(onClick = onImportRecoveryFile) { Text("Import recovery file") } }
                 }

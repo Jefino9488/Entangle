@@ -26,10 +26,12 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         AppDiagnostics.onAppResume(applicationContext)
+        viewModel.setAppForeground(true)
         viewModel.resumePreview()
     }
 
     override fun onPause() {
+        viewModel.setAppForeground(false)
         AppDiagnostics.onAppPause(applicationContext)
         super.onPause()
     }

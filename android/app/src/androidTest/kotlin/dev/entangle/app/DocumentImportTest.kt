@@ -43,6 +43,10 @@ class DocumentImportTest {
         try {
             resolver.openOutputStream(uri)!!.use { it.write("Evidence stays on this device.".toByteArray()) }
             compose.waitUntil(15_000) {
+                compose.onAllNodesWithTag("homeActionsFab").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithTag("homeActionsFab").performClick()
+            compose.waitUntil(15_000) {
                 compose
                     .onAllNodesWithTag("importDocument")
                     .fetchSemanticsNodes()

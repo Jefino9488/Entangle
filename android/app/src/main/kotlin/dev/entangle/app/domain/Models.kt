@@ -597,3 +597,37 @@ data class TtsState(
     val speed: Float = 1.0f,
     val error: String? = null,
 )
+
+data class UserProfile(
+    val displayName: String = "",
+    val profileId: String = "",
+    val installId: String = "",
+    val dailyGoalMinutes: Int = 30,
+    val createdAtIso: String? = null,
+)
+
+data class BookReadingStat(
+    val documentId: String,
+    val title: String,
+    val readingMs: Long = 0L,
+    val pagesVisited: Int = 0,
+    val connectionsExplored: Int = 0,
+    val lookupsCount: Int = 0,
+    val lastReadAtIso: String? = null,
+)
+
+data class ReadingStatsSummary(
+    val totalReadingMs: Long = 0L,
+    val todayReadingMs: Long = 0L,
+    val thisWeekReadingMs: Long = 0L,
+    val dailyGoalMinutes: Int = 30,
+    val currentStreakDays: Int = 0,
+    val longestStreakDays: Int = 0,
+    val sessionsCount: Int = 0,
+    val pagesTurned: Int = 0,
+    val booksOpenedCount: Int = 0,
+    val connectionsExplored: Int = 0,
+    val feedbackSubmitted: Int = 0,
+    val dictionaryLookups: Int = 0,
+    val topBooks: List<BookReadingStat> = emptyList(),
+)
