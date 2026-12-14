@@ -1,5 +1,18 @@
 # Entangle Changelog
 
+## [0.2.3] - 2026-12-14
+
+### Highlights
+- **Fluid Material 3 Expressive Navigation Physics**: Rebuilt the floating bottom navigation capsule around a unified single-puck `MotionScheme.expressive().defaultSpatialSpec()` spring indicator with gentle velocity-proportional stretch (`<= 1.14x`), soft boundary cushioning, layout-free GPU icon lift/pop micro-motion, continuous horizontal drag-scrubbing with velocity handoff, and crisp press scaling without competing ripple splashes.
+- **Zero-Flash Keep-Alive Tab Switching**: Moved tab crossfade transparency onto a zero-recomposition `RenderNode` `graphicsLayer` enclosing each pane's background, silently pre-warmed main tabs after startup while keeping inactive panes measured at zero draw/semantics cost, and gated `CatalogueScreen` network loads and tab `BackHandler` scopes by `isActive`.
+
+### Included APK Downloads
+- `entangle-0.2.3-arm64-v8a.apk` — Compact split ARM64 release APK (recommended for modern ARM64 phones).
+- `entangle-0.2.3-universal.apk` — Universal release APK (`arm64-v8a` + `x86_64`, installs across ARM64 phones and x86_64 tablets/emulators).
+- `entangle-0.2.3-debug.apk` — Universal debug APK (`arm64-v8a` + `x86_64`) with Privacy & Diagnostics telemetry enabled by default for evaluation.
+
+---
+
 ## [0.2.2] - 2026-12-14
 
 ### Highlights

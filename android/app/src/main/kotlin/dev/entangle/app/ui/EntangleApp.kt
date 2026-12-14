@@ -1,14 +1,16 @@
 package dev.entangle.app.ui
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -63,12 +65,12 @@ import androidx.compose.material3.Snackbar
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.ripple
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -81,6 +83,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -92,13 +100,15 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -115,15 +125,14 @@ import dev.entangle.app.features.knowledge.AssistantScreen
 import dev.entangle.app.features.knowledge.KnowledgeScreen
 import dev.entangle.app.features.onboarding.OnboardingScreen
 import dev.entangle.app.features.reader.ReaderWorkspace
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
-import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import androidx.lifecycle.viewmodel.compose.viewModel as composeViewModel
 
+private const val MAIN_TABS = "MainTabs"
 private const val KNOWLEDGE = "Knowledge"
 private const val ASSISTANT = "Assistant"
 private const val READER = "Reader"
@@ -153,7 +162,15 @@ fun EntangleApp(
     var showRecovery by rememberSaveable { mutableStateOf(false) }
     val nav = rememberNavController()
     val entry by nav.currentBackStackEntryAsState()
-    val route = entry?.destination?.route ?: Destination.Library.name
+    val route = entry?.destination?.route ?: MAIN_TABS
+    var selectedTab by rememberSaveable { mutableStateOf(Destination.Library) }
+    var visitedTabs by remember { mutableStateOf(setOf(Destination.Library)) }
+    LaunchedEffect(selectedTab) {
+        if (selectedTab !in visitedTabs) {
+            visitedTabs = visitedTabs + selectedTab
+        }
+    }
+    val activeRoute = if (route == MAIN_TABS) selectedTab.name else route
     val driveLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
             viewModel.onDriveAuthorizationResult(result.resultCode, result.data)
@@ -177,10 +194,10 @@ fun EntangleApp(
             uri?.let { viewModel.addBookFolder(it) }
         }
     val navigate: (Destination) -> Unit = { destination ->
-        nav.navigate(destination.name) {
-            popUpTo(nav.graph.findStartDestination().id) { saveState = true }
-            launchSingleTop = true
-            restoreState = true
+        visitedTabs = visitedTabs + destination
+        selectedTab = destination
+        if (nav.currentBackStackEntry?.destination?.route != MAIN_TABS) {
+            nav.popBackStack(MAIN_TABS, inclusive = false)
         }
     }
     val reading = route == RESEARCH_READER || route == READER
@@ -251,7 +268,7 @@ fun EntangleApp(
                         if (rail && !reading && !research) {
                             NavigationRail {
                                 Destination.entries.forEach { item ->
-                                    val selected = route == item.name
+                                    val selected = activeRoute == item.name
                                     NavigationRailItem(
                                         selected = selected,
                                         onClick = {
@@ -276,47 +293,120 @@ fun EntangleApp(
                         }
                         NavHost(
                             navController = nav,
-                            startDestination = Destination.Library.name,
+                            startDestination = MAIN_TABS,
                             modifier = Modifier.weight(1f),
                             enterTransition = {
                                 val dest = targetState.destination.route
                                 if (dest == READER || dest == RESEARCH_READER || dest == KNOWLEDGE || dest == ASSISTANT) {
                                     slideInHorizontally(tween(220)) { it / 6 } + fadeIn(tween(180))
                                 } else {
-                                    fadeIn(tween(150))
+                                    fadeIn(tween(120))
                                 }
                             },
                             exitTransition = {
                                 val dest = targetState.destination.route
                                 if (dest == READER || dest == RESEARCH_READER || dest == KNOWLEDGE || dest == ASSISTANT) {
-                                    fadeOut(tween(150))
+                                    fadeOut(tween(140))
                                 } else {
-                                    fadeOut(tween(110))
+                                    fadeOut(tween(90))
                                 }
                             },
-                            popEnterTransition = { fadeIn(tween(160)) },
+                            popEnterTransition = { fadeIn(tween(150)) },
                             popExitTransition = {
                                 val src = initialState.destination.route
                                 if (src == READER || src == RESEARCH_READER || src == KNOWLEDGE || src == ASSISTANT) {
-                                    slideOutHorizontally(tween(200)) { it / 6 } + fadeOut(tween(150))
+                                    slideOutHorizontally(tween(200)) { it / 6 } + fadeOut(tween(140))
                                 } else {
-                                    fadeOut(tween(110))
+                                    fadeOut(tween(90))
                                 }
                             },
                         ) {
-                            composable(Destination.Library.name) {
-                                HomeScreen(
-                                    state,
-                                    viewModel,
-                                    onImport = { importLauncher.launch(LocalLibraryRepository.supportedTypes.toTypedArray()) },
-                                    onAddFolder = { folderLauncher.launch(null) },
-                                    onConnectDrive = connectDrive,
-                                    onPickDrive = pickDrive,
-                                    onOpen = openReader,
-                                )
-                            }
-                            composable(Destination.History.name) {
-                                HistoryScreen(state.documents, onOpen = openReader, onLibrary = { navigate(Destination.Library) })
+                            composable(MAIN_TABS) {
+                                LaunchedEffect(Unit) {
+                                    delay(300L)
+                                    visitedTabs = Destination.entries.toSet()
+                                }
+                                BackHandler(enabled = selectedTab != Destination.Library) {
+                                    selectedTab = Destination.Library
+                                }
+                                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+                                    if (Destination.Library in visitedTabs) {
+                                        KeepAliveTabPane(active = selectedTab == Destination.Library) {
+                                            HomeScreen(
+                                                state = state,
+                                                viewModel = viewModel,
+                                                onImport = { importLauncher.launch(LocalLibraryRepository.supportedTypes.toTypedArray()) },
+                                                onAddFolder = { folderLauncher.launch(null) },
+                                                onConnectDrive = connectDrive,
+                                                onPickDrive = pickDrive,
+                                                onOpen = openReader,
+                                                isActive = selectedTab == Destination.Library,
+                                            )
+                                        }
+                                    }
+                                    if (Destination.Discover in visitedTabs) {
+                                        KeepAliveTabPane(active = selectedTab == Destination.Discover) {
+                                            val discover = composeViewModel<DiscoverViewModel>()
+                                            val importFile: (Uri) -> Unit = { uri ->
+                                                viewModel.importDocument(uri) { document ->
+                                                    discover.showNotice("Added ${document.title} to your library.")
+                                                }
+                                            }
+                                            val picker =
+                                                rememberLauncherForActivityResult(
+                                                    ActivityResultContracts.OpenMultipleDocuments(),
+                                                ) { uris ->
+                                                    if (uris.isNotEmpty()) {
+                                                        viewModel.importDocuments(uris) { docs ->
+                                                            discover.showNotice(
+                                                                "Added ${docs.size} ${if (docs.size == 1) "book" else "books"} " +
+                                                                    "to your library.",
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            DiscoverScreen(
+                                                model = discover,
+                                                importing = state.importing || state.loading,
+                                                onImport = importFile,
+                                                onImportLocal = { title, tempFile, mediaType, skipIndexing ->
+                                                    viewModel.importLocalDocument(
+                                                        title = title,
+                                                        sourceFile = tempFile,
+                                                        mediaType = mediaType,
+                                                        skipIndexing = skipIndexing,
+                                                    ) { doc ->
+                                                        tempFile.delete()
+                                                        discover.showNotice("Added ${doc.title} to your library.", doc.id)
+                                                    }
+                                                },
+                                                onOpenImportedBook = { docId ->
+                                                    viewModel.state.value.documents
+                                                        .find { it.id == docId }
+                                                        ?.let(openReader)
+                                                },
+                                                onPickFile = {
+                                                    picker.launch(LocalLibraryRepository.supportedTypes.toTypedArray())
+                                                },
+                                                isActive = selectedTab == Destination.Discover,
+                                            )
+                                        }
+                                    }
+                                    if (Destination.History in visitedTabs) {
+                                        KeepAliveTabPane(active = selectedTab == Destination.History) {
+                                            HistoryScreen(
+                                                state.documents,
+                                                onOpen = openReader,
+                                                onLibrary = { navigate(Destination.Library) },
+                                            )
+                                        }
+                                    }
+                                    if (Destination.Settings in visitedTabs) {
+                                        KeepAliveTabPane(active = selectedTab == Destination.Settings) {
+                                            SettingsScreen(state, viewModel, connectDrive, pickDrive)
+                                        }
+                                    }
+                                }
                             }
                             listOf(READER, RESEARCH_READER).forEach { readerRoute ->
                                 composable(readerRoute) {
@@ -380,59 +470,22 @@ fun EntangleApp(
                                     )
                                 }
                             }
-                            composable(Destination.Discover.name) {
-                                val discover = composeViewModel<DiscoverViewModel>()
-                                val importFile: (Uri) -> Unit = { uri ->
-                                    viewModel.importDocument(
-                                        uri,
-                                    ) { document -> discover.showNotice("Added ${document.title} to your library.") }
-                                }
-                                val picker =
-                                    rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-                                        if (uris.isNotEmpty()) {
-                                            viewModel.importDocuments(uris) { docs ->
-                                                discover.showNotice(
-                                                    "Added ${docs.size} ${if (docs.size == 1) "book" else "books"} to your library.",
-                                                )
-                                            }
-                                        }
-                                    }
-                                DiscoverScreen(
-                                    model = discover,
-                                    importing = state.importing || state.loading,
-                                    onImport = importFile,
-                                    onImportLocal = { title, tempFile, mediaType, skipIndexing ->
-                                        viewModel.importLocalDocument(
-                                            title = title,
-                                            sourceFile = tempFile,
-                                            mediaType = mediaType,
-                                            skipIndexing = skipIndexing,
-                                        ) { doc ->
-                                            tempFile.delete()
-                                            discover.showNotice("Added ${doc.title} to your library.", doc.id)
-                                        }
-                                    },
-                                    onOpenImportedBook = { docId ->
-                                        viewModel.state.value.documents
-                                            .find { it.id == docId }
-                                            ?.let(openReader)
-                                    },
-                                    onPickFile = { picker.launch(LocalLibraryRepository.supportedTypes.toTypedArray()) },
-                                )
-                            }
-                            composable(Destination.Settings.name) { SettingsScreen(state, viewModel, connectDrive, pickDrive) }
                             composable(KNOWLEDGE) { KnowledgeScreen(state, viewModel, { nav.popBackStack() }, readSource) }
                             composable(ASSISTANT) { AssistantScreen(state, viewModel, { nav.popBackStack() }, readSource) }
                         }
                     }
                     if (showFloatingNav) {
+                        NavBottomFadeScrim(
+                            height = navBarInset + 98.dp,
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                        )
                         EntangleExpressiveNavBar(
                             destinations = Destination.entries,
-                            currentRoute = route,
+                            currentRoute = activeRoute,
                             hasSettingsUpdate = hasPendingUpdate,
                             haptics = haptics,
                             onSelect = { item ->
-                                if (route != item.name) {
+                                if (activeRoute != item.name) {
                                     haptics.tap()
                                     navigate(item)
                                 }
@@ -456,11 +509,11 @@ fun EntangleApp(
     }
 }
 
-private fun softClampEdge(
+private fun softClampCenter(
     value: Float,
     min: Float,
     max: Float,
-    cushion: Float = 0.055f,
+    cushion: Float = 0.04f,
 ): Float =
     when {
         value < min -> {
@@ -475,6 +528,73 @@ private fun softClampEdge(
     }
 
 @Composable
+private fun KeepAliveTabPane(
+    active: Boolean,
+    content: @Composable () -> Unit,
+) {
+    val activeState = rememberUpdatedState(active)
+    val alphaState =
+        animateFloatAsState(
+            targetValue = if (active) 1f else 0f,
+            animationSpec =
+                if (active) {
+                    tween(durationMillis = 120, easing = FastOutSlowInEasing)
+                } else {
+                    snap(delayMillis = 150)
+                },
+            label = "tabCrossfade",
+        )
+    val shouldPlace by remember {
+        derivedStateOf { activeState.value || alphaState.value > 0.001f }
+    }
+    val bgColor = MaterialTheme.colorScheme.background
+    Box(
+        Modifier
+            .fillMaxSize()
+            .zIndex(if (active) 1f else 0f)
+            .graphicsLayer {
+                this.alpha = alphaState.value
+            }.then(
+                if (!shouldPlace) {
+                    Modifier
+                        .clearAndSetSemantics {}
+                        .layout { measurable, constraints ->
+                            val placeable = measurable.measure(constraints)
+                            layout(placeable.width, placeable.height) {}
+                        }
+                } else {
+                    Modifier
+                },
+            ).background(bgColor),
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun NavBottomFadeScrim(
+    height: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val bgColor = MaterialTheme.colorScheme.background
+    val fadeBrush =
+        remember(bgColor) {
+            Brush.verticalGradient(
+                0.0f to Color.Transparent,
+                0.35f to bgColor.copy(alpha = 0.42f),
+                0.72f to bgColor.copy(alpha = 0.84f),
+                1.0f to bgColor.copy(alpha = 0.96f),
+            )
+        }
+    Box(
+        modifier
+            .fillMaxWidth()
+            .height(height)
+            .background(fadeBrush),
+    )
+}
+
+@Composable
 private fun EntangleExpressiveNavBar(
     destinations: List<Destination>,
     currentRoute: String,
@@ -483,9 +603,12 @@ private fun EntangleExpressiveNavBar(
     onSelect: (Destination) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val selectedIndex = destinations.indexOfFirst { it.name == currentRoute }.coerceAtLeast(0)
-    val leftEdge = remember { Animatable(selectedIndex.toFloat()) }
-    val rightEdge = remember { Animatable(selectedIndex + 1f) }
+    val routeIndex = destinations.indexOfFirst { it.name == currentRoute }.coerceAtLeast(0)
+    var optimisticIndex by remember { mutableIntStateOf(routeIndex) }
+    LaunchedEffect(routeIndex) {
+        optimisticIndex = routeIndex
+    }
+    val pillPos = remember { Animatable(routeIndex.toFloat()) }
     var isDragging by remember { mutableStateOf(false) }
     var releaseVelocitySlots by remember { mutableFloatStateOf(0f) }
     var trackWidthPx by remember { mutableFloatStateOf(0f) }
@@ -496,67 +619,58 @@ private fun EntangleExpressiveNavBar(
     val latestRoute by rememberUpdatedState(currentRoute)
     val latestOnSelect by rememberUpdatedState(onSelect)
     val latestHaptics by rememberUpdatedState(haptics)
+    val indicatorSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
 
-    LaunchedEffect(selectedIndex, isDragging) {
-        if (isDragging) return@LaunchedEffect
-        val targetLeft = selectedIndex.toFloat()
-        val targetRight = selectedIndex + 1f
-        val currentCenter = (leftEdge.value + rightEdge.value - 1f) * 0.5f
-        val velocity = releaseVelocitySlots
-        releaseVelocitySlots = 0f
-        if (abs(currentCenter - targetLeft) < 0.001f &&
-            abs((rightEdge.value - leftEdge.value) - 1f) < 0.001f &&
-            abs(velocity) < 0.05f
-        ) {
-            return@LaunchedEffect
+    fun launchIndicatorSlide(
+        targetIndex: Int,
+        initialVelocity: Float = 0f,
+    ) {
+        val target = targetIndex.toFloat()
+        if (abs(initialVelocity) < 0.05f && pillPos.isRunning && abs(pillPos.targetValue - target) < 0.001f) {
+            return
         }
-        val movingRight = targetLeft >= currentCenter
-        val leadSpec = spring<Float>(dampingRatio = 0.72f, stiffness = 920f)
-        val trailSpec = spring<Float>(dampingRatio = 0.78f, stiffness = 520f)
-        coroutineScope {
-            launch {
-                leftEdge.animateTo(
-                    targetValue = targetLeft,
-                    animationSpec = if (movingRight) trailSpec else leadSpec,
-                    initialVelocity = velocity,
-                )
-            }
-            launch {
-                rightEdge.animateTo(
-                    targetValue = targetRight,
-                    animationSpec = if (movingRight) leadSpec else trailSpec,
-                    initialVelocity = velocity,
-                )
-            }
+        if (abs(pillPos.value - target) < 0.001f && abs(initialVelocity) < 0.05f) {
+            return
+        }
+        scope.launch {
+            pillPos.animateTo(
+                targetValue = target,
+                animationSpec = indicatorSpec,
+                initialVelocity = initialVelocity,
+            )
         }
     }
 
-    val isSelectedPressed = pressedTabIndex == selectedIndex
-    val anyTabPressed = pressedTabIndex >= 0 || isDragging
-    val dockScale by animateFloatAsState(
-        targetValue = if (anyTabPressed) 0.985f else 1f,
-        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
-        label = "navDockScale",
-    )
-    val capsulePressX by animateFloatAsState(
-        targetValue = if (isSelectedPressed) 0.95f else 1f,
-        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
-        label = "navCapsulePressX",
-    )
-    val capsulePressY by animateFloatAsState(
-        targetValue = if (isSelectedPressed) 0.93f else 1f,
-        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
-        label = "navCapsulePressY",
-    )
+    LaunchedEffect(optimisticIndex, isDragging) {
+        if (isDragging) return@LaunchedEffect
+        val vel = releaseVelocitySlots
+        releaseVelocitySlots = 0f
+        launchIndicatorSlide(optimisticIndex, initialVelocity = vel)
+    }
 
-    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val isSelectedPressed = pressedTabIndex == optimisticIndex
+    val capsulePressXState =
+        animateFloatAsState(
+            targetValue = if (isSelectedPressed) 0.96f else 1f,
+            animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+            label = "navCapsulePressX",
+        )
+    val capsulePressYState =
+        animateFloatAsState(
+            targetValue = if (isSelectedPressed) 0.94f else 1f,
+            animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+            label = "navCapsulePressY",
+        )
+
+    val bgColor = MaterialTheme.colorScheme.background
+    val isDark = bgColor.luminance() < 0.5f
     val dockColor =
         if (isDark) {
-            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.95f)
+            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.93f)
         } else {
-            MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.97f)
+            MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.95f)
         }
-    val dockBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.48f else 0.52f)
+    val dockBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.45f else 0.50f)
     val pillColor = MaterialTheme.colorScheme.secondaryContainer
 
     Box(
@@ -570,25 +684,51 @@ private fun EntangleExpressiveNavBar(
         Surface(
             shape = CircleShape,
             color = dockColor,
-            tonalElevation = 2.dp,
-            shadowElevation = 10.dp,
-            border = BorderStroke(0.5.dp, dockBorderColor),
+            tonalElevation = 1.dp,
+            shadowElevation = 8.dp,
+            border = BorderStroke(0.75.dp, dockBorderColor),
             modifier =
                 Modifier
                     .widthIn(max = 400.dp)
                     .fillMaxWidth()
-                    .height(62.dp)
-                    .graphicsLayer {
-                        scaleX = dockScale
-                        scaleY = dockScale
-                    },
+                    .height(62.dp),
         ) {
             Box(
                 Modifier
                     .fillMaxSize()
                     .padding(horizontal = 6.dp, vertical = 5.dp)
                     .onSizeChanged { trackWidthPx = it.width.toFloat() }
-                    .pointerInput(destinations.size) {
+                    .drawBehind {
+                        val slotW = size.width / destinations.size.coerceAtLeast(1)
+                        val clampedCenterSlot =
+                            softClampCenter(
+                                value = pillPos.value,
+                                min = 0f,
+                                max = destinations.lastIndex.toFloat(),
+                                cushion = 0.035f,
+                            )
+                        val velocityNorm = abs(pillPos.velocity)
+                        val velocityStretch = (1f + velocityNorm * 0.014f).coerceAtMost(1.14f)
+                        val gelSquashY = (1f / sqrt(velocityStretch)).coerceIn(0.92f, 1.0f)
+                        val scaledW =
+                            (slotW * velocityStretch * capsulePressXState.value)
+                                .coerceAtLeast(size.height * 0.85f)
+                        val scaledH = size.height * gelSquashY * capsulePressYState.value
+                        val centerSlot = clampedCenterSlot + 0.5f
+                        val centerX =
+                            if (layoutDirection == LayoutDirection.Rtl) {
+                                size.width - centerSlot * slotW
+                            } else {
+                                centerSlot * slotW
+                            }
+                        val centerY = size.height * 0.5f
+                        drawRoundRect(
+                            color = pillColor,
+                            topLeft = Offset(centerX - scaledW * 0.5f, centerY - scaledH * 0.5f),
+                            size = Size(scaledW, scaledH),
+                            cornerRadius = CornerRadius(scaledH * 0.5f, scaledH * 0.5f),
+                        )
+                    }.pointerInput(destinations.size) {
                         var velocityTracker = VelocityTracker()
                         var activeDragSlot = 0f
                         detectHorizontalDragGestures(
@@ -599,43 +739,35 @@ private fun EntangleExpressiveNavBar(
                                 val slotW = trackWidthPx / destinations.size.coerceAtLeast(1)
                                 val mappedX = if (layoutDirection == LayoutDirection.Rtl) trackWidthPx - offset.x else offset.x
                                 activeDragSlot = (mappedX / slotW - 0.5f).coerceIn(0f, destinations.lastIndex.toFloat())
-                                val target = destinations[activeDragSlot.roundToInt().coerceIn(0, destinations.lastIndex)]
+                                val targetIdx = activeDragSlot.roundToInt().coerceIn(0, destinations.lastIndex)
+                                optimisticIndex = targetIdx
+                                val target = destinations[targetIdx]
                                 if (target.name != latestRoute) {
                                     latestHaptics.tap()
                                     latestOnSelect(target)
                                 }
-                                val nextLeft = leftEdge.value + (activeDragSlot - leftEdge.value) * 0.5f
-                                val nextRight = rightEdge.value + ((activeDragSlot + 1f) - rightEdge.value) * 0.5f
-                                scope.launch {
-                                    leftEdge.snapTo(nextLeft)
-                                    rightEdge.snapTo(nextRight)
-                                }
+                                val blended = pillPos.value + (activeDragSlot - pillPos.value) * 0.6f
+                                scope.launch { pillPos.snapTo(blended) }
                             },
-                            onHorizontalDrag = { change, dragAmount ->
+                            onHorizontalDrag = { change, _ ->
                                 if (trackWidthPx <= 0f) return@detectHorizontalDragGestures
                                 change.consume()
                                 velocityTracker.addPosition(change.uptimeMillis, change.position)
                                 val slotW = trackWidthPx / destinations.size.coerceAtLeast(1)
                                 val mappedX =
                                     if (layoutDirection == LayoutDirection.Rtl) trackWidthPx - change.position.x else change.position.x
-                                val signedDrag = if (layoutDirection == LayoutDirection.Rtl) -dragAmount else dragAmount
                                 val boundedCenter =
-                                    softClampEdge(
+                                    softClampCenter(
                                         value = mappedX / slotW - 0.5f,
                                         min = 0f,
                                         max = destinations.lastIndex.toFloat(),
-                                        cushion = 0.14f,
+                                        cushion = 0.07f,
                                     )
                                 activeDragSlot = boundedCenter
-                                val lean = (signedDrag / slotW * 0.45f).coerceIn(-0.18f, 0.18f)
-                                val targetLeftDrag = boundedCenter - max(0f, -lean) - max(0f, lean) * 0.35f
-                                val targetRightDrag = boundedCenter + 1f + max(0f, lean) + max(0f, -lean) * 0.35f
-                                val blend = if (abs(targetLeftDrag - leftEdge.value) > 0.12f) 0.55f else 1f
-                                scope.launch {
-                                    leftEdge.snapTo(leftEdge.value + (targetLeftDrag - leftEdge.value) * blend)
-                                    rightEdge.snapTo(rightEdge.value + (targetRightDrag - rightEdge.value) * blend)
-                                }
+                                val blend = if (abs(boundedCenter - pillPos.value) > 0.12f) 0.72f else 1f
+                                scope.launch { pillPos.snapTo(pillPos.value + (boundedCenter - pillPos.value) * blend) }
                                 val nearest = boundedCenter.roundToInt().coerceIn(0, destinations.lastIndex)
+                                optimisticIndex = nearest
                                 val dest = destinations[nearest]
                                 if (dest.name != latestRoute) {
                                     latestHaptics.tap()
@@ -647,9 +779,10 @@ private fun EntangleExpressiveNavBar(
                                 val slotW = (trackWidthPx / destinations.size.coerceAtLeast(1)).coerceAtLeast(1f)
                                 val rawVx = velocityTracker.calculateVelocity().x
                                 val signedVx = if (layoutDirection == LayoutDirection.Rtl) -rawVx else rawVx
-                                val vxSlots = (signedVx / slotW).coerceIn(-10f, 10f)
+                                val vxSlots = (signedVx / slotW).coerceIn(-8f, 8f)
                                 val projectedSlot =
-                                    (activeDragSlot + vxSlots * 0.045f).roundToInt().coerceIn(0, destinations.lastIndex)
+                                    (activeDragSlot + vxSlots * 0.04f).roundToInt().coerceIn(0, destinations.lastIndex)
+                                optimisticIndex = projectedSlot
                                 val dest = destinations[projectedSlot]
                                 if (dest.name != latestRoute) {
                                     latestHaptics.tap()
@@ -665,31 +798,9 @@ private fun EntangleExpressiveNavBar(
                         )
                     }.selectableGroup(),
             ) {
-                Box(
-                    Modifier
-                        .fillMaxHeight()
-                        .layout { measurable, constraints ->
-                            val totalWidth = constraints.maxWidth.toFloat()
-                            val slotW = totalWidth / destinations.size.coerceAtLeast(1)
-                            val clampedLeft = softClampEdge(leftEdge.value, 0f, destinations.size.toFloat())
-                            val clampedRight = softClampEdge(rightEdge.value, 0f, destinations.size.toFloat())
-                            val leftPx = (min(clampedLeft, clampedRight) * slotW).roundToInt()
-                            val rightPx = (max(clampedLeft, clampedRight) * slotW).roundToInt()
-                            val pillW = (rightPx - leftPx).coerceAtLeast(1)
-                            val placeable = measurable.measure(constraints.copy(minWidth = pillW, maxWidth = pillW))
-                            layout(constraints.maxWidth, placeable.height) {
-                                placeable.placeRelativeWithLayer(leftPx, 0) {
-                                    val span = (rightEdge.value - leftEdge.value).coerceAtLeast(0.75f)
-                                    val gelSquashY = (1f / sqrt(span * 0.30f + 0.70f)).coerceIn(0.89f, 1.03f)
-                                    scaleX = capsulePressX
-                                    scaleY = gelSquashY * capsulePressY
-                                }
-                            }
-                        }.background(pillColor, CircleShape),
-                )
                 Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
                     destinations.forEachIndexed { index, item ->
-                        val selected = currentRoute == item.name
+                        val selected = optimisticIndex == index
                         val interactionSource = remember(item.name) { MutableInteractionSource() }
                         val pressed by interactionSource.collectIsPressedAsState()
                         LaunchedEffect(pressed) {
@@ -699,24 +810,25 @@ private fun EntangleExpressiveNavBar(
                                 pressedTabIndex = -1
                             }
                         }
-                        val pressScale = rememberExpressivePressScale(interactionSource, pressedScale = 0.90f)
+                        val pressScale = rememberExpressivePressScale(interactionSource, pressedScale = 0.93f)
                         val iconPop = remember(item.name) { Animatable(1f) }
                         var wasSelected by remember(item.name) { mutableStateOf(selected) }
                         LaunchedEffect(selected) {
                             if (selected && !wasSelected) {
                                 wasSelected = true
-                                iconPop.animateTo(1.18f, spring(dampingRatio = 0.56f, stiffness = 1350f))
-                                iconPop.animateTo(1f, spring(dampingRatio = 0.68f, stiffness = 680f))
+                                iconPop.animateTo(1.08f, spring(dampingRatio = 0.78f, stiffness = 780f))
+                                iconPop.animateTo(1f, spring(dampingRatio = 0.88f, stiffness = 620f))
                             } else if (!selected) {
                                 wasSelected = false
-                                iconPop.animateTo(1f, spring(dampingRatio = 0.85f, stiffness = 800f))
+                                iconPop.animateTo(1f, spring(dampingRatio = 0.92f, stiffness = 780f))
                             }
                         }
-                        val iconLift by animateDpAsState(
-                            targetValue = if (selected) (-1).dp else 0.dp,
-                            animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
-                            label = "navIconLift",
-                        )
+                        val iconLiftProgress =
+                            animateFloatAsState(
+                                targetValue = if (selected) 1f else 0f,
+                                animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+                                label = "navIconLift",
+                            )
                         val contentColor by animateColorAsState(
                             targetValue =
                                 if (selected) {
@@ -724,7 +836,7 @@ private fun EntangleExpressiveNavBar(
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 },
-                            animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+                            animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
                             label = "navItemTint",
                         )
                         Box(
@@ -738,9 +850,15 @@ private fun EntangleExpressiveNavBar(
                                 .selectable(
                                     selected = selected,
                                     interactionSource = interactionSource,
-                                    indication = ripple(color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
+                                    indication = null,
                                     role = Role.Tab,
-                                    onClick = { onSelect(item) },
+                                    onClick = {
+                                        if (optimisticIndex != index) {
+                                            optimisticIndex = index
+                                            launchIndicatorSlide(index)
+                                            onSelect(item)
+                                        }
+                                    },
                                 ).testTag("nav-${item.name}"),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -752,8 +870,8 @@ private fun EntangleExpressiveNavBar(
                                 val iconModifier =
                                     Modifier
                                         .size(21.dp)
-                                        .offset(y = iconLift)
                                         .graphicsLayer {
+                                            translationY = (-1).dp.toPx() * iconLiftProgress.value
                                             scaleX = iconPop.value
                                             scaleY = iconPop.value
                                         }
@@ -775,7 +893,7 @@ private fun EntangleExpressiveNavBar(
                                     text = item.label,
                                     style =
                                         MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                         ),
                                     color = contentColor,
                                     maxLines = 1,

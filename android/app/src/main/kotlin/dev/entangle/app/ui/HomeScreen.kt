@@ -122,6 +122,7 @@ internal fun HomeScreen(
     onConnectDrive: (Boolean) -> Unit,
     onPickDrive: () -> Unit,
     onOpen: (LibraryDocument) -> Unit,
+    isActive: Boolean = true,
 ) {
     val haptics = rememberEntangleHaptics(state.readingSettings.hapticsEnabled)
     var query by rememberSaveable { mutableStateOf("") }
@@ -519,7 +520,11 @@ internal fun HomeScreen(
         }
     }
 
-    BackHandler(enabled = fabExpanded) { fabExpanded = false }
+    LaunchedEffect(isActive) {
+        if (!isActive) fabExpanded = false
+    }
+
+    BackHandler(enabled = isActive && fabExpanded) { fabExpanded = false }
 
     val filteredBooks =
         remember(state.documents, query, filter, sortMode) {

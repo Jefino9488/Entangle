@@ -56,6 +56,7 @@ internal fun DiscoverScreen(
     onImportLocal: (title: String, file: File, mediaType: String, skipIndexing: Boolean) -> Unit = { _, _, _, _ -> },
     onOpenImportedBook: (String) -> Unit = {},
     onPickFile: () -> Unit,
+    isActive: Boolean = true,
 ) {
     val state by model.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -76,7 +77,7 @@ internal fun DiscoverScreen(
             model.showNotice("Install or enable a web browser to open this catalogue.")
         }
     }
-    BackHandler(enabled = downloads && !addLink) { downloads = false }
+    BackHandler(enabled = isActive && downloads && !addLink) { downloads = false }
     if (addLink) {
         DirectDownloadDialog(
             onDismiss = { addLink = false },
@@ -109,6 +110,7 @@ internal fun DiscoverScreen(
                 onDownloads = { downloads = true },
                 onImportLocal = onImportLocal,
                 onOpenImportedBook = onOpenImportedBook,
+                isActive = isActive,
             )
         }
         return

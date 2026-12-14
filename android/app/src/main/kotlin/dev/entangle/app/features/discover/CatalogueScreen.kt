@@ -88,6 +88,7 @@ internal fun CatalogueScreen(
     onDownloads: () -> Unit,
     onImportLocal: (title: String, file: File, mediaType: String, skipIndexing: Boolean) -> Unit,
     onOpenImportedBook: (String) -> Unit = {},
+    isActive: Boolean = true,
 ) {
     var provider by rememberSaveable { mutableStateOf(ArchiveCatalogue.InternetArchive) }
     var language by rememberSaveable { mutableStateOf(CatalogueLanguage.Any) }
@@ -113,8 +114,8 @@ internal fun CatalogueScreen(
         model.cachedPage = request to it
         result = it
     }
-    LaunchedEffect(request, attempt) {
-        if (!provider.usesWebBrowser && result == null) {
+    LaunchedEffect(isActive, request, attempt) {
+        if (isActive && !provider.usesWebBrowser && result == null) {
             try {
                 accept(fetchCataloguePage(request))
             } catch (cancel: CancellationException) {
