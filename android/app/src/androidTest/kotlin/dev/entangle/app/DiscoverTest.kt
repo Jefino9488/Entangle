@@ -25,11 +25,15 @@ import dev.entangle.app.features.discover.archiveFiles
 import dev.entangle.app.features.discover.beginsWithWebPage
 import dev.entangle.app.features.discover.cataloguePage
 import dev.entangle.app.features.discover.directFileUri
+import dev.entangle.app.features.discover.parseProviderBookDetails
+import dev.entangle.app.features.discover.parseRoyalRoadBooks
+import dev.entangle.app.features.discover.parseRoyalRoadChapters
 import dev.entangle.app.features.discover.usableFilename
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -104,10 +108,24 @@ class DiscoverTest {
                 .put("url", "https://z-library.sk/book/123/title")
                 .put("downloadPage", "https://z-library.sk/dl/123/abc")
         val other = JSONObject(good.toString()).put("url", "https://other.example/book/123/title")
-        val json = JSONObject().put("books", JSONArray().put(good).put(other).put(good)).put("hasNext", true)
+        val mirrorBook =
+            JSONObject(
+                good.toString(),
+            ).put("url", "https://1lib.sk/book/456/title").put("downloadPage", "https://1lib.sk/dl/456/abc")
+        val json =
+            JSONObject()
+                .put(
+                    "books",
+                    JSONArray()
+                        .put(good)
+                        .put(other)
+                        .put(good)
+                        .put(mirrorBook),
+                ).put("hasNext", true)
         val page = cataloguePage(ArchiveCatalogue.ZLibrary, json)
-        assertEquals("Anatomy", page.books.single().title)
-        assertEquals("https://z-library.sk/dl/123/abc", page.books.single().downloadPage)
+        assertEquals(2, page.books.size)
+        assertEquals("Anatomy", page.books.first().title)
+        assertEquals("https://z-library.sk/dl/123/abc", page.books.first().downloadPage)
         assertTrue(page.hasNext)
         val files =
             JSONArray()
@@ -115,6 +133,68 @@ class DiscoverTest {
                 .put(JSONObject().put("name", "../wrong.epub"))
                 .put(JSONObject().put("name", "private.txt").put("private", true))
         assertEquals("https://archive.org/download/sample/free/file.pdf", archiveFiles("sample", files).single().url)
+    }
+
+    @Test fun royalRoadSearchAndChaptersParse() {
+        val search =
+            CatalogueRequest(ArchiveCatalogue.RoyalRoad, "Worth the Candle", page = 2)
+        assertEquals("/fictions/search", search.siteUri().path)
+        assertEquals("Worth the Candle", search.siteUri().getQueryParameter("title"))
+        assertEquals("2", search.siteUri().getQueryParameter("page"))
+        assertEquals("/fictions/bestrated", CatalogueRequest(ArchiveCatalogue.RoyalRoad).siteUri().path)
+
+        val root =
+            JSONObject()
+                .put(
+                    "data",
+                    JSONArray()
+                        .put(
+                            JSONObject()
+                                .put("id", 693)
+                                .put("title", "Worth the Candle")
+                                .put("cover", "https://img.example/cover.jpg")
+                                .put("status", "ONGOING")
+                                .put("averageRating", 4.8)
+                                .put("authorInfo", JSONObject().put("username", "AlexanderWales")),
+                        ).put(JSONObject().put("id", -1).put("title", "Broken")),
+                )
+        val books = parseRoyalRoadBooks(root)
+        assertEquals(1, books.size)
+        assertEquals("https://www.royalroad.com/fiction/693/", books.single().url)
+        assertEquals("693", books.single().providerId)
+        assertEquals("novel", books.single().kind)
+        assertTrue(books.single().metadata.contains("★ 4.8"))
+
+        val fiction =
+            JSONObject()
+                .put("id", 693)
+                .put(
+                    "chapters",
+                    JSONArray()
+                        .put(
+                            JSONObject()
+                                .put("id", 30)
+                                .put("title", "Later")
+                                .put("order", 2)
+                                .put("visible", true),
+                        ).put(
+                            JSONObject()
+                                .put("id", 20)
+                                .put("title", "First")
+                                .put("order", 1)
+                                .put("visible", true),
+                        ).put(
+                            JSONObject()
+                                .put("id", 40)
+                                .put("title", "Secret")
+                                .put("order", 3)
+                                .put("isExclusiveChapter", true),
+                        ),
+                )
+        val chapters = parseRoyalRoadChapters(fiction)
+        assertEquals(listOf("First", "Later"), chapters.map { it.title })
+        assertEquals("https://www.royalroad.com/fiction/693/chapter/20/", chapters.first().url)
+        assertEquals("20", chapters.first().id)
     }
 
     @Test fun directLinksAndDownloadedWebPagesAreRecognized() {
@@ -127,6 +207,7 @@ class DiscoverTest {
             "https://annas-archive.gl/md5/123",
             "https://annas-archive.gl/slow_download/123",
             "https://z-library.sk/book/1/title",
+            "https://1lib.sk/book/1/title",
             "file:///tmp/a.txt",
             "http://files.example/a.txt",
             "https://user:secret@files.example/a.txt",
@@ -138,5 +219,59 @@ class DiscoverTest {
         assertFalse(download.copy(title = "book.html").webPageInsteadOfFile)
         assertTrue(beginsWithWebPage("\uFEFF  <!DOCTYPE html><html>".byteInputStream()))
         assertFalse(beginsWithWebPage("%PDF-1.6".byteInputStream()))
+    }
+
+    @Test fun parsesZLibraryBookDetailsPropertiesFormatsAndStreamUrl() {
+        val json =
+            """
+            {
+              "title": "The End of Everything",
+              "subtitle": "A Novel",
+              "author": "M. John Harrison",
+              "cover": "https://z-library.sk/covers/end.jpg",
+              "description": "An extraordinary exploration of time and space.",
+              "rating": "★ 4.9 · Quality 5.0",
+              "properties": [
+                {"label": "Year", "value": "2023"},
+                {"label": "Publisher", "value": "Gollancz"},
+                {"label": "Language", "value": "English"},
+                {"label": "Pages", "value": "312"}
+              ],
+              "formats": [
+                {"url": "https://z-library.sk/dl/123/pdf", "label": "PDF (2.4 MB)", "format": "PDF", "size": "2.4 MB", "requiresLogin": false},
+                {"url": "https://z-library.sk/dl/123/epub", "label": "EPUB (1.1 MB)", "format": "EPUB", "size": "1.1 MB", "requiresLogin": false},
+                {"url": "https://z-library.sk/converted/123/html", "label": "HTML", "format": "HTML", "size": "", "requiresLogin": false}
+              ],
+              "streamUrl": "https://z-library.sk/read/123/token",
+              "streamLabel": "Read online",
+              "needsLogin": false,
+              "needsChallenge": false,
+              "quotaMessage": ""
+            }
+            """.trimIndent()
+        val parsed = parseProviderBookDetails(json)
+        assertNotNull(parsed)
+        assertEquals("The End of Everything", parsed!!.title)
+        assertEquals("M. John Harrison", parsed.author)
+        assertEquals("https://z-library.sk/covers/end.jpg", parsed.cover)
+        assertEquals(4, parsed.properties.size)
+        assertEquals(2, parsed.formats.size)
+        assertEquals("EPUB", parsed.formats.first().format)
+        assertEquals("PDF", parsed.formats.last().format)
+        assertEquals("https://z-library.sk/read/123/token", parsed.streamUrl)
+        assertFalse(parsed.needsLogin)
+
+        val literaBlocked =
+            parseProviderBookDetails(
+                """
+                {
+                  "title": "Some Book",
+                  "formats": [],
+                  "streamUrl": "https://reader.litera.io/open",
+                  "streamLabel": "Litera ReaderOpen and read any files online"
+                }
+                """.trimIndent(),
+            )
+        assertNull(literaBlocked?.streamUrl)
     }
 }

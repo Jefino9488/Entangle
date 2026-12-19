@@ -25,6 +25,15 @@ class ReadingPreferences(
             aiOptInEnabled = preferences.getBoolean("aiOptInEnabled", false),
             hapticsEnabled = preferences.getBoolean("hapticsEnabled", true),
             semanticRetrievalMode = preferences.getString("semanticRetrievalMode", "FP32_EXACT") ?: "FP32_EXACT",
+            justifyText = preferences.getBoolean("justifyText", true),
+            pdfNightInvert = preferences.getBoolean("pdfNightInvert", true),
+            onlineCatalogLookup = preferences.getBoolean("onlineCatalogLookup", true),
+            epubScrollMode = preferences.getString("epubScrollMode", "horizontal") ?: "horizontal",
+            fontFace = preferences.getString("fontFace", "merriweather") ?: "merriweather",
+            fontWeight = preferences.getInt("fontWeight", 400).coerceIn(300, 600),
+            textAlign = preferences.getString("textAlign", "original") ?: "original",
+            twoPageLandscape = preferences.getBoolean("twoPageLandscape", true),
+            pageMargins = preferences.getString("pageMargins", "standard") ?: "standard",
         )
 
     fun save(settings: ReadingSettings) {
@@ -44,6 +53,15 @@ class ReadingPreferences(
             .putBoolean("aiOptInEnabled", settings.aiOptInEnabled)
             .putBoolean("hapticsEnabled", settings.hapticsEnabled)
             .putString("semanticRetrievalMode", settings.semanticRetrievalMode)
+            .putBoolean("justifyText", settings.justifyText)
+            .putBoolean("pdfNightInvert", settings.pdfNightInvert)
+            .putBoolean("onlineCatalogLookup", settings.onlineCatalogLookup)
+            .putString("epubScrollMode", settings.epubScrollMode)
+            .putString("fontFace", settings.fontFace)
+            .putInt("fontWeight", settings.fontWeight.coerceIn(300, 600))
+            .putString("textAlign", settings.textAlign)
+            .putBoolean("twoPageLandscape", settings.twoPageLandscape)
+            .putString("pageMargins", settings.pageMargins)
             .apply()
     }
 

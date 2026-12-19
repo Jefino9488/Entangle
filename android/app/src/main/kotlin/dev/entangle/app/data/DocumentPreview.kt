@@ -1,18 +1,31 @@
 package dev.entangle.app.data
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
 import android.graphics.Point
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.pdf.PdfRenderer
 import android.graphics.pdf.models.selection.SelectionBoundary
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
 import dev.entangle.app.domain.LibraryDocument
 import dev.entangle.app.domain.SourcePassage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.net.URL
+import java.util.zip.ZipFile
+import javax.net.ssl.HttpsURLConnection
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -86,18 +99,26 @@ suspend fun loadPdfPassageBounds(
                             )
                         }
                     passages.map { passage ->
+                        coroutineContext.ensureActive()
                         val lines =
                             passage.text
                                 .lines()
                                 .map { it.trim().trimStart('•', '○', '-', ' ', '\t') }
                                 .filter { it.length >= 6 }
                                 .distinct()
-                        val directRects = lines.flatMap(::searchRectangles)
+                        val directRects =
+                            lines.flatMap { line ->
+                                coroutineContext.ensureActive()
+                                searchRectangles(line)
+                            }
                         val rectangles =
                             if (directRects.isNotEmpty()) {
                                 directRects
                             } else {
-                                fallbackSearchPhrases(passage.text).flatMap(::searchRectangles)
+                                fallbackSearchPhrases(passage.text).flatMap { phrase ->
+                                    coroutineContext.ensureActive()
+                                    searchRectangles(phrase)
+                                }
                             }
                         PdfPassageBounds(passage.id, rectangles)
                     }
@@ -177,6 +198,214 @@ private fun PdfRenderer.renderPage(
         page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
         DocumentPreview(bitmap = bitmap, pageCount = pageCount, pageIndex = page.index)
     }
+}
+
+internal fun firstImgSrc(htmlHead: String): String? =
+    Regex("""<img[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        .find(htmlHead)
+        ?.groupValues
+        ?.get(1)
+
+internal fun parseHtmlBylineAuthor(htmlHead: String): String? {
+    Regex("""<meta[^>]+name=["']author["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        .find(htmlHead)
+        ?.groupValues
+        ?.get(1)
+        ?.trim()
+        ?.takeIf(String::isNotBlank)
+        ?.let { return it }
+    return Regex("""<div[^>]*class=["'][^"']*byline[^"']*["'][^>]*>([^<]+)</div>""", RegexOption.IGNORE_CASE)
+        .find(htmlHead)
+        ?.groupValues
+        ?.get(1)
+        ?.substringBefore("·")
+        ?.trim()
+        ?.takeIf(String::isNotBlank)
+}
+
+private fun decodeSampled(
+    bytes: ByteArray,
+    targetWidth: Int = 420,
+): Bitmap? {
+    val bounds =
+        BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while (bounds.outWidth / (sample * 2) >= targetWidth) sample *= 2
+    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+}
+
+/**
+ * Cover bitmap for non-PDF formats: EPUB zip cover image, the first image embedded
+ * in an HTML book (novel downloads embed the provider cover as a data URI), a
+ * remote HTTPS cover image, or a drawn title/author cover as a last resort.
+ */
+suspend fun loadBookCoverBitmap(document: LibraryDocument): Bitmap? =
+    withContext(Dispatchers.IO) {
+        runCatching {
+            val file = File(document.localPath)
+            when (document.mediaType) {
+                "application/epub+zip", "application/x-epub" -> epubCoverBitmap(file)
+                "text/html", "application/xhtml+xml" -> htmlCoverBitmap(file, document) ?: drawnCoverBitmap(document, file)
+                "text/plain", "text/markdown" -> drawnCoverBitmap(document, file)
+                else -> null
+            }
+        }.getOrNull()
+    }
+
+private fun epubCoverBitmap(file: File): Bitmap? {
+    val imageExts = setOf("jpg", "jpeg", "png", "webp", "gif")
+    ZipFile(file).use { zip ->
+        val entries = zip.entries().toList()
+        val coverEntry =
+            entries.firstOrNull { e ->
+                val name = e.name.lowercase()
+                name.substringAfterLast('.') in imageExts && "cover" in name
+            } ?: entries.firstOrNull { e ->
+                val name = e.name.lowercase()
+                name.substringAfterLast('.') in imageExts && ("images/" in name || "image/" in name)
+            }
+                ?: return null
+        val bytes =
+            zip.getInputStream(coverEntry).use { input ->
+                val out = ByteArrayOutputStream()
+                val buffer = ByteArray(64 * 1024)
+                var total = 0
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    total += read
+                    if (total > 8_000_000) break
+                    out.write(buffer, 0, read)
+                }
+                out.toByteArray()
+            }
+        return decodeSampled(bytes)
+    }
+}
+
+private fun htmlCoverBitmap(
+    file: File,
+    document: LibraryDocument,
+): Bitmap? {
+    val head =
+        file.bufferedReader(Charsets.UTF_8).use { reader ->
+            val buffer = CharArray(512 * 1024)
+            val read = reader.read(buffer)
+            if (read <= 0) "" else String(buffer, 0, read)
+        }
+    val src = firstImgSrc(head) ?: return null
+    return when {
+        src.startsWith("data:image/") -> {
+            val base64 = src.substringAfter(",", "")
+            runCatching {
+                decodeSampled(
+                    java.util.Base64
+                        .getMimeDecoder()
+                        .decode(base64),
+                )
+            }.getOrNull()
+        }
+        src.startsWith("https://") -> {
+            runCatching {
+                val conn = URL(src).openConnection() as HttpsURLConnection
+                conn.connectTimeout = 10_000
+                conn.readTimeout = 15_000
+                conn.setRequestProperty("User-Agent", "Entangle/1.0 (Android Book Reader)")
+                val bytes =
+                    conn.inputStream.use { input ->
+                        val out = ByteArrayOutputStream()
+                        val buffer = ByteArray(64 * 1024)
+                        var total = 0
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            total += read
+                            if (total > 3_000_000) break
+                            out.write(buffer, 0, read)
+                        }
+                        out.toByteArray()
+                    }
+                conn.disconnect()
+                decodeSampled(bytes)
+            }.getOrNull()
+        }
+        else -> null
+    }
+}
+
+private fun drawnCoverBitmap(
+    document: LibraryDocument,
+    file: File,
+): Bitmap {
+    val width = 420
+    val height = 617
+    val palettes =
+        listOf(
+            intArrayOf(Color.rgb(46, 79, 64), Color.rgb(24, 48, 38)),
+            intArrayOf(Color.rgb(71, 52, 96), Color.rgb(38, 28, 58)),
+            intArrayOf(Color.rgb(94, 58, 40), Color.rgb(56, 34, 24)),
+            intArrayOf(Color.rgb(38, 62, 94), Color.rgb(20, 36, 58)),
+            intArrayOf(Color.rgb(96, 44, 52), Color.rgb(56, 24, 32)),
+        )
+    val palette = palettes[(document.title.hashCode() and Int.MAX_VALUE) % palettes.size]
+    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    val bg =
+        Paint().apply {
+            shader =
+                LinearGradient(0f, 0f, width.toFloat(), height.toFloat(), palette[0], palette[1], Shader.TileMode.CLAMP)
+        }
+    canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bg)
+    val margin = 36f
+    val titlePaint =
+        TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 40f
+            typeface = android.graphics.Typeface.create(android.graphics.Typeface.SERIF, android.graphics.Typeface.BOLD)
+        }
+    val titleLayout =
+        StaticLayout.Builder
+            .obtain(document.title, 0, document.title.length, titlePaint, (width - margin * 2).toInt())
+            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+            .build()
+    canvas.save()
+    canvas.translate(margin, 120f)
+    titleLayout.draw(canvas)
+    canvas.restore()
+    val author =
+        if (document.mediaType in setOf("text/html", "application/xhtml+xml")) {
+            val head =
+                runCatching {
+                    file.bufferedReader(Charsets.UTF_8).use { reader ->
+                        val buffer = CharArray(64 * 1024)
+                        val read = reader.read(buffer)
+                        if (read <= 0) "" else String(buffer, 0, read)
+                    }
+                }.getOrDefault("")
+            parseHtmlBylineAuthor(head)
+        } else {
+            null
+        }
+    val footerPaint =
+        TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(220, 255, 255, 255)
+            textSize = 24f
+            typeface = android.graphics.Typeface.SANS_SERIF
+        }
+    val footer = author ?: document.mediaType.substringAfterLast('/').uppercase()
+    val footerLayout =
+        StaticLayout.Builder
+            .obtain(footer, 0, footer.length, footerPaint, (width - margin * 2).toInt())
+            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+            .build()
+    canvas.save()
+    canvas.translate(margin, height - margin - footerLayout.height)
+    footerLayout.draw(canvas)
+    canvas.restore()
+    return bitmap
 }
 
 /** Keep the current and reference books open. Each native page is closed immediately after rendering. */

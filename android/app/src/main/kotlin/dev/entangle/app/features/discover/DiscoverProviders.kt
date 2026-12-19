@@ -40,6 +40,7 @@ internal suspend fun fetchCataloguePage(request: CatalogueRequest): CataloguePag
         ArchiveCatalogue.InternetArchive -> archiveBooks(request)
         ArchiveCatalogue.MangaDex -> fetchMangaDexCatalogue(request)
         ArchiveCatalogue.ReadNovelFull -> fetchReadNovelFullCatalogue(request)
+        ArchiveCatalogue.RoyalRoad -> fetchRoyalRoadCatalogue(request)
         ArchiveCatalogue.StandardEbooks -> fetchStandardEbooksCatalogue(request)
         ArchiveCatalogue.OpenLibrary -> fetchOpenLibraryCatalogue(request)
         ArchiveCatalogue.Arxiv -> fetchArxivCatalogue(request)
@@ -159,6 +160,8 @@ internal suspend fun downloadNovelChaptersAsHtml(
     author: String,
     chapters: List<RemoteChapter>,
     onProgress: (String) -> Unit,
+    source: ArchiveCatalogue = ArchiveCatalogue.ReadNovelFull,
+    coverUrl: String? = null,
 ): File =
     withContext(Dispatchers.IO) {
         require(chapters.isNotEmpty()) { "Select at least one chapter to download." }
@@ -167,18 +170,48 @@ internal suspend fun downloadNovelChaptersAsHtml(
         val bodyBuilder = StringBuilder()
         chapters.forEachIndexed { idx, chapter ->
             onProgress("Downloading ${idx + 1} / ${chapters.size}: ${chapter.title}")
-            val html = readHttpText(chapter.url)
-            val content = extractReadNovelFullChapterBody(html)
+            if (source == ArchiveCatalogue.RoyalRoad && idx > 0) kotlinx.coroutines.delay(400)
+            val content =
+                if (source == ArchiveCatalogue.RoyalRoad) {
+                    fetchRoyalRoadChapterBody(chapter.id)
+                } else {
+                    extractReadNovelFullChapterBody(readHttpText(chapter.url))
+                }
             val anchor = "ch-$idx"
             tocBuilder.append("""<li><a href="#$anchor">${escapeHtml(chapter.title)}</a></li>""")
             bodyBuilder.append("""<section id="$anchor"><h2>${escapeHtml(chapter.title)}</h2>$content</section><hr/>""")
         }
+        val coverImg =
+            coverUrl
+                ?.takeIf { it.startsWith("https://") }
+                ?.let { url ->
+                    runCatching {
+                        val bytes = readHttpBytes(url)
+                        if (bytes.size in 1..1_500_000) {
+                            val mime =
+                                when {
+                                    bytes.size > 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() -> "image/jpeg"
+                                    bytes.size > 8 && bytes[0] == 0x89.toByte() -> "image/png"
+                                    bytes.size > 12 && String(bytes.copyOfRange(0, 4)) == "RIFF" -> "image/webp"
+                                    else -> "image/jpeg"
+                                }
+                            val b64 =
+                                java.util.Base64
+                                    .getEncoder()
+                                    .encodeToString(bytes)
+                            """<img class="cover" alt="Cover of ${escapeHtml(title)}" src="data:$mime;base64,$b64"/>"""
+                        } else {
+                            ""
+                        }
+                    }.getOrDefault("")
+                }.orEmpty()
         val doc =
             """
             <!DOCTYPE html>
             <html lang="en">
             <head>
             <meta charset="utf-8"/>
+            <meta name="author" content="${escapeHtml(author)}"/>
             <title>${escapeHtml(title)}</title>
             <style>
             h1 { margin-bottom: 0.25em; }
@@ -186,9 +219,11 @@ internal suspend fun downloadNovelChaptersAsHtml(
             .toc { margin-bottom: 2em; padding-left: 1.2em; }
             section { margin-bottom: 2.5em; }
             hr { border: none; border-top: 1px solid rgba(128,128,128,0.25); margin: 2em 0; }
+            img.cover { display: block; margin: 0 auto 1.5em auto; max-width: 55%; border-radius: 6px; }
             </style>
             </head>
             <body>
+            $coverImg
             <h1>${escapeHtml(title)}</h1>
             <div class="byline">${escapeHtml(author.ifBlank { "Web Novel" })} · ${chapters.size} chapters</div>
             <details><summary>Table of Contents (${chapters.size})</summary><ol class="toc">$tocBuilder</ol></details>
@@ -199,6 +234,178 @@ internal suspend fun downloadNovelChaptersAsHtml(
             """.trimIndent()
         target.writeText(doc, Charsets.UTF_8)
         target
+    }
+
+private const val ROYAL_ROAD_API = "https://api.royalroad.com/v1"
+private const val ROYAL_ROAD_WEB = "https://www.royalroad.com"
+
+internal fun parseRoyalRoadBooks(root: JSONObject): List<CatalogueBook> {
+    val data = root.optJSONArray("data") ?: return emptyList()
+    return buildList {
+        for (i in 0 until data.length()) {
+            val item = data.getJSONObject(i)
+            val id = item.optLong("id", -1)
+            if (id <= 0) continue
+            val title = item.optString("title").trim()
+            if (title.isBlank()) continue
+            val author = item.optJSONObject("authorInfo")?.optString("username").orEmpty()
+            val rating = item.optDouble("averageRating", 0.0)
+            val status = item.optString("status").trim()
+            val metadata =
+                listOf(
+                    status.replaceFirstChar { it.uppercase() },
+                    if (rating > 0) "★ %.1f".format(rating) else "",
+                    "Web Novel",
+                ).filter(String::isNotBlank).joinToString(" · ")
+            add(
+                CatalogueBook(
+                    title = title,
+                    author = author,
+                    cover = item.optString("cover").ifBlank { null },
+                    url = "$ROYAL_ROAD_WEB/fiction/$id/",
+                    metadata = metadata,
+                    kind = "novel",
+                    providerId = id.toString(),
+                ),
+            )
+        }
+    }
+}
+
+internal fun parseRoyalRoadChapters(fiction: JSONObject): List<RemoteChapter> {
+    val fictionId = fiction.optLong("id", -1)
+    val chapters = fiction.optJSONArray("chapters") ?: return emptyList()
+    val sorted =
+        (0 until chapters.length())
+            .map { chapters.getJSONObject(it) }
+            .filter { it.optBoolean("visible", true) && !it.optBoolean("isExclusiveChapter", false) }
+            .sortedBy { it.optLong("order", Long.MAX_VALUE) }
+    return sorted.mapIndexed { idx, ch ->
+        val chapterId = ch.optLong("id", -1)
+        RemoteChapter(
+            id = chapterId.toString(),
+            title = ch.optString("title").trim().ifBlank { "Chapter ${idx + 1}" },
+            url = "$ROYAL_ROAD_WEB/fiction/$fictionId/chapter/$chapterId/",
+            number = ch.optLong("order", idx + 1L).toString(),
+        )
+    }
+}
+
+private fun royalRoadGuard(body: String): String {
+    if ("Just a moment" in body || "challenges.cloudflare.com" in body) {
+        throw IOException(
+            "Royal Road blocked this request with a bot check. Open royalroad.com in a browser and try again, or browse ReadNovelFull instead.",
+        )
+    }
+    return body
+}
+
+private suspend fun fetchRoyalRoadCatalogue(request: CatalogueRequest): CataloguePage =
+    withContext(Dispatchers.IO) {
+        val query = request.query.trim()
+        val root =
+            if (query.isNotEmpty()) {
+                val payload =
+                    JSONObject()
+                        .put("Title", query)
+                        .put("MinPages", 0)
+                        .put("MaxPages", 20000)
+                        .put("MinRating", 0.5)
+                        .put("MaxRating", 5.0)
+                        .put("TagsAdd", org.json.JSONArray())
+                        .put("TagsRemove", org.json.JSONArray())
+                        .put("OrderBy", "relevance")
+                        .put("Dir", "desc")
+                        .put("Page", request.page)
+                        .put("Type", "All")
+                        .put("Advanced", true)
+                JSONObject(
+                    royalRoadGuard(
+                        String(
+                            readHttpBytes(
+                                "$ROYAL_ROAD_API/fiction/search/advanced",
+                                method = "POST",
+                                requestBody = payload.toString().toByteArray(Charsets.UTF_8),
+                                contentType = "application/json",
+                            ),
+                            Charsets.UTF_8,
+                        ),
+                    ),
+                )
+            } else {
+                JSONObject(
+                    royalRoadGuard(
+                        readHttpText(
+                            "$ROYAL_ROAD_API/fiction/list/bestrated?genre=&showStubs=false&page=${request.page}&perPage=20",
+                        ),
+                    ),
+                )
+            }
+        val books = parseRoyalRoadBooks(root)
+        val paginate = root.optJSONObject("paginate")
+        val hasNext =
+            paginate?.let { it.optInt("page", request.page) * it.optInt("perPage", books.size) < it.optInt("total", 0) }
+                ?: (books.size >= 20)
+        CataloguePage(books, hasNext)
+    }
+
+internal suspend fun loadRoyalRoadDetails(book: CatalogueBook): NovelDetails =
+    withContext(Dispatchers.IO) {
+        val fictionId =
+            book.providerId.toLongOrNull()
+                ?: Regex("""fiction/(\d+)""")
+                    .find(book.url)
+                    ?.groupValues
+                    ?.get(1)
+                    ?.toLongOrNull()
+                ?: throw IOException("Could not find Royal Road fiction ID.")
+        val fiction = JSONObject(royalRoadGuard(readHttpText("$ROYAL_ROAD_API/fiction/$fictionId")))
+        NovelDetails(
+            novelId = fictionId.toString(),
+            description = htmlToPlainText(fiction.optString("description")),
+            chapters = parseRoyalRoadChapters(fiction),
+        )
+    }
+
+internal suspend fun fetchRoyalRoadChapterBody(chapterId: String): String =
+    withContext(Dispatchers.IO) {
+        val chapter =
+            JSONObject(royalRoadGuard(readHttpText("$ROYAL_ROAD_API/fiction/chapters/$chapterId")))
+        val noteSeparator = """<hr/><p><em>Author’s note</em></p>"""
+        buildString {
+            chapter.optString("preAuthorsNote").trim().ifBlank { null }?.let { note ->
+                append(noteSeparator)
+                append(sanitizeNovelChapterBody(note))
+            }
+            append(sanitizeNovelChapterBody(chapter.optString("content")))
+            chapter.optString("postAuthorsNote").trim().ifBlank { null }?.let { note ->
+                append(noteSeparator)
+                append(sanitizeNovelChapterBody(note))
+            }
+        }.ifBlank { "<p>Unable to extract chapter text.</p>" }
+    }
+
+internal fun sanitizeNovelChapterBody(body: String): String =
+    body
+        .replace(Regex("""<(?:script|style|iframe|object|embed|form)\b[^>]*/>""", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("""<script\b[^>]*>.*?</script\s*>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)), "")
+        .replace(Regex("""<style\b[^>]*>.*?</style\s*>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)), "")
+        .replace(
+            Regex("""<(iframe|object|embed|form)\b[^>]*>.*?</\1\s*>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)),
+            "",
+        ).replace(Regex("""\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)""", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("""(href|src)\s*=\s*(["'])\s*(?:javascript|vbscript):[^"']*\2""", RegexOption.IGNORE_CASE), """$1="#"""")
+        .trim()
+
+/** One chapter's inner HTML body, fetched for the streaming reader (no download/import). */
+internal suspend fun fetchNovelChapterBody(
+    source: ArchiveCatalogue,
+    chapter: RemoteChapter,
+): String =
+    if (source == ArchiveCatalogue.RoyalRoad) {
+        fetchRoyalRoadChapterBody(chapter.id)
+    } else {
+        withContext(Dispatchers.IO) { extractReadNovelFullChapterBody(readHttpText(chapter.url)) }
     }
 
 internal suspend fun loadStandardEbooksFiles(bookUrl: String): List<CatalogueFile> =
@@ -640,17 +847,15 @@ private fun extractReadNovelFullChapterBody(html: String): String {
             ?.first
             ?: (afterStart.indexOf("</div>").takeIf { it >= 0 } ?: afterStart.length)
     var body = afterStart.substring(0, endIdx)
-    body = body.replace(Regex("""<script\b[^>]*>.*?</script>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)), "")
-    body = body.replace(Regex("""<style\b[^>]*>.*?</style>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)), "")
     body = body.replace(Regex("""<ins\b[^>]*>.*?</ins>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)), "")
-    return body.trim()
+    return sanitizeNovelChapterBody(body)
 }
 
 private fun decodeHtml(input: String): String = Html.fromHtml(input, Html.FROM_HTML_MODE_LEGACY).toString()
 
 private fun htmlToPlainText(input: String): String = decodeHtml(input).replace(Regex("""\s+"""), " ").trim()
 
-private fun escapeHtml(input: String): String =
+internal fun escapeHtml(input: String): String =
     input
         .replace("&", "&amp;")
         .replace("<", "&lt;")
@@ -659,7 +864,12 @@ private fun escapeHtml(input: String): String =
 
 private fun readHttpText(url: String): String = String(readHttpBytes(url), Charsets.UTF_8)
 
-private fun readHttpBytes(url: String): ByteArray {
+private fun readHttpBytes(
+    url: String,
+    method: String = "GET",
+    requestBody: ByteArray? = null,
+    contentType: String? = null,
+): ByteArray {
     var currentUrl = url
     var redirects = 0
     while (redirects < 6) {
@@ -668,8 +878,15 @@ private fun readHttpBytes(url: String): ByteArray {
             conn.instanceFollowRedirects = false
             conn.connectTimeout = 10000
             conn.readTimeout = 25000
+            conn.requestMethod = method
             conn.setRequestProperty("User-Agent", USER_AGENT)
             conn.setRequestProperty("Accept", "*/*")
+            if (requestBody != null) {
+                conn.doOutput = true
+                if (contentType != null) conn.setRequestProperty("Content-Type", contentType)
+                conn.setFixedLengthStreamingMode(requestBody.size)
+                conn.outputStream.use { it.write(requestBody) }
+            }
             val code = conn.responseCode
             if (code in 300..399) {
                 val location = conn.getHeaderField("Location") ?: throw IOException("Redirect without Location")

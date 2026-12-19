@@ -104,6 +104,15 @@ data class ReadingSettings(
     val aiOptInEnabled: Boolean = false,
     val hapticsEnabled: Boolean = true,
     val semanticRetrievalMode: String = "FP32_EXACT",
+    val justifyText: Boolean = true,
+    val pdfNightInvert: Boolean = true,
+    val onlineCatalogLookup: Boolean = true,
+    val epubScrollMode: String = "horizontal",
+    val fontFace: String = "merriweather",
+    val fontWeight: Int = 400,
+    val textAlign: String = "original",
+    val twoPageLandscape: Boolean = true,
+    val pageMargins: String = "standard",
 )
 
 data class SourcePassage(

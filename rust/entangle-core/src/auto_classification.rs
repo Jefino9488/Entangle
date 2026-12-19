@@ -15,6 +15,25 @@ pub(crate) fn apply(
     title: &str,
     count: u32,
 ) -> Result<ClassificationResult, crate::CoreError> {
+    let (manual, existing_cat, existing_conf): (bool, Option<String>, f64) = tx.query_row(
+        "SELECT category_manual, category_id, classification_confidence FROM documents WHERE id=?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    if manual || (existing_cat.is_some() && existing_conf >= 0.999) {
+        return Ok(ClassificationResult {
+            document_id: id.to_string(),
+            assigned_category_id: existing_cat.clone(),
+            suggested_category_id: existing_cat,
+            suggested_category_name: None,
+            confidence: existing_conf,
+            reason: if manual {
+                "Manual category assignment preserved".to_string()
+            } else {
+                "Catalog category assignment preserved".to_string()
+            },
+        });
+    }
     let mut candidates = Vec::new();
     let mut existing = BTreeSet::new();
     let mut names = BTreeSet::new();
@@ -68,14 +87,6 @@ pub(crate) fn apply(
         );
     }
     let mut result = classify_document(id, title, &sample, &candidates);
-    let manual: bool = tx.query_row(
-        "SELECT category_manual FROM documents WHERE id=?1",
-        [id],
-        |r| r.get(0),
-    )?;
-    if manual {
-        return Ok(result);
-    }
     if let Some(assigned) = &result.assigned_category_id {
         if let Some(new) = candidates
             .iter()

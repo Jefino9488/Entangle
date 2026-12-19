@@ -231,6 +231,7 @@ class SamplePdfTest {
     }
 
     private fun goToPage(number: Int) {
+        runCatching { compose.onNodeWithTag("showReaderControls").performClick() }
         compose.onNodeWithTag("readerPagePicker").performClick()
         compose.onNodeWithTag("goToPage").performTextReplacement(number.toString())
         compose.onNodeWithText("Go").performClick()

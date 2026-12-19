@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Environment
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import dev.entangle.app.data.DiscoverCatalogHint
 import dev.entangle.app.data.LocalLibraryRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -62,9 +63,44 @@ internal class DiscoverViewModel(
     application: Application,
 ) : AndroidViewModel(application) {
     var cachedPage: Pair<CatalogueRequest, CataloguePage>? = null
+    private val pendingHints = linkedMapOf<String, DiscoverCatalogHint>()
+    private val discoverPrefs = application.getSharedPreferences("entangle_discover_prefs", android.content.Context.MODE_PRIVATE)
     private val manager = application.getSystemService(DownloadManager::class.java)
     private val mutableState = MutableStateFlow(DiscoverState())
     val state = mutableState.asStateFlow()
+
+    fun preferredZLibraryHost(): String {
+        val saved = discoverPrefs.getString("zlib_preferred_host", null)?.trim()
+        return zLibraryMirrors.firstOrNull { it.equals(saved, ignoreCase = true) } ?: ArchiveCatalogue.ZLibrary.host
+    }
+
+    fun rememberZLibraryHost(host: String) {
+        val clean = host.removePrefix("www.").trim().lowercase()
+        val matched = zLibraryMirrors.firstOrNull { clean == it || clean.endsWith(".$it") } ?: return
+        discoverPrefs.edit().putString("zlib_preferred_host", matched).apply()
+    }
+
+    fun setPendingCatalogHint(
+        title: String,
+        hint: DiscoverCatalogHint,
+    ) {
+        val key = title.trim().lowercase()
+        if (key.isBlank()) return
+        synchronized(pendingHints) {
+            if (pendingHints.size > 32) {
+                val oldest = pendingHints.keys.firstOrNull()
+                if (oldest != null) pendingHints.remove(oldest)
+            }
+            pendingHints[key] = hint
+        }
+    }
+
+    fun consumePendingCatalogHint(title: String): DiscoverCatalogHint? {
+        val key = title.trim().lowercase()
+        return synchronized(pendingHints) {
+            pendingHints.remove(key) ?: pendingHints.entries.lastOrNull()?.value
+        }
+    }
 
     fun showNotice(
         message: String?,
@@ -116,6 +152,57 @@ internal class DiscoverViewModel(
         }
     }
 
+    fun streamDirectBook(
+        title: String,
+        file: CatalogueFile,
+        cookies: String? = null,
+        userAgent: String? = null,
+        referer: String? = null,
+        onReady: (NativeStreamBook) -> Unit,
+    ) {
+        val mediaType = LocalLibraryRepository.documentTypeForName(file.filename)
+        if (mediaType == null || mediaType !in LocalLibraryRepository.supportedTypes) {
+            showNotice("Entangle cannot stream '${file.filename.substringAfterLast('.')}' files yet.")
+            return
+        }
+        if (mutableState.value.activeTask != null) return
+        mutableState.update {
+            it.copy(
+                activeTask = "Opening $title…",
+                progressPercent = 0,
+                notice = null,
+            )
+        }
+        viewModelScope.launch {
+            try {
+                val streamDir =
+                    withContext(Dispatchers.IO) {
+                        File(getApplication<Application>().cacheDir, "stream_books").apply {
+                            mkdirs()
+                            listFiles()?.sortedByDescending { it.lastModified() }?.drop(4)?.forEach { it.delete() }
+                        }
+                    }
+                val temp =
+                    downloadDirectFileToTemp(
+                        cacheDir = streamDir,
+                        url = file.url,
+                        filename = file.filename,
+                        cookies = cookies,
+                        userAgent = userAgent,
+                        referer = referer,
+                        onProgress = { pct -> mutableState.update { it.copy(progressPercent = pct) } },
+                    )
+                onReady(NativeStreamBook(title = title, file = temp, mediaType = mediaType))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                showNotice(error.message ?: "Couldn’t stream this book.")
+            } finally {
+                mutableState.update { it.copy(activeTask = null, progressPercent = null) }
+            }
+        }
+    }
+
     fun downloadMangaChaptersAndImport(
         title: String,
         chapters: List<RemoteChapter>,
@@ -155,6 +242,8 @@ internal class DiscoverViewModel(
         chapters: List<RemoteChapter>,
         skipIndexing: Boolean = true,
         onImportLocal: (title: String, downloaded: File, mediaType: String, skipIndexing: Boolean) -> Unit,
+        source: ArchiveCatalogue = ArchiveCatalogue.ReadNovelFull,
+        coverUrl: String? = null,
     ) {
         if (mutableState.value.activeTask != null) return
         val bookTitle =
@@ -173,6 +262,8 @@ internal class DiscoverViewModel(
                         author = author,
                         chapters = chapters,
                         onProgress = { msg -> mutableState.update { it.copy(activeTask = msg) } },
+                        source = source,
+                        coverUrl = coverUrl,
                     )
                 onImportLocal(bookTitle, htmlFile, "text/html", skipIndexing)
             } catch (cancelled: CancellationException) {

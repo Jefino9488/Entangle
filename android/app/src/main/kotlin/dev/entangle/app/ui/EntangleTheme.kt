@@ -42,17 +42,36 @@ import androidx.compose.ui.unit.sp
 
 internal val LocalEntangleBottomBarPadding = compositionLocalOf { 0.dp }
 
-internal fun entangleLightColorScheme(crispWhitePaper: Boolean = false): ColorScheme {
-    val paper = if (crispWhitePaper) Color(0xFFFAFAF8) else Color(0xFFFBF9F6)
+internal fun entangleLightColorScheme(
+    crispWhitePaper: Boolean = false,
+    sepia: Boolean = false,
+): ColorScheme {
+    val paper =
+        when {
+            sepia -> Color(0xFFEDD8BA)
+            crispWhitePaper -> Color(0xFFFAFAF8)
+            else -> Color(0xFFFBF9F6)
+        }
+    val low =
+        when {
+            sepia -> Color(0xFFE5CEAE)
+            else -> Color(0xFFF5F3F0)
+        }
+    val surface =
+        when {
+            sepia -> Color(0xFFDEC5A2)
+            else -> Color(0xFFEFEEEA)
+        }
+    val ink = if (sepia) Color(0xFF2B2015) else Color(0xFF1B1C1A)
     return lightColorScheme(
-        primary = Color(0xFF203222),
+        primary = if (sepia) Color(0xFF4B3522) else Color(0xFF203222),
         onPrimary = Color.White,
-        primaryContainer = Color(0xFF364937),
-        onPrimaryContainer = Color(0xFFE0F7DE),
+        primaryContainer = if (sepia) Color(0xFF664930) else Color(0xFF364937),
+        onPrimaryContainer = if (sepia) Color(0xFFFFEFE0) else Color(0xFFE0F7DE),
         secondary = Color(0xFF586157),
         onSecondary = Color.White,
-        secondaryContainer = Color(0xFFDAE2D6),
-        onSecondaryContainer = Color(0xFF223524),
+        secondaryContainer = if (sepia) Color(0xFFE0C8A7) else Color(0xFFDAE2D6),
+        onSecondaryContainer = if (sepia) Color(0xFF332416) else Color(0xFF223524),
         tertiary = Color(0xFF41262E),
         onTertiary = Color.White,
         tertiaryContainer = Color(0xFF5A3C44),
@@ -62,27 +81,27 @@ internal fun entangleLightColorScheme(crispWhitePaper: Boolean = false): ColorSc
         errorContainer = Color(0xFFFFDAD6),
         onErrorContainer = Color(0xFF93000A),
         background = paper,
-        onBackground = Color(0xFF1B1C1A),
+        onBackground = ink,
         surface = paper,
         surfaceDim = Color(0xFFDBDAD7),
         surfaceBright = paper,
-        surfaceContainerLowest = Color.White,
-        surfaceContainerLow = Color(0xFFF5F3F0),
-        surfaceContainer = Color(0xFFEFEEEA),
-        surfaceContainerHigh = Color(0xFFE9E8E5),
-        surfaceContainerHighest = Color(0xFFE4E2DF),
-        onSurface = Color(0xFF1B1C1A),
-        surfaceVariant = Color(0xFFDFE4DB),
-        onSurfaceVariant = Color(0xFF434842),
+        surfaceContainerLowest = if (sepia) Color(0xFFF3E4CE) else Color.White,
+        surfaceContainerLow = low,
+        surfaceContainer = surface,
+        surfaceContainerHigh = if (sepia) Color(0xFFD7BC98) else Color(0xFFE9E8E5),
+        surfaceContainerHighest = if (sepia) Color(0xFFCDB08A) else Color(0xFFE4E2DF),
+        onSurface = ink,
+        surfaceVariant = if (sepia) Color(0xFFE2CCA9) else Color(0xFFDFE4DB),
+        onSurfaceVariant = if (sepia) Color(0xFF574432) else Color(0xFF434842),
         outline = Color(0xFF747871),
-        outlineVariant = Color(0xFFC3C8C0),
+        outlineVariant = if (sepia) Color(0xFFBA9E7B) else Color(0xFFC3C8C0),
         inverseSurface = Color(0xFF30312F),
         inverseOnSurface = Color(0xFFF2F0ED),
         inversePrimary = Color(0xFFB6CCB5),
     )
 }
 
-internal fun entangleDarkColorScheme(): ColorScheme =
+internal fun entangleDarkColorScheme(amoled: Boolean = false): ColorScheme =
     darkColorScheme(
         primary = Color(0xFFB6CCB5),
         onPrimary = Color(0xFF223524),
@@ -100,16 +119,16 @@ internal fun entangleDarkColorScheme(): ColorScheme =
         onError = Color(0xFF690005),
         errorContainer = Color(0xFF93000A),
         onErrorContainer = Color(0xFFFFDAD6),
-        background = Color(0xFF131412),
+        background = if (amoled) Color.Black else Color(0xFF131412),
         onBackground = Color(0xFFE4E2DF),
-        surface = Color(0xFF131412),
-        surfaceDim = Color(0xFF131412),
+        surface = if (amoled) Color.Black else Color(0xFF131412),
+        surfaceDim = if (amoled) Color.Black else Color(0xFF131412),
         surfaceBright = Color(0xFF393937),
-        surfaceContainerLowest = Color(0xFF0D0E0D),
-        surfaceContainerLow = Color(0xFF1B1C1A),
-        surfaceContainer = Color(0xFF1F201E),
-        surfaceContainerHigh = Color(0xFF292A28),
-        surfaceContainerHighest = Color(0xFF343533),
+        surfaceContainerLowest = if (amoled) Color.Black else Color(0xFF0D0E0D),
+        surfaceContainerLow = if (amoled) Color(0xFF0B0B0B) else Color(0xFF1B1C1A),
+        surfaceContainer = if (amoled) Color(0xFF121212) else Color(0xFF1F201E),
+        surfaceContainerHigh = if (amoled) Color(0xFF1B1B1B) else Color(0xFF292A28),
+        surfaceContainerHighest = if (amoled) Color(0xFF252525) else Color(0xFF343533),
         onSurface = Color(0xFFE4E2DF),
         surfaceVariant = Color(0xFF434842),
         onSurfaceVariant = Color(0xFFC3C8C0),
@@ -243,9 +262,11 @@ internal val EntangleShapes =
 internal fun EntangleTheme(
     dark: Boolean,
     crispWhitePaper: Boolean = false,
+    sepia: Boolean = false,
+    amoled: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    val scheme = if (dark) entangleDarkColorScheme() else entangleLightColorScheme(crispWhitePaper)
+    val scheme = if (dark) entangleDarkColorScheme(amoled) else entangleLightColorScheme(crispWhitePaper, sepia)
     MaterialTheme(
         colorScheme = scheme,
         motionScheme = MotionScheme.expressive(),

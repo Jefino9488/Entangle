@@ -164,6 +164,10 @@ fun EntangleApp(
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route ?: MAIN_TABS
     var selectedTab by rememberSaveable { mutableStateOf(Destination.Library) }
+    var novelStreaming by remember { mutableStateOf(false) }
+    LaunchedEffect(selectedTab) {
+        if (selectedTab != Destination.Discover) novelStreaming = false
+    }
     var visitedTabs by remember { mutableStateOf(setOf(Destination.Library)) }
     LaunchedEffect(selectedTab) {
         if (selectedTab !in visitedTabs) {
@@ -218,7 +222,10 @@ fun EntangleApp(
         nav.navigate(READER) { launchSingleTop = true }
     }
     val rail = widthClass != WindowWidthSizeClass.Compact
-    val dark = state.readingSettings.theme == "night" || (state.readingSettings.theme == "system" && isSystemInDarkTheme())
+    val dark =
+        state.readingSettings.theme == "night" ||
+            state.readingSettings.theme == "amoled" ||
+            (state.readingSettings.theme == "system" && isSystemInDarkTheme())
     val activity = LocalActivity.current
     val haptics = rememberEntangleHaptics(state.readingSettings.hapticsEnabled)
     DisposableEffect(activity, dark) {
@@ -230,7 +237,12 @@ fun EntangleApp(
         }
         onDispose { }
     }
-    EntangleTheme(dark = dark, crispWhitePaper = state.readingSettings.theme == "white") {
+    EntangleTheme(
+        dark = dark,
+        crispWhitePaper = state.readingSettings.theme == "white",
+        sepia = state.readingSettings.theme == "sepia",
+        amoled = state.readingSettings.theme == "amoled",
+    ) {
         if (!state.loading && !state.readingSettings.onboardingCompleted && state.onboardingInProgress) {
             LaunchedEffect(Unit) { viewModel.startOnboarding() }
             OnboardingScreen(
@@ -248,7 +260,7 @@ fun EntangleApp(
             return@EntangleTheme
         }
         val hasPendingUpdate = state.appUpdate.availableRelease != null
-        val showFloatingNav = !rail && !reading && !research
+        val showFloatingNav = !rail && !reading && !research && !novelStreaming
         val navBarInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val floatingNavClearance = if (showFloatingNav) navBarInset + 74.dp else 0.dp
         val systemBarCutoutInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
@@ -265,7 +277,7 @@ fun EntangleApp(
             ) {
                 Box(Modifier.fillMaxSize()) {
                     Row(Modifier.fillMaxSize().windowInsetsPadding(hostInsets)) {
-                        if (rail && !reading && !research) {
+                        if (rail && !reading && !research && !novelStreaming) {
                             NavigationRail {
                                 Destination.entries.forEach { item ->
                                     val selected = activeRoute == item.name
@@ -370,11 +382,13 @@ fun EntangleApp(
                                                 importing = state.importing || state.loading,
                                                 onImport = importFile,
                                                 onImportLocal = { title, tempFile, mediaType, skipIndexing ->
+                                                    val discoverHint = discover.consumePendingCatalogHint(title)
                                                     viewModel.importLocalDocument(
                                                         title = title,
                                                         sourceFile = tempFile,
                                                         mediaType = mediaType,
                                                         skipIndexing = skipIndexing,
+                                                        discoverHint = discoverHint,
                                                     ) { doc ->
                                                         tempFile.delete()
                                                         discover.showNotice("Added ${doc.title} to your library.", doc.id)
@@ -389,6 +403,8 @@ fun EntangleApp(
                                                     picker.launch(LocalLibraryRepository.supportedTypes.toTypedArray())
                                                 },
                                                 isActive = selectedTab == Destination.Discover,
+                                                readingSettings = state.readingSettings,
+                                                onStreamingChanged = { novelStreaming = it },
                                             )
                                         }
                                     }
@@ -434,6 +450,7 @@ fun EntangleApp(
                                         onBottomReaderBack = viewModel::restorePanelFromBottomReader,
                                         onBottomReaderClose = viewModel::closeBottomReader,
                                         onStartTts = viewModel::startTtsFromPassage,
+                                        onSpeakText = viewModel::speakSelectedText,
                                         onToggleTts = viewModel::toggleTtsPlayPause,
                                         onNextTts = viewModel::nextTtsPassage,
                                         onPrevTts = viewModel::previousTtsPassage,
@@ -466,6 +483,7 @@ fun EntangleApp(
                                         onSaveRelationship = viewModel::saveReaderRelationship,
                                         loadPdfPage = viewModel::loadRemoteAwarePreview,
                                         onHydrateBook = viewModel::hydrateRemoteDocument,
+                                        onUpdateReadingSettings = viewModel::updateReadingSettings,
                                         exitLabel = if (readerRoute == RESEARCH_READER) "Back to research" else "Back",
                                     )
                                 }

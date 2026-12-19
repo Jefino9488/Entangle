@@ -1900,6 +1900,56 @@ fn import_classifies_from_subject_titles_and_respects_manual_moves_and_removals(
 }
 
 #[test]
+fn library_registration_and_catalog_category_respect_manual_overrides() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("KD_Tripathi_Pharmacology.txt");
+    std::fs::write(
+        &path,
+        "Anatomy of the cranial nerve. Pharmacology drug receptor agonist antagonist.",
+    )
+    .unwrap();
+    let mut store = Store::open(":memory:").unwrap();
+    let doc = Document {
+        id: "doc-lib".into(),
+        title: "KD Tripathi Pharmacology".into(),
+        local_path: path.display().to_string(),
+        media_type: "text/plain".into(),
+        ..Document::default()
+    };
+    store.register_library_document(&doc, false).unwrap();
+    // No heuristic bucket created or forced on Android library registration
+    assert!(store.document("doc-lib").unwrap().category_id.is_none());
+
+    store.create_category("self-help", "Self-Help").unwrap();
+    assert!(store
+        .set_catalog_category("doc-lib", Some("self-help"))
+        .unwrap());
+    assert_eq!(
+        store.document("doc-lib").unwrap().category_id.as_deref(),
+        Some("self-help")
+    );
+
+    // Ingestion does not overwrite catalog-assigned categories or run heuristics
+    let progress = store.process_library_document("doc-lib", 32).unwrap();
+    assert_eq!(progress.state, "ready");
+    assert_eq!(
+        store.document("doc-lib").unwrap().category_id.as_deref(),
+        Some("self-help")
+    );
+
+    // Explicit manual override locks out future catalog updates
+    store.create_category("manual", "Favorites").unwrap();
+    store.assign_category("doc-lib", Some("manual")).unwrap();
+    assert!(!store
+        .set_catalog_category("doc-lib", Some("self-help"))
+        .unwrap());
+    assert_eq!(
+        store.document("doc-lib").unwrap().category_id.as_deref(),
+        Some("manual")
+    );
+}
+
+#[test]
 fn clause_level_negation_passive_voice_modality_and_nominalization_extract_accurately() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(":memory:").unwrap();

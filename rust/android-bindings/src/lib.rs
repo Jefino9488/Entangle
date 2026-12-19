@@ -1087,7 +1087,7 @@ impl Engine {
         cached_locally: bool,
         skip_indexing: bool,
     ) -> Result<(), EngineError> {
-        self.lock()?.register_with_options(
+        self.lock()?.register_library_document(
             &core::Document {
                 id,
                 title,
@@ -1104,6 +1104,31 @@ impl Engine {
                 content_hash,
                 file_size_bytes,
                 cached_locally,
+                ..core::Document::default()
+            },
+            skip_indexing,
+        )?;
+        Ok(())
+    }
+    pub fn register_library_document(
+        &self,
+        id: String,
+        title: String,
+        local_path: String,
+        media_type: String,
+        skip_indexing: bool,
+    ) -> Result<(), EngineError> {
+        self.lock()?.register_library_document(
+            &core::Document {
+                id,
+                title,
+                local_path,
+                media_type,
+                ingestion_state: if skip_indexing {
+                    "ready".into()
+                } else {
+                    "pending".into()
+                },
                 ..core::Document::default()
             },
             skip_indexing,
@@ -1301,6 +1326,15 @@ impl Engine {
             .assign_category(&document_id, category_id.as_deref())?;
         Ok(())
     }
+    pub fn set_catalog_category(
+        &self,
+        document_id: String,
+        category_id: Option<String>,
+    ) -> Result<bool, EngineError> {
+        Ok(self
+            .lock()?
+            .set_catalog_category(&document_id, category_id.as_deref())?)
+    }
     pub fn mark_opened(&self, document_id: String) -> Result<(), EngineError> {
         self.lock()?.mark_opened(&document_id)?;
         Ok(())
@@ -1448,6 +1482,16 @@ impl Engine {
         Ok(self
             .lock()?
             .process_document(&document_id, batch_size)?
+            .into())
+    }
+    pub fn process_library_document(
+        &self,
+        document_id: String,
+        batch_size: u32,
+    ) -> Result<IngestionProgress, EngineError> {
+        Ok(self
+            .lock()?
+            .process_library_document(&document_id, batch_size)?
             .into())
     }
     pub fn set_ingestion_paused(

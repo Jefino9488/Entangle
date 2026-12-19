@@ -57,6 +57,10 @@ internal fun DiscoverScreen(
     onOpenImportedBook: (String) -> Unit = {},
     onPickFile: () -> Unit,
     isActive: Boolean = true,
+    readingSettings: dev.entangle.app.domain.ReadingSettings =
+        dev.entangle.app.domain
+            .ReadingSettings(),
+    onStreamingChanged: (Boolean) -> Unit = {},
 ) {
     val state by model.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -111,6 +115,8 @@ internal fun DiscoverScreen(
                 onImportLocal = onImportLocal,
                 onOpenImportedBook = onOpenImportedBook,
                 isActive = isActive,
+                readingSettings = readingSettings,
+                onStreamingChanged = onStreamingChanged,
             )
         }
         return

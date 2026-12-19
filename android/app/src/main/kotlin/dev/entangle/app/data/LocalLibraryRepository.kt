@@ -148,6 +148,31 @@ class LocalLibraryRepository internal constructor(
         engine.assignCategory(documentId, categoryId)
     }
 
+    suspend fun setCatalogCategory(
+        documentId: String,
+        categoryId: String?,
+    ): Boolean =
+        withContext(Dispatchers.IO) {
+            engine.setCatalogCategory(documentId, categoryId)
+        }
+
+    suspend fun resolveOrCreateCategory(name: String): LibraryCategory =
+        withContext(Dispatchers.IO) {
+            categoryMutex.withLock {
+                val trimmed = name.trim().take(80)
+                require(trimmed.isNotEmpty()) { "Category name cannot be blank" }
+                val existing =
+                    engine.categories().find { it.name.equals(trimmed, ignoreCase = true) }
+                if (existing != null) {
+                    LibraryCategory(existing.id, existing.name)
+                } else {
+                    val id = UUID.randomUUID().toString()
+                    engine.createCategory(id, trimmed)
+                    LibraryCategory(id, trimmed)
+                }
+            }
+        }
+
     suspend fun markOpened(id: String) = withContext(Dispatchers.IO) { engine.markOpened(id) }
 
     suspend fun passageLinks(
@@ -306,11 +331,7 @@ class LocalLibraryRepository internal constructor(
                 val input = resolver.openInputStream(uri) ?: error("The document provider could not open this file.")
                 val stored = input.use { sourceStorage.storeWithDigest(id, it) }
                 val readOnly = skipIndexing || mediaType in readOnlyByDefaultTypes
-                if (readOnly) {
-                    engine.registerReadOnlyDocument(id, title, stored.file.absolutePath, mediaType)
-                } else {
-                    engine.registerDocument(id, title, stored.file.absolutePath, mediaType)
-                }
+                engine.registerLibraryDocument(id, title, stored.file.absolutePath, mediaType, readOnly)
                 engine.setDocumentSource(
                     documentId = id,
                     sourceProvider = "local",
@@ -349,11 +370,8 @@ class LocalLibraryRepository internal constructor(
             val id = UUID.randomUUID().toString()
             try {
                 val stored = sourceFile.inputStream().use { sourceStorage.storeWithDigest(id, it) }
-                if (skipIndexing || mediaType in readOnlyByDefaultTypes) {
-                    engine.registerReadOnlyDocument(id, title, stored.file.absolutePath, mediaType)
-                } else {
-                    engine.registerDocument(id, title, stored.file.absolutePath, mediaType)
-                }
+                val readOnly = skipIndexing || mediaType in readOnlyByDefaultTypes
+                engine.registerLibraryDocument(id, title, stored.file.absolutePath, mediaType, readOnly)
                 engine.setDocumentSource(
                     documentId = id,
                     sourceProvider = "local",
@@ -426,7 +444,7 @@ class LocalLibraryRepository internal constructor(
                     if (Build.VERSION.SDK_INT >= 35 && cursor != null) {
                         stagePdfText(writer, id, cursor)
                     } else {
-                        writer.processDocument(id, 64u)
+                        writer.processLibraryDocument(id, 64u)
                     }
                 DocumentIngestionProgress(progress.state, progress.processed.toInt(), progress.total.toInt(), progress.error)
             }
@@ -1005,6 +1023,7 @@ class LocalLibraryRepository internal constructor(
 
     companion object {
         private val ingestionMutex = Mutex()
+        private val categoryMutex = Mutex()
         private val semanticControls = Mutex()
         private const val SEMANTIC_THREADS = 3
         private const val MAX_EMBEDDING_ARCHIVE_BYTES = 192L * 1024 * 1024

@@ -149,7 +149,15 @@ internal fun SettingsScreen(
                 ) {
                     Text("Appearance & Dimensions", style = MaterialTheme.typography.titleLarge)
                     EntangleConnectedToggleGroup(
-                        items = listOf("paper" to "Paper", "white" to "Light", "night" to "Night", "system" to "System"),
+                        items =
+                            listOf(
+                                "paper" to "Paper",
+                                "sepia" to "Sepia",
+                                "white" to "Light",
+                                "night" to "Night",
+                                "amoled" to "AMOLED",
+                                "system" to "Auto",
+                            ),
                         selected = { (value, _) -> settings.theme == value },
                         label = { (_, label) -> label },
                         itemTag = { (value, _) -> "theme-$value" },
@@ -157,7 +165,7 @@ internal fun SettingsScreen(
                             haptics.tap()
                             viewModel.updateReadingSettings(settings.copy(theme = value))
                         },
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Text("Font size · ${settings.fontSize.toInt()} pt", style = MaterialTheme.typography.titleSmall)
@@ -180,7 +188,12 @@ internal fun SettingsScreen(
                         label = { (_, label) -> label },
                         onSelect = { (serif, _) ->
                             haptics.tap()
-                            viewModel.updateReadingSettings(settings.copy(serif = serif))
+                            viewModel.updateReadingSettings(
+                                settings.copy(
+                                    serif = serif,
+                                    fontFace = if (serif) "merriweather" else "sans",
+                                ),
+                            )
                         },
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -194,6 +207,9 @@ internal fun SettingsScreen(
                             ),
                     )
                     HorizontalDivider()
+                    SettingSwitch("Justified text", "Even margins for novels and HTML books.", settings.justifyText) {
+                        viewModel.updateReadingSettings(settings.copy(justifyText = it))
+                    }
                     SettingSwitch("Paper fold", "A gentle fold when you turn a page.", settings.pageFold) {
                         viewModel.updateReadingSettings(settings.copy(pageFold = it))
                     }
@@ -202,6 +218,9 @@ internal fun SettingsScreen(
                     }
                     SettingSwitch("Original PDF pages", "Open PDFs with complete printed layout.", settings.originalPdf) {
                         viewModel.updateReadingSettings(settings.copy(originalPdf = it))
+                    }
+                    SettingSwitch("Night mode PDF invert", "Soft dark pages when Night theme is active.", settings.pdfNightInvert) {
+                        viewModel.updateReadingSettings(settings.copy(pdfNightInvert = it))
                     }
                     SettingSwitch("Connection underlines", "Mark connected passages while reading.", settings.showConnections) {
                         viewModel.updateReadingSettings(settings.copy(showConnections = it))
@@ -547,7 +566,29 @@ internal fun SettingsScreen(
                     contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    item { Text("Collections", style = MaterialTheme.typography.titleLarge) }
+                    item { Text("Collections & Catalog", style = MaterialTheme.typography.titleLarge) }
+                    item {
+                        SettingSwitch(
+                            title = "Online book catalog lookup",
+                            description =
+                                "Automatically categorize imports using Google Books and Open Library metadata " +
+                                    "(title, author, or ISBN only).",
+                            enabled = state.readingSettings.onlineCatalogLookup,
+                        ) { viewModel.updateReadingSettings(state.readingSettings.copy(onlineCatalogLookup = it)) }
+                    }
+                    item {
+                        OutlinedButton(
+                            onClick = {
+                                haptics.tap()
+                                viewModel.autoOrganizeLibrary(forceRetry = true)
+                                activeSheet = null
+                            },
+                            enabled = !state.organizingLibrary && state.documents.isNotEmpty(),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(if (state.organizingLibrary) "Organizing…" else "Auto-organize uncategorized books")
+                        }
+                    }
                     if (state.categories.isEmpty()) {
                         item { Text("No collections created yet.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     } else {

@@ -17,7 +17,11 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import dev.entangle.app.BuildConfig
 import dev.entangle.app.data.AppUpdateManager
+import dev.entangle.app.data.BookCatalogCache
+import dev.entangle.app.data.BookCatalogClient
+import dev.entangle.app.data.BookCatalogEntry
 import dev.entangle.app.data.CbzMangaArchive
+import dev.entangle.app.data.DiscoverCatalogHint
 import dev.entangle.app.data.DocumentPreview
 import dev.entangle.app.data.DriveImportWorker
 import dev.entangle.app.data.EntangleTtsController
@@ -179,6 +183,9 @@ data class AppState(
     val telemetryStatus: TelemetryStatusSnapshot? = null,
     val userProfile: UserProfile = UserProfile(),
     val readingStats: ReadingStatsSummary = ReadingStatsSummary(),
+    val catalogMetadata: Map<String, BookCatalogEntry> = emptyMap(),
+    val organizingLibrary: Boolean = false,
+    val organizeStatus: String? = null,
     val appUpdate: AppUpdateState =
         AppUpdateState(
             currentVersionName = BuildConfig.VERSION_NAME,
@@ -193,6 +200,7 @@ class EntangleViewModel(
     private val repository = LocalLibraryRepository(application)
     private val passageConnections: PassageConnectionRepository = repository
     private val preferences = ReadingPreferences(application)
+    private val catalogCache = BookCatalogCache(application)
     private val profileStatsStore = UserProfileStatsStore.create(application)
     private val ttsController = EntangleTtsController(application)
     private val dictionary = WordDictionary(application.assets)
@@ -203,6 +211,7 @@ class EntangleViewModel(
         MutableStateFlow(
             AppState(
                 readingSettings = preferences.read(),
+                catalogMetadata = catalogCache.all(),
                 openRouter = openRouterPreferences.settings(),
                 openRouterModels = openRouterPreferences.models(),
                 bookFolders = preferences.readFolders(),
@@ -223,6 +232,7 @@ class EntangleViewModel(
     private var wordJob: Job? = null
     private var conceptJob: Job? = null
     private var searchJob: Job? = null
+    private var organizeJob: Job? = null
     private var assistantJob: Job? = null
     private var linksJob: Job? = null
     private var cachedBoundsKey: Pair<String, Int>? = null
@@ -310,12 +320,18 @@ class EntangleViewModel(
                         cloudBusy = savedState.get<String>("driveAuthorization") != null,
                         onboardingInProgress = savedState.get<Boolean>("onboardingInProgress") ?: documents.isEmpty(),
                         bookFolders = preferences.readFolders(),
+                        catalogMetadata = catalogCache.all(),
                         model = model,
                         loading = false,
                         engineSummary =
                             "Rust ${status.engineVersion} · SQLite schema ${status.schemaVersion} · " +
                                 "FTS5 ${if (status.fts5Enabled) "ready" else "unavailable"}",
                     )
+                }
+                val initialUncategorized =
+                    documents.filter { it.categoryId == null && it.cachedLocally && catalogCache.get(it.id) == null }
+                if (initialUncategorized.isNotEmpty()) {
+                    organizeDocumentsAsync(initialUncategorized.map { it to null }, showBanner = false)
                 }
                 documents
                     .filter {
@@ -439,6 +455,7 @@ class EntangleViewModel(
                 categories = categories,
                 libraryIndexBytes = repository.libraryIndexBytes(),
                 offlinePins = repository.pinnedDocuments(),
+                catalogMetadata = catalogCache.all(),
                 localPdfCacheBytes = if (cacheChanged) repository.localPdfCacheBytes() else state.localPdfCacheBytes,
                 cloudSettings = repository.cloudSettingsSummary(),
                 selectedDocument =
@@ -500,6 +517,9 @@ class EntangleViewModel(
                         imported.add(document)
                     }
                     refreshLibrary()
+                    if (categoryId == null && imported.isNotEmpty()) {
+                        organizeDocumentsAsync(imported.map { it to null }, showBanner = false)
+                    }
                     onImported(imported)
                 }
             } finally {
@@ -514,6 +534,7 @@ class EntangleViewModel(
         mediaType: String,
         skipIndexing: Boolean = true,
         categoryId: String? = null,
+        discoverHint: DiscoverCatalogHint? = null,
         onImported: (LibraryDocument) -> Unit = {},
     ) {
         if (mutableState.value.importing || mutableState.value.loading) return
@@ -533,6 +554,9 @@ class EntangleViewModel(
                         IngestionWorker.enqueue(getApplication(), document.id)
                     }
                     refreshLibrary()
+                    if (categoryId == null) {
+                        organizeDocumentsAsync(listOf(document to discoverHint), showBanner = false)
+                    }
                     onImported(document)
                 }
             } finally {
@@ -583,6 +607,7 @@ class EntangleViewModel(
                             .toMutableSet()
                     val knownKeys = preferences.importedSourceKeys().toMutableSet()
                     var added = 0
+                    val importedDocs = mutableListOf<LibraryDocument>()
                     for (folder in folders) {
                         val treeUri = Uri.parse(folder.uri)
                         val found = FolderScanner.scanTree(getApplication(), treeUri)
@@ -601,12 +626,16 @@ class EntangleViewModel(
                                 if (doc.ingestionState != "ready") {
                                     IngestionWorker.enqueue(getApplication(), doc.id)
                                 }
+                                importedDocs += doc
                                 added += 1
                                 mutableState.update { it.copy(importStatus = "Imported $added books from folders…") }
                             }
                         }
                     }
-                    if (added > 0) refreshLibrary()
+                    if (added > 0) {
+                        refreshLibrary()
+                        organizeDocumentsAsync(importedDocs.map { it to null }, showBanner = false)
+                    }
                 }
             } finally {
                 mutableState.update { it.copy(folderScanning = false, importStatus = null) }
@@ -849,6 +878,83 @@ class EntangleViewModel(
                 refreshLibrary()
             }
         }
+    }
+
+    fun autoOrganizeLibrary(forceRetry: Boolean = true) {
+        val docs =
+            mutableState.value.documents.filter { doc ->
+                doc.categoryId == null || forceRetry
+            }
+        if (docs.isEmpty()) return
+        organizeDocumentsAsync(docs.map { it to null }, showBanner = true)
+    }
+
+    private fun organizeDocumentsAsync(
+        targets: List<Pair<LibraryDocument, DiscoverCatalogHint?>>,
+        showBanner: Boolean,
+    ) {
+        if (targets.isEmpty()) return
+        val onlineEnabled = mutableState.value.readingSettings.onlineCatalogLookup
+        if (showBanner) organizeJob?.cancel()
+        val job =
+            viewModelScope.launch {
+                if (showBanner) {
+                    mutableState.update {
+                        it.copy(organizingLibrary = true, organizeStatus = "Matching books with catalog…")
+                    }
+                }
+                try {
+                    var changed = false
+                    targets.forEachIndexed { index, (doc, hint) ->
+                        currentCoroutineContext().ensureActive()
+                        if (showBanner) {
+                            mutableState.update {
+                                it.copy(organizeStatus = "Checking ${index + 1} of ${targets.size}: ${doc.title}…")
+                            }
+                        }
+                        val localFile = doc.localPath.takeIf { it.isNotBlank() }?.let(::File)
+                        val result =
+                            runCatching {
+                                BookCatalogClient.resolveBookCatalog(
+                                    title = doc.title,
+                                    localFile = localFile,
+                                    mediaType = doc.mediaType,
+                                    discoverHint = hint,
+                                    onlineLookupEnabled = onlineEnabled,
+                                )
+                            }.getOrNull()
+                        val entry =
+                            BookCatalogEntry(
+                                author = result?.author ?: catalogCache.get(doc.id)?.author,
+                                primaryCategory = result?.primaryCategory,
+                                subjects = result?.subjects.orEmpty(),
+                                isbn = result?.isbn ?: catalogCache.get(doc.id)?.isbn,
+                                source = result?.source ?: "checked",
+                                updatedAtMs = System.currentTimeMillis(),
+                            )
+                        catalogCache.put(doc.id, entry)
+                        val categoryName = result?.primaryCategory
+                        if (!categoryName.isNullOrBlank()) {
+                            runCatching {
+                                val category = repository.resolveOrCreateCategory(categoryName)
+                                if (repository.setCatalogCategory(doc.id, category.id)) {
+                                    changed = true
+                                }
+                            }
+                        }
+                    }
+                    if (changed) {
+                        refreshLibrary()
+                    } else {
+                        mutableState.update { it.copy(catalogMetadata = catalogCache.all()) }
+                    }
+                } finally {
+                    if (showBanner) {
+                        mutableState.update { it.copy(organizingLibrary = false, organizeStatus = null) }
+                    }
+                }
+            }
+        if (showBanner) organizeJob = job
     }
 
     private fun loadPassageLinks() {
@@ -1847,6 +1953,7 @@ class EntangleViewModel(
                 repository.setPaused(document.id, true)
                 WorkManager.getInstance(getApplication()).cancelUniqueWork("ingest-${document.id}")
                 repository.removeDocument(document)
+                catalogCache.remove(document.id)
                 openRouterConnector.clearCachedReviews()
                 if (mutableState.value.selectedDocument?.id == document.id) {
                     savedState["documentId"] = null
@@ -2489,6 +2596,31 @@ class EntangleViewModel(
                 }
                 ?: 0
         ttsController.start(passages, idx)
+    }
+
+    fun speakSelectedText(text: String) {
+        val doc = mutableState.value.selectedDocument ?: return
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        ttsController.start(
+            listOf(
+                SourcePassage(
+                    id = "sel:${UUID.randomUUID()}",
+                    documentId = doc.id,
+                    documentTitle = doc.title,
+                    editionId = "",
+                    section = null,
+                    pageNumber = doc.pageIndex + 1,
+                    ordinal = 0,
+                    text = trimmed,
+                    startOffset = null,
+                    endOffset = null,
+                    extractionMethod = "selection",
+                    processingVersion = "1",
+                ),
+            ),
+            0,
+        )
     }
 
     fun toggleTtsPlayPause() = ttsController.togglePlayPause()

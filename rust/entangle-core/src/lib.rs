@@ -411,6 +411,25 @@ impl Store {
         document: &Document,
         skip_indexing: bool,
     ) -> Result<(), CoreError> {
+        self.register_with_classification(document, skip_indexing, true)
+    }
+
+    /// Registers a library document without running deterministic keyword classification so
+    /// embedded publisher subjects or online catalog lookups can categorize it cleanly.
+    pub fn register_library_document(
+        &mut self,
+        document: &Document,
+        skip_indexing: bool,
+    ) -> Result<(), CoreError> {
+        self.register_with_classification(document, skip_indexing, false)
+    }
+
+    fn register_with_classification(
+        &mut self,
+        document: &Document,
+        skip_indexing: bool,
+        run_heuristic: bool,
+    ) -> Result<(), CoreError> {
         self.invalidate_caches();
         if document.id.is_empty() || document.title.trim().is_empty() {
             return Err(CoreError::InvalidDocument(
@@ -464,7 +483,9 @@ impl Store {
             "INSERT INTO reading_positions(document_id) VALUES (?1)",
             [&document.id],
         )?;
-        auto_classification::apply(&tx, &document.id, &document.title, 0)?;
+        if run_heuristic {
+            auto_classification::apply(&tx, &document.id, &document.title, 0)?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -667,6 +688,27 @@ impl Store {
         Ok(())
     }
 
+    /// Assigns an online-catalog or publisher-metadata category unless manually overridden.
+    pub fn set_catalog_category(
+        &self,
+        document: &str,
+        category: Option<&str>,
+    ) -> Result<bool, CoreError> {
+        let exists: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM documents WHERE id=?1)",
+            [document],
+            |r| r.get(0),
+        )?;
+        if !exists {
+            return Err(CoreError::InvalidDocument("document does not exist"));
+        }
+        let updated = self.connection.execute(
+            "UPDATE documents SET category_id=?2,category_manual=0,suggested_category_id=?2,classification_confidence=1.0 WHERE id=?1 AND category_manual=0",
+            params![document, category],
+        )?;
+        Ok(updated == 1)
+    }
+
     pub fn mark_opened(&self, document: &str) -> Result<(), CoreError> {
         if self.connection.execute(
             "UPDATE documents SET last_read_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?1",
@@ -796,6 +838,24 @@ impl Store {
         id: &str,
         batch_size: u32,
     ) -> Result<IngestionProgress, CoreError> {
+        self.process_document_internal(id, batch_size, true)
+    }
+
+    /// Indexes document passages without triggering deterministic keyword categorization.
+    pub fn process_library_document(
+        &mut self,
+        id: &str,
+        batch_size: u32,
+    ) -> Result<IngestionProgress, CoreError> {
+        self.process_document_internal(id, batch_size, false)
+    }
+
+    fn process_document_internal(
+        &mut self,
+        id: &str,
+        batch_size: u32,
+        run_heuristic: bool,
+    ) -> Result<IngestionProgress, CoreError> {
         self.invalidate_caches();
         if let Some((_, first)) = self.pdf_extraction_cursor(id)? {
             let document = self.document(id)?;
@@ -821,14 +881,25 @@ impl Store {
                 return self.fail_pdf_extraction(id, cursor, &error.to_string());
             }
         }
-        self.process_document_with_extractor(id, batch_size, extraction::extract)
+        self.process_document_with_options(id, batch_size, extraction::extract, run_heuristic)
     }
 
+    #[cfg(test)]
     fn process_document_with_extractor(
         &mut self,
         id: &str,
         batch_size: u32,
         extract: impl FnOnce(&Document) -> Result<Vec<extraction::ExtractedPassage>, CoreError>,
+    ) -> Result<IngestionProgress, CoreError> {
+        self.process_document_with_options(id, batch_size, extract, true)
+    }
+
+    fn process_document_with_options(
+        &mut self,
+        id: &str,
+        batch_size: u32,
+        extract: impl FnOnce(&Document) -> Result<Vec<extraction::ExtractedPassage>, CoreError>,
+        run_heuristic: bool,
     ) -> Result<IngestionProgress, CoreError> {
         let document = self.document(id)?;
         let staged_drive_edition = document.source_provider == "google_drive_pending";
@@ -1003,7 +1074,9 @@ impl Store {
         tx.commit()?;
         self.invalidate_caches();
         let progress = self.progress(id)?;
-        if progress.state == "ready" || (document.indexed_passages == 0 && !batch.is_empty()) {
+        if run_heuristic
+            && (progress.state == "ready" || (document.indexed_passages == 0 && !batch.is_empty()))
+        {
             let _ = self.classify_document(id);
         }
         Ok(progress)

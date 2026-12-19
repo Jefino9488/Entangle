@@ -13,7 +13,13 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -30,6 +36,8 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
@@ -77,7 +85,69 @@ internal fun PaperPage(
     onWord: (Offset) -> Unit,
     buttonTurn: Int = 0,
     onTurnPage: (Int) -> Unit = {},
+    nightInvert: Boolean = false,
+    paperWarmth: Boolean = false,
 ) {
+    val pageColorFilter =
+        remember(nightInvert, paperWarmth) {
+            when {
+                nightInvert ->
+                    ColorFilter.colorMatrix(
+                        ColorMatrix(
+                            floatArrayOf(
+                                -0.82f,
+                                0f,
+                                0f,
+                                0f,
+                                232f,
+                                0f,
+                                -0.82f,
+                                0f,
+                                0f,
+                                232f,
+                                0f,
+                                0f,
+                                -0.82f,
+                                0f,
+                                228f,
+                                0f,
+                                0f,
+                                0f,
+                                1f,
+                                0f,
+                            ),
+                        ),
+                    )
+                paperWarmth ->
+                    ColorFilter.colorMatrix(
+                        ColorMatrix(
+                            floatArrayOf(
+                                0.99f,
+                                0f,
+                                0f,
+                                0f,
+                                0f,
+                                0f,
+                                0.975f,
+                                0f,
+                                0f,
+                                0f,
+                                0f,
+                                0f,
+                                0.945f,
+                                0f,
+                                0f,
+                                0f,
+                                0f,
+                                0f,
+                                1f,
+                                0f,
+                            ),
+                        ),
+                    )
+                else -> null
+            }
+        }
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     var zoom by remember { mutableFloatStateOf(1f) }
@@ -262,6 +332,7 @@ internal fun PaperPage(
                 bitmap.asImageBitmap(),
                 "Document page ${pageIndex + 1}",
                 contentScale = ContentScale.Fit,
+                colorFilter = pageColorFilter,
                 modifier = Modifier.fillMaxSize(),
             )
             Canvas(Modifier.fillMaxSize()) {
@@ -321,17 +392,36 @@ internal fun PaperPage(
                 }
             }
         }
+        if (zoom > 1.05f && curl == null) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
+                tonalElevation = 4.dp,
+                shadowElevation = 4.dp,
+                modifier = Modifier.align(androidx.compose.ui.Alignment.BottomEnd).padding(16.dp),
+            ) {
+                TextButton(
+                    onClick = {
+                        zoom = 1f
+                        translation = Offset.Zero
+                    },
+                    modifier = Modifier.testTag("resetPdfZoom"),
+                ) {
+                    Text("${"%.1f".format(zoom)}× · Reset")
+                }
+            }
+        }
         if (curl != null) {
-            val backdrop = androidx.compose.material3.MaterialTheme.colorScheme.surface
+            val backdrop = MaterialTheme.colorScheme.surface
             Canvas(Modifier.fillMaxSize().testTag(if (curl?.direction == -1) "paperUnturn" else "paperFold")) {
                 val active = curl ?: return@Canvas
                 drawRect(backdrop)
                 val adjacentIndex = pageIndex + active.direction
                 val adjacent = neighbors[adjacentIndex] ?: lastSheet?.takeIf { it.first == adjacentIndex }?.second
                 if (active.direction < 0) {
-                    drawPageUnturn(active, bitmap, adjacent)
+                    drawPageUnturn(active, bitmap, adjacent, pageColorFilter)
                 } else {
-                    drawPageCurl(active, bitmap, adjacent)
+                    drawPageCurl(active, bitmap, adjacent, pageColorFilter)
                 }
             }
         }
@@ -357,11 +447,13 @@ private fun DrawScope.fittedPage(bitmap: Bitmap): Rect {
 private fun DrawScope.drawPaper(
     bitmap: Bitmap,
     area: Rect,
+    colorFilter: ColorFilter? = null,
 ) {
     drawImage(
         bitmap.asImageBitmap(),
         dstOffset = IntOffset(area.left.roundToInt(), area.top.roundToInt()),
         dstSize = IntSize(area.width.roundToInt().coerceAtLeast(1), area.height.roundToInt().coerceAtLeast(1)),
+        colorFilter = colorFilter,
     )
 }
 
@@ -369,13 +461,14 @@ private fun DrawScope.drawPageCurl(
     turn: PageCurl,
     page: Bitmap,
     next: Bitmap?,
+    colorFilter: ColorFilter? = null,
 ) {
     val area = fittedPage(page)
     if (turn.travel < 1f) {
-        drawPaper(page, area)
+        drawPaper(page, area, colorFilter)
         return
     }
-    if (next == null) drawRect(Color(0xFFF8F5ED), area.topLeft, area.size) else drawPaper(next, fittedPage(next))
+    if (next == null) drawRect(Color(0xFFF8F5ED), area.topLeft, area.size) else drawPaper(next, fittedPage(next), colorFilter)
 
     val grip = Offset(area.right, area.top + turn.gripY)
     val pull = Offset(turn.travel, -turn.tilt.coerceIn(-turn.travel * 0.8f, turn.travel * 0.8f))
@@ -387,7 +480,7 @@ private fun DrawScope.drawPageCurl(
 
     val front = clipPaper(corners) { -distance(it) }
     val turned = clipPaper(corners, ::distance)
-    if (front.isNotEmpty()) clipPath(paperOutline(front)) { drawPaper(page, area) }
+    if (front.isNotEmpty()) clipPath(paperOutline(front)) { drawPaper(page, area, colorFilter) }
     if (turned.isNotEmpty()) {
         val reverse = paperOutline(turned.map { it - normal * (2f * distance(it)) })
         val maximum = turned.maxOf(::distance).coerceAtLeast(1f)
@@ -424,15 +517,16 @@ private fun DrawScope.drawPageUnturn(
     turn: PageCurl,
     current: Bitmap,
     previous: Bitmap?,
+    colorFilter: ColorFilter? = null,
 ) {
     val currentArea = fittedPage(current)
-    drawPaper(current, currentArea)
+    drawPaper(current, currentArea, colorFilter)
     if (previous == null) return
     val area = fittedPage(previous)
     val progress = (turn.travel / currentArea.width).coerceIn(0f, 1f)
     if (progress == 0f) return
     if (progress == 1f) {
-        drawPaper(previous, area)
+        drawPaper(previous, area, colorFilter)
         return
     }
     val easingAtEnds = (min(progress, 1f - progress) * 5f).coerceAtMost(1f)
@@ -460,7 +554,7 @@ private fun DrawScope.drawPageUnturn(
     }
     if (front.size >= 3) {
         clipPath(paperOutline(front)) {
-            drawPaper(previous, area)
+            drawPaper(previous, area, colorFilter)
             if (width > 0f) {
                 drawRect(
                     Brush.linearGradient(

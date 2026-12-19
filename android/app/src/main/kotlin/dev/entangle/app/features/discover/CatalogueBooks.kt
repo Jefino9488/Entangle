@@ -21,11 +21,19 @@ internal data class CatalogueBook(
     val providerId: String = "",
     val iaIdentifiers: List<String> = emptyList(),
     val directFile: CatalogueFile? = null,
+    val formatLabel: String = "",
+    val fileSizeLabel: String = "",
+    val rating: String = "",
+    val year: String = "",
+    val language: String = "",
+    val publisher: String = "",
 )
 
 internal data class CataloguePage(
     val books: List<CatalogueBook>,
     val hasNext: Boolean,
+    val needsLogin: Boolean = false,
+    val needsChallenge: Boolean = false,
 )
 
 internal data class CatalogueFile(
@@ -123,7 +131,17 @@ internal fun archiveFiles(
         }
         val uri = "https://archive.org/download".toUri().buildUpon().appendPath(id)
         path.split('/').forEach { uri.appendPath(it) }
-        result.putIfAbsent(ext, CatalogueFile(uri.build().toString(), name))
+        val sizeBytes = file.optLong("size", 0)
+        val sizeLabel =
+            if (sizeBytes > 0) " · %.1f MB".format(sizeBytes / 1_000_000.0) else ""
+        result.putIfAbsent(
+            ext,
+            CatalogueFile(
+                uri.build().toString(),
+                name,
+                "Download & Read · ${ext.uppercase()}$sizeLabel",
+            ),
+        )
     }
     return order.mapNotNull(result::get)
 }
@@ -169,8 +187,19 @@ internal fun cataloguePage(
                 url = uri.toString(),
                 metadata = item.optString("metadata"),
                 downloadPage = downloadPage,
+                formatLabel = item.optString("format"),
+                fileSizeLabel = item.optString("filesize"),
+                rating = item.optString("rating"),
+                year = item.optString("year"),
+                language = item.optString("language"),
+                publisher = item.optString("publisher"),
             ),
         )
     }
-    return CataloguePage(byUrl.values.toList(), json.optBoolean("hasNext"))
+    return CataloguePage(
+        books = byUrl.values.toList(),
+        hasNext = json.optBoolean("hasNext"),
+        needsLogin = json.optBoolean("needsLogin"),
+        needsChallenge = json.optBoolean("needsChallenge"),
+    )
 }

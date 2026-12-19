@@ -4,26 +4,41 @@ import android.net.Uri
 import androidx.core.net.toUri
 import java.net.URI
 
+internal val zLibraryMirrors = listOf("z-library.sk", "1lib.sk")
+
+internal fun nextZLibraryMirror(
+    currentHost: String,
+    exhaustedHosts: Set<String>,
+): String? {
+    val tried = exhaustedHosts.map { it.lowercase() }.toSet() + currentHost.lowercase()
+    return zLibraryMirrors.firstOrNull { candidate -> !tried.contains(candidate.lowercase()) }
+}
+
 internal enum class ArchiveCatalogue(
     val label: String,
     val host: String,
     val usesWebBrowser: Boolean = false,
 ) {
-    InternetArchive("Internet Archive", "archive.org"),
     ZLibrary("Z-Library", "z-library.sk", usesWebBrowser = true),
     Anna("Anna’s Archive", "annas-archive.gl", usesWebBrowser = true),
+    InternetArchive("Internet Archive", "archive.org"),
     MangaDex("MangaDex (Manga)", "api.mangadex.org"),
     ReadNovelFull("ReadNovelFull (Novels)", "readnovelfull.com"),
+    RoyalRoad("Royal Road (Novels)", "royalroad.com"),
     StandardEbooks("Standard Ebooks", "standardebooks.org"),
     OpenLibrary("Open Library", "openlibrary.org"),
     Arxiv("arXiv Papers", "export.arxiv.org"),
     ;
 
-    fun owns(uri: Uri): Boolean =
-        uri.scheme == "https" &&
-            uri.userInfo == null &&
-            uri.host?.removePrefix("www.")?.equals(host, ignoreCase = true) == true &&
-            uri.port in setOf(-1, 443)
+    fun owns(uri: Uri): Boolean {
+        if (uri.scheme != "https" || uri.userInfo != null || uri.port !in setOf(-1, 443)) return false
+        val cleanHost = uri.host?.removePrefix("www.")?.lowercase() ?: return false
+        if (cleanHost == host.lowercase()) return true
+        if (this == ZLibrary) {
+            return zLibraryMirrors.any { mirror -> cleanHost == mirror || cleanHost.endsWith(".$mirror") }
+        }
+        return false
+    }
 }
 
 internal enum class CatalogueLanguage(
@@ -45,10 +60,13 @@ internal data class CatalogueRequest(
     val language: CatalogueLanguage = CatalogueLanguage.Any,
     val subject: String = "",
     val page: Int = 1,
+    val hostOverride: String? = null,
 ) {
+    fun effectiveHost(): String = hostOverride?.trim()?.takeIf { it.isNotEmpty() } ?: provider.host
+
     fun siteUri(): Uri {
         val terms = query.trim()
-        val base = Uri.Builder().scheme("https").authority(provider.host)
+        val base = Uri.Builder().scheme("https").authority(effectiveHost())
         when (provider) {
             ArchiveCatalogue.InternetArchive -> base.appendPath("search").appendQueryParameter("query", archiveQuery())
             ArchiveCatalogue.Anna -> {
@@ -76,6 +94,14 @@ internal data class CatalogueRequest(
                 } else {
                     base.appendPath("novel-list").appendPath("most-popular-novel")
                 }
+            }
+            ArchiveCatalogue.RoyalRoad -> {
+                if (terms.isNotEmpty()) {
+                    base.appendPath("fictions").appendPath("search").appendQueryParameter("title", terms)
+                } else {
+                    base.appendPath("fictions").appendPath("bestrated")
+                }
+                if (page > 1) base.appendQueryParameter("page", page.toString())
             }
             ArchiveCatalogue.StandardEbooks -> {
                 base.appendPath("ebooks")
@@ -124,7 +150,7 @@ internal fun directFileUri(input: String): Uri? {
             .removeSuffix(".")
     val first = uri.pathSegments.firstOrNull().orEmpty()
     if (host == "annas-archive.gl" && first in setOf("", "md5", "search", "slow_download", "fast_download", "account", "dyn")) return null
-    if (host == "z-library.sk" && first in setOf("", "book", "s", "users")) return null
+    if ((zLibraryMirrors.any { host == it || host.endsWith(".$it") }) && first in setOf("", "book", "s", "users")) return null
     return uri
 }
 

@@ -183,10 +183,14 @@ class KnowledgeAssistantTest {
                 compose.onNodeWithTag("referenceFullscreen").performClick()
                 compose.onNodeWithTag("referenceSheet").assertDoesNotExist()
                 waitForTag("passage-${second.id}")
+                runCatching { compose.onNodeWithTag("showReaderControls").performClick() }
                 compose.onNodeWithTag("readerBookSearch").performClick()
                 compose.onNodeWithTag("bookSearchQuery").performTextInput(titles.first())
                 compose.onNodeWithTag("switchBook-${ids.first()}").performClick()
-                compose.onNodeWithTag("readerBookSearch").assertExists()
+                compose.waitUntil(10_000) {
+                    compose.onAllNodesWithTag("readerBookSearch").fetchSemanticsNodes().isNotEmpty() ||
+                        compose.onAllNodesWithTag("showReaderControls").fetchSemanticsNodes().isNotEmpty()
+                }
             } finally {
                 engine.documents().filter { it.id in ids }.forEach { engine.removeDocument(it.id) }
                 directory.deleteRecursively()

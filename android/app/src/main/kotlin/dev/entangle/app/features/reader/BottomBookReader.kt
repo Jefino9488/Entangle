@@ -1,15 +1,20 @@
 package dev.entangle.app.features.reader
 
 import android.util.LruCache
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -41,6 +46,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -66,11 +72,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
@@ -88,12 +97,13 @@ import dev.entangle.app.domain.BottomReaderState
 import dev.entangle.app.domain.LibraryDocument
 import dev.entangle.app.domain.ReadingSettings
 import dev.entangle.app.domain.SourcePassage
+import dev.entangle.app.ui.EntangleMonoTextStyle
 import dev.entangle.app.ui.rememberEntangleHaptics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.io.IOException
 
-internal val bottomReaderDockHeight = 72.dp
+internal val bottomReaderDockHeight = 60.dp
 
 private val bottomPdfPageCache =
     object : LruCache<Triple<String, String?, Int>, DocumentPreview>(20 * 1024 * 1024) {
@@ -105,6 +115,7 @@ private val bottomPdfPageCache =
 
 internal fun clearBottomReaderPageCache() = bottomPdfPageCache.evictAll()
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun BottomBookReaderDock(
     state: BottomReaderState,
@@ -117,6 +128,7 @@ internal fun BottomBookReaderDock(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
     dockMaxWidth: Dp = Dp.Unspecified,
+    hidePeekBar: Boolean = false,
     loadPdfPage: suspend (LibraryDocument, Int, Int) -> DocumentPreview = { doc, page, width ->
         loadDocumentPreview(doc, page, targetWidth = width)
     },
@@ -189,55 +201,149 @@ internal fun BottomBookReaderDock(
         }
     }
 
+    val isDarkTheme =
+        when (settings.theme) {
+            "night", "amoled" -> true
+            "paper", "sepia", "white" -> false
+            else -> isSystemInDarkTheme()
+        }
+    val pdfColorFilter =
+        rememberReaderPdfColorFilter(
+            nightInvert = isDarkTheme && settings.pdfNightInvert,
+            paperWarmth = !isDarkTheme && (settings.theme == "paper" || settings.theme == "sepia"),
+        )
+    val density = LocalDensity.current
+    val effectsSpecDp = MaterialTheme.motionScheme.defaultEffectsSpec<Dp>()
+    val spatialSpecFloat = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
+    val fastSpatialFloat = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
+    val fastEffectsFloat = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+    val peekHiddenOffsetPx = with(density) { (bottomReaderDockHeight + 16.dp).toPx() }
+    val peekHideFraction by animateFloatAsState(
+        targetValue = if (!visible && hidePeekBar) 1f else 0f,
+        animationSpec = fastSpatialFloat,
+        label = "peekHideTranslation",
+    )
+    val peekAlpha by animateFloatAsState(
+        targetValue = if (!visible && hidePeekBar) 0f else 1f,
+        animationSpec = fastEffectsFloat,
+        label = "peekHideAlpha",
+    )
+
     BoxWithConstraints(modifier.fillMaxSize()) {
-        val targetHeight =
+        val peekPx = with(density) { bottomReaderDockHeight.coerceAtMost(maxHeight).toPx() }
+        val halfPx = with(density) { (maxHeight * 0.56f).coerceAtLeast(minOf(maxHeight, 240.dp)).toPx() }
+        val expandedPx = with(density) { maxHeight.toPx() }
+        val targetPx =
             when (state.detent) {
-                BottomReaderDetent.PEEK -> bottomReaderDockHeight
-                BottomReaderDetent.HALF -> (maxHeight * 0.57f).coerceAtLeast(minOf(maxHeight, 224.dp))
-                BottomReaderDetent.EXPANDED -> maxHeight * 0.94f
-            }.coerceAtMost(maxHeight)
-        val height by animateDpAsState(targetHeight, label = "Connected reader height")
+                BottomReaderDetent.PEEK -> peekPx
+                BottomReaderDetent.HALF -> halfPx
+                BottomReaderDetent.EXPANDED -> expandedPx
+            }
+        val heightPx = remember { Animatable(targetPx) }
+        var draggingSheet by remember { mutableStateOf(false) }
+        LaunchedEffect(targetPx, draggingSheet) {
+            if (!draggingSheet) {
+                heightPx.animateTo(targetPx, animationSpec = spatialSpecFloat)
+            }
+        }
+        val topCorner by animateDpAsState(
+            targetValue = if (state.detent == BottomReaderDetent.EXPANDED && !draggingSheet) 0.dp else 20.dp,
+            animationSpec = effectsSpecDp,
+            label = "bottomDockCorner",
+        )
+        val safeTopCorner = topCorner.coerceAtLeast(0.dp)
+        val dockSurfaceColor by animateColorAsState(
+            targetValue = if (visible) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.surfaceContainerLow,
+            animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Color>(),
+            label = "bottomDockColor",
+        )
+        val sheetHeightDp = with(density) { heightPx.value.coerceIn(peekPx * 0.6f, expandedPx).toDp() }
         val dockWidth = if (dockMaxWidth == Dp.Unspecified) Modifier else Modifier.widthIn(max = dockMaxWidth)
         Surface(
-            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-            tonalElevation = 6.dp,
-            shadowElevation = 8.dp,
+            shape = RoundedCornerShape(topStart = safeTopCorner, topEnd = safeTopCorner),
+            color = dockSurfaceColor,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
             modifier =
                 Modifier
                     .align(Alignment.BottomCenter)
                     .then(dockWidth)
                     .fillMaxWidth()
-                    .height(height)
-                    .testTag("referenceReader"),
+                    .height(sheetHeightDp)
+                    .graphicsLayer {
+                        translationY = peekHideFraction * peekHiddenOffsetPx
+                        alpha = peekAlpha.coerceIn(0f, 1f)
+                    }.testTag("referenceReader"),
         ) {
             Column(Modifier.fillMaxSize()) {
+                if (state.detent != BottomReaderDetent.EXPANDED) {
+                    HorizontalDivider(
+                        thickness = 0.75.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                    )
+                }
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                        .pointerInput(state.detent) {
-                            var distance = 0f
+                        .background(dockSurfaceColor)
+                        .clickable(enabled = !visible) {
+                            haptics.tap()
+                            onDetentChange(BottomReaderDetent.HALF)
+                        }.pointerInput(peekPx, halfPx, expandedPx) {
+                            val tracker = VelocityTracker()
                             detectVerticalDragGestures(
-                                onDragStart = { distance = 0f },
-                                onVerticalDrag = { _, delta -> distance += delta },
+                                onDragStart = {
+                                    draggingSheet = true
+                                    tracker.resetTracking()
+                                },
+                                onVerticalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    tracker.addPosition(change.uptimeMillis, Offset(0f, heightPx.value))
+                                    val nextPx = (heightPx.value - dragAmount).coerceIn(peekPx, expandedPx)
+                                    scope.launch { heightPx.snapTo(nextPx) }
+                                },
                                 onDragEnd = {
-                                    if (distance < -40.dp.toPx()) {
-                                        onDetentChange(
-                                            if (state.detent == BottomReaderDetent.PEEK) {
-                                                BottomReaderDetent.HALF
-                                            } else {
-                                                BottomReaderDetent.EXPANDED
-                                            },
-                                        )
-                                    } else if (distance > 40.dp.toPx()) {
-                                        onDetentChange(
-                                            if (state.detent == BottomReaderDetent.EXPANDED) {
-                                                BottomReaderDetent.HALF
-                                            } else {
-                                                BottomReaderDetent.PEEK
-                                            },
+                                    draggingSheet = false
+                                    val velY = tracker.calculateVelocity().y
+                                    val cur = heightPx.value
+                                    val nextDetent =
+                                        when {
+                                            velY > 1400f -> BottomReaderDetent.EXPANDED
+                                            velY > 380f ->
+                                                if (cur < halfPx * 0.92f) {
+                                                    BottomReaderDetent.HALF
+                                                } else {
+                                                    BottomReaderDetent.EXPANDED
+                                                }
+                                            velY < -1400f -> BottomReaderDetent.PEEK
+                                            velY < -380f ->
+                                                if (cur > halfPx * 1.08f) {
+                                                    BottomReaderDetent.HALF
+                                                } else {
+                                                    BottomReaderDetent.PEEK
+                                                }
+                                            cur >= (halfPx + expandedPx) * 0.5f -> BottomReaderDetent.EXPANDED
+                                            cur >= (peekPx + halfPx) * 0.45f -> BottomReaderDetent.HALF
+                                            else -> BottomReaderDetent.PEEK
+                                        }
+                                    val destPx =
+                                        when (nextDetent) {
+                                            BottomReaderDetent.PEEK -> peekPx
+                                            BottomReaderDetent.HALF -> halfPx
+                                            BottomReaderDetent.EXPANDED -> expandedPx
+                                        }
+                                    onDetentChange(nextDetent)
+                                    scope.launch {
+                                        heightPx.animateTo(
+                                            targetValue = destPx,
+                                            animationSpec = spatialSpecFloat,
+                                            initialVelocity = velY,
                                         )
                                     }
+                                },
+                                onDragCancel = {
+                                    draggingSheet = false
+                                    scope.launch { heightPx.animateTo(targetPx, animationSpec = spatialSpecFloat) }
                                 },
                             )
                         },
@@ -245,22 +351,23 @@ internal fun BottomBookReaderDock(
                 ) {
                     Box(
                         Modifier
-                            .padding(
-                                top = 8.dp,
-                                bottom = 3.dp,
-                            ).size(36.dp, 4.dp)
-                            .background(MaterialTheme.colorScheme.outline, CircleShape),
+                            .padding(top = 7.dp, bottom = 2.dp)
+                            .size(30.dp, 3.5.dp)
+                            .background(MaterialTheme.colorScheme.outlineVariant, CircleShape),
                     )
                     Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                        Modifier.fillMaxWidth().padding(start = 6.dp, end = 4.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (visible && state.returnPanel != null) {
-                            IconButton(onClick = onBack, modifier = Modifier.testTag("referenceBack")) {
+                            IconButton(
+                                onClick = onBack,
+                                modifier = Modifier.size(36.dp).testTag("referenceBack"),
+                            ) {
                                 Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to connections")
                             }
                         }
-                        Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                        Column(Modifier.weight(1f).padding(start = if (visible && state.returnPanel != null) 4.dp else 10.dp)) {
                             Text(
                                 document?.title ?: state.openedPassage?.documentTitle.orEmpty(),
                                 style = MaterialTheme.typography.titleSmall,
@@ -280,8 +387,8 @@ internal fun BottomBookReaderDock(
                                 }
                             Text(
                                 location,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -289,7 +396,7 @@ internal fun BottomBookReaderDock(
                         if (state.detent == BottomReaderDetent.HALF) {
                             IconButton(
                                 onClick = { onDetentChange(BottomReaderDetent.EXPANDED) },
-                                modifier = Modifier.testTag("referenceFullscreen"),
+                                modifier = Modifier.size(36.dp).testTag("referenceFullscreen"),
                             ) {
                                 Icon(painterResource(R.drawable.ic_fullscreen), "Expand connected book")
                             }
@@ -299,7 +406,7 @@ internal fun BottomBookReaderDock(
                                 haptics.tap()
                                 onDetentChange(if (visible) BottomReaderDetent.PEEK else BottomReaderDetent.HALF)
                             },
-                            modifier = Modifier.testTag("toggleBottomReader"),
+                            modifier = Modifier.size(36.dp).testTag("toggleBottomReader"),
                         ) {
                             if (visible) {
                                 Icon(Icons.Default.KeyboardArrowDown, "Collapse bottom reader")
@@ -307,14 +414,17 @@ internal fun BottomBookReaderDock(
                                 Icon(Icons.Default.KeyboardArrowUp, "Expand bottom reader")
                             }
                         }
-                        IconButton(onClick = onClose, modifier = Modifier.testTag("closeBottomReader")) {
+                        IconButton(
+                            onClick = onClose,
+                            modifier = Modifier.size(36.dp).testTag("closeBottomReader"),
+                        ) {
                             Icon(Icons.Default.Close, "Close bottom reader")
                         }
                     }
                 }
 
                 if (visible) {
-                    HorizontalDivider()
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
                     Box(Modifier.weight(1f).fillMaxWidth()) {
                         when {
                             openingError != null || (document == null && !state.loading) -> {
@@ -344,6 +454,7 @@ internal fun BottomBookReaderDock(
                                     excerpts = state.passages,
                                     activePage = state.pdfPageIndex,
                                     settings = settings,
+                                    pdfColorFilter = pdfColorFilter,
                                     loadPdfPage = loadPdfPage,
                                 )
                             }
@@ -360,7 +471,7 @@ internal fun BottomBookReaderDock(
                             else -> {
                                 LazyColumn(
                                     state = textList,
-                                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
+                                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
                                     verticalArrangement = Arrangement.spacedBy(14.dp),
                                     modifier = Modifier.fillMaxSize(),
                                 ) {
@@ -377,31 +488,40 @@ internal fun BottomBookReaderDock(
                         }
                     }
 
-                    HorizontalDivider()
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
                     Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                        Modifier.fillMaxWidth().height(44.dp).padding(horizontal = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         IconButton(
                             onClick = { navigateTo(position - 1) },
                             enabled = position > 0 && (pdfVisible || openingError != null || !isPdf),
-                            modifier = Modifier.testTag("sheetPreviousPassage"),
+                            modifier = Modifier.size(38.dp).testTag("sheetPreviousPassage"),
                         ) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Previous page") }
                         if (count > 1) {
-                            TextButton(onClick = { jumpOpen = true }, modifier = Modifier.testTag("dockJump")) {
-                                Text("Go to")
+                            TextButton(
+                                onClick = { jumpOpen = true },
+                                contentPadding = PaddingValues(horizontal = 10.dp),
+                                modifier = Modifier.testTag("dockJump"),
+                            ) {
+                                Text(
+                                    "${position + 1} / $count",
+                                    style = EntangleMonoTextStyle,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
                         }
                         TextButton(
                             onClick = { current?.let(onConnections) },
                             enabled = current != null,
+                            contentPadding = PaddingValues(horizontal = 10.dp),
                             modifier = Modifier.testTag("sheetConnections"),
                         ) { Text("Connections", maxLines = 1, overflow = TextOverflow.Ellipsis) }
                         IconButton(
                             onClick = { navigateTo(position + 1) },
                             enabled = position + 1 < count && (pdfVisible || openingError != null || !isPdf),
-                            modifier = Modifier.testTag("sheetNextPassage"),
+                            modifier = Modifier.size(38.dp).testTag("sheetNextPassage"),
                         ) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Next page") }
                     }
                 }
@@ -446,6 +566,7 @@ private fun ZoomableBottomPdfPages(
     excerpts: List<SourcePassage>,
     activePage: Int,
     settings: ReadingSettings,
+    pdfColorFilter: ColorFilter?,
     loadPdfPage: suspend (LibraryDocument, Int, Int) -> DocumentPreview,
 ) {
     var viewport by remember { mutableStateOf(IntSize.Zero) }
@@ -502,18 +623,25 @@ private fun ZoomableBottomPdfPages(
             state = listState,
             userScrollEnabled = zoom <= 1.02f,
             modifier =
-                Modifier.fillMaxSize().graphicsLayer {
+                Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).graphicsLayer {
                     scaleX = zoom
                     scaleY = zoom
                     val clamped = clampPan(pan, zoom)
                     translationX = clamped.x
                     translationY = clamped.y
                 },
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(0.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             items(count, key = { it }) { index ->
-                BottomReaderSinglePdfPage(document, index, if (index == activePage) excerpts else emptyList(), settings, loadPdfPage)
+                BottomReaderSinglePdfPage(
+                    document = document,
+                    pageIndex = index,
+                    passages = if (index == activePage) excerpts else emptyList(),
+                    settings = settings,
+                    pdfColorFilter = pdfColorFilter,
+                    loadPdfPage = loadPdfPage,
+                )
             }
         }
         if (zoom > 1.05f) {
@@ -536,6 +664,7 @@ private fun BottomReaderSinglePdfPage(
     pageIndex: Int,
     passages: List<SourcePassage>,
     settings: ReadingSettings,
+    pdfColorFilter: ColorFilter?,
     loadPdfPage: suspend (LibraryDocument, Int, Int) -> DocumentPreview,
 ) {
     val key = bottomPdfKey(document, pageIndex)
@@ -557,12 +686,17 @@ private fun BottomReaderSinglePdfPage(
     val failure = error
     when {
         bitmap != null ->
-            Surface(shape = RoundedCornerShape(6.dp), color = Color.White, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth()) {
                 Image(
                     bitmap.asImageBitmap(),
                     contentDescription = "Original PDF page ${pageIndex + 1}",
                     contentScale = ContentScale.FillWidth,
+                    colorFilter = pdfColorFilter,
                     modifier = Modifier.fillMaxWidth(),
+                )
+                HorizontalDivider(
+                    thickness = 1.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
                 )
             }
         failure != null -> IndexedDockPage(passages, settings, failure, retry = { attempt++ })
@@ -617,7 +751,7 @@ private suspend fun getBottomPdfPage(
 ): DocumentPreview {
     val key = bottomPdfKey(document, page)
     bottomPdfPageCache.get(key)?.let { return it }
-    val preview = loadPdfPage(document, page, 1100)
+    val preview = loadPdfPage(document, page, 1400)
     if (preview.bitmap == null || preview.pageCount < 1) {
         throw IOException(preview.message ?: "Could not display the original PDF.")
     }
