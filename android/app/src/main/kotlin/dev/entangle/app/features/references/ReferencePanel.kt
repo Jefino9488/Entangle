@@ -237,7 +237,7 @@ fun ReferencePanel(
                         val count = grouped.countForGroup(group)
                         EntangleExpressiveFilterPill(
                             selected = state.selectedGroup == group,
-                            label = "${group.label} ($count)",
+                            label = stringResource(R.string.references_group_count, group.label, count),
                             onClick = { onSelectGroup(group) },
                             modifier = Modifier.testTag("group-${group.name}"),
                         )

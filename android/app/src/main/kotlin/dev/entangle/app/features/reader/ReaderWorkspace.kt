@@ -1721,7 +1721,7 @@ private fun ReaderContent(
             state.preview?.bitmap?.let {
                 Image(
                     it.asImageBitmap(),
-                    contentDescription = "Document page ${document.pageIndex + 1}",
+                    contentDescription = stringResource(R.string.cd_document_page, document.pageIndex + 1),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }

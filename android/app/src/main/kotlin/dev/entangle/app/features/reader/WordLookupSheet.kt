@@ -134,7 +134,7 @@ internal fun WordLookupSheet(
                                         colors = IconButtonDefaults.iconToggleButtonColors(),
                                         modifier = Modifier.testTag("senseHelpful-$index"),
                                     ) {
-                                        Icon(Icons.Default.ThumbUp, contentDescription = "Useful meaning")
+                                        Icon(Icons.Default.ThumbUp, contentDescription = stringResource(R.string.cd_useful_meaning))
                                     }
                                     @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                                     IconToggleButton(
@@ -149,7 +149,7 @@ internal fun WordLookupSheet(
                                     ) {
                                         Icon(
                                             Icons.Default.ThumbUp,
-                                            contentDescription = "Wrong meaning",
+                                            contentDescription = stringResource(R.string.cd_wrong_meaning),
                                             modifier = Modifier.rotate(180f),
                                         )
                                     }

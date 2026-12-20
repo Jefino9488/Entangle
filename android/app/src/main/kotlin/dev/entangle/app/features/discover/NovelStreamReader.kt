@@ -194,7 +194,7 @@ internal fun NovelStreamReader(
                     saveNow()
                     onClose()
                 }) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to catalogue")
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.cd_back_to_catalogue))
                 }
                 Column(Modifier.weight(1f)) {
                     Text(

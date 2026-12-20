@@ -159,6 +159,30 @@
     <string name="common_on">on</string>
     <string name="common_off">off</string>
 
+    <!-- More content descriptions and labels -->
+    <string name="cd_clear_search">Clear search</string>
+    <string name="cd_dismiss_update_banner">Dismiss update banner</string>
+    <string name="cd_open_book">Open %1$s</string>
+    <string name="cd_back_to_shelves">Back to shelves</string>
+    <string name="cd_sort_options">Sort options</string>
+    <string name="cd_remove_collection">Remove %1$s</string>
+    <string name="cd_open_collection">Open %1$s</string>
+    <string name="home_continue_reading">Continue Reading</string>
+    <string name="home_uncategorized">Uncategorized</string>
+    <string name="home_new_chip">+ New</string>
+    <string name="cd_document_page">Document page %1$d</string>
+    <string name="cd_useful_meaning">Useful meaning</string>
+    <string name="cd_wrong_meaning">Wrong meaning</string>
+    <string name="cd_back_to_catalogue">Back to catalogue</string>
+    <string name="tts_phonon_pack_title">Phonon · Standard voices</string>
+    <string name="tts_kokoro_pack_title">Kokoro · Expressive voices</string>
+    <string name="tts_kokoro_cpu_pack_title">Kokoro · CPU compatibility pack</string>
+    <string name="tts_kokoro_cpu_pack_subtitle">~%1$s download · Higher memory usage</string>
+    <string name="references_group_count">%1$s (%2$d)</string>
+    <string name="novel_stat_views">Views</string>
+    <string name="novel_stat_chapters">Chapters</string>
+    <string name="novel_share">Share</string>
+
     <!-- Content descriptions and section labels -->
     <string name="cd_source_actions">Source actions</string>
     <string name="cd_helpful_connection">Helpful connection</string>

@@ -224,7 +224,7 @@ internal fun TtsSettingsSheet(
             when (activeTab) {
                 SpeechEngineKind.PHONON_31M -> {
                     TtsPackCard(
-                        title = "Phonon · Standard voices",
+                        title = stringResource(R.string.tts_phonon_pack_title),
                         subtitle =
                             "~${formatBinarySize(
                                 TtsModelVariant.PHONON_31M_CPU.sizeBytes,
@@ -272,7 +272,7 @@ internal fun TtsSettingsSheet(
                             }
                         }
                     TtsPackCard(
-                        title = "Kokoro · Expressive voices",
+                        title = stringResource(R.string.tts_kokoro_pack_title),
                         subtitle =
                             listOfNotNull(
                                 "~${formatBinarySize(TtsModelVariant.KOKORO_82M_GPU.sizeBytes)} download · US & UK English voices",
@@ -347,8 +347,12 @@ internal fun TtsSettingsSheet(
                     }
                     if (settings.ttsAllowKokoroCpuAdvanced || kokoroCpuInstalled != null) {
                         TtsPackCard(
-                            title = "Kokoro · CPU compatibility pack",
-                            subtitle = "~281 MB download · Higher memory usage",
+                            title = stringResource(R.string.tts_kokoro_cpu_pack_title),
+                            subtitle =
+                                stringResource(
+                                    R.string.tts_kokoro_cpu_pack_subtitle,
+                                    formatBinarySize(TtsModelVariant.KOKORO_82M_CPU.sizeBytes),
+                                ),
                             installed = kokoroCpuInstalled != null,
                             downloadProgress = modelState.activeDownload?.takeIf { it.variant == TtsModelVariant.KOKORO_82M_CPU },
                             busy = modelState.busyVariant != null,

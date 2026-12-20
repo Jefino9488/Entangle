@@ -330,7 +330,7 @@ internal fun HomeScreen(
                     item {
                         EntangleExpressiveFilterPill(
                             selected = holdBook.categoryId == null,
-                            label = "Uncategorized",
+                            label = stringResource(R.string.home_uncategorized),
                             onClick = {
                                 haptics.tap()
                                 viewModel.assignCategory(holdBook, null)
@@ -351,7 +351,7 @@ internal fun HomeScreen(
                     item {
                         EntangleExpressiveFilterPill(
                             selected = false,
-                            label = "+ New",
+                            label = stringResource(R.string.home_new_chip),
                             onClick = {
                                 holdBookId = null
                                 createCollectionSheet = true
@@ -659,7 +659,7 @@ internal fun HomeScreen(
                                     ) {
                                         Icon(
                                             Icons.Default.Close,
-                                            contentDescription = "Clear search",
+                                            contentDescription = stringResource(R.string.cd_clear_search),
                                             modifier = Modifier.size(16.dp),
                                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
@@ -753,7 +753,7 @@ internal fun HomeScreen(
                                 ) {
                                     Icon(
                                         Icons.Default.Close,
-                                        contentDescription = "Dismiss update banner",
+                                        contentDescription = stringResource(R.string.cd_dismiss_update_banner),
                                         modifier = Modifier.size(16.dp),
                                         tint = MaterialTheme.colorScheme.onSecondaryContainer,
                                     )
@@ -855,7 +855,7 @@ internal fun HomeScreen(
                                 if (continueReading.isNotEmpty()) {
                                     item(key = "shelf-continue") {
                                         ShelfSection(
-                                            title = "Continue Reading",
+                                            title = stringResource(R.string.home_continue_reading),
                                             books = continueReading,
                                             onMore = {
                                                 haptics.tap()
@@ -1265,7 +1265,11 @@ private fun ShelfSection(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(title, style = MaterialTheme.typography.titleLarge.copy(fontFamily = FontFamily.Serif))
-            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Open $title", modifier = Modifier.size(20.dp))
+            Icon(
+                Icons.AutoMirrored.Filled.ArrowForward,
+                contentDescription = stringResource(R.string.cd_open_book, title),
+                modifier = Modifier.size(20.dp),
+            )
         }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             items(books, key = { it.id }) { book ->
@@ -1351,7 +1355,7 @@ private fun CategoryDetailView(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to shelves")
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.cd_back_to_shelves))
             }
             if (searchOpen) {
                 Surface(
@@ -1400,7 +1404,7 @@ private fun CategoryDetailView(
             }
             Box {
                 IconButton(onClick = { sortMenuOpen = true }) {
-                    Icon(Icons.Default.MoreVert, contentDescription = "Sort options")
+                    Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.cd_sort_options))
                 }
                 DropdownMenu(
                     expanded = sortMenuOpen,
@@ -1593,14 +1597,14 @@ private fun CollectionCard(
                 IconButton(onClick = onRemove) {
                     Icon(
                         Icons.Default.Delete,
-                        contentDescription = "Remove ${category.name}",
+                        contentDescription = stringResource(R.string.cd_remove_collection, category.name),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
             Icon(
                 Icons.AutoMirrored.Filled.ArrowForward,
-                contentDescription = "Open ${category.name}",
+                contentDescription = stringResource(R.string.cd_open_collection, category.name),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(18.dp),
             )

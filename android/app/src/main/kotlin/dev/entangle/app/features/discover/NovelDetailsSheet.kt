@@ -308,7 +308,7 @@ internal fun NovelResultSheet(
                                 ) {
                                     MetricColumn(
                                         value = details?.views?.let(::formatCompactNumber) ?: "No Data",
-                                        label = "Views",
+                                        label = stringResource(R.string.novel_stat_views),
                                         modifier = Modifier.weight(1f),
                                     )
                                     val ratingStr =
@@ -323,7 +323,7 @@ internal fun NovelResultSheet(
                                     )
                                     MetricColumn(
                                         value = chapters?.size?.toString() ?: if (loading) "…" else "—",
-                                        label = "Chapters",
+                                        label = stringResource(R.string.novel_stat_chapters),
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
@@ -1308,7 +1308,7 @@ private fun SheetQuickActionBar(
                 )
             }
             SheetActionTile(
-                label = "Share",
+                label = stringResource(R.string.novel_share),
                 active = false,
                 modifier = Modifier.weight(1f),
                 onClick = onShare,
