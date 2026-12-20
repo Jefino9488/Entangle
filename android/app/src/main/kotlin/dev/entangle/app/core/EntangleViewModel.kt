@@ -262,12 +262,16 @@ class EntangleViewModel(
     private var activeBottomReaderRank: Int = 0
     private var activeBottomReaderSourceDocId: String? = null
     private var activeBottomReaderStartedMs: Long = 0L
-    private var appInForeground: Boolean = false
-    private var readerSessionActive: Boolean = false
-    private var activeReadingStartElapsedMs: Long = 0L
-    private var activeReadingDocId: String? = null
-    private var activeReadingDocTitle: String? = null
-    private var readingHeartbeatJob: Job? = null
+    private val readingClock =
+        ReadingSessionClock(
+            scope = viewModelScope,
+            now = { SystemClock.elapsedRealtime() },
+            currentDocument = ::currentReadingBook,
+            onElapsed = { documentId, documentTitle, elapsedMs ->
+                profileStatsStore.recordReadingDuration(documentId, documentTitle, elapsedMs)
+                refreshProfileAndStats()
+            },
+        )
 
     private var semanticWorkInfos = emptyList<WorkInfo>()
 
@@ -716,67 +720,17 @@ class EntangleViewModel(
     }
 
     fun setAppForeground(foreground: Boolean) {
-        if (appInForeground == foreground) return
-        if (!foreground) {
-            flushReadingTime()
-            appInForeground = false
-            syncReadingClockState()
-        } else {
-            appInForeground = true
-            syncReadingClockState()
-            onAppUpdateResume()
-        }
+        if (readingClock.setForeground(foreground) && foreground) onAppUpdateResume()
     }
 
     fun setReaderSessionActive(active: Boolean) {
-        if (readerSessionActive == active) return
-        flushReadingTime()
-        readerSessionActive = active
-        syncReadingClockState()
+        readingClock.setSessionActive(active)
     }
 
     private fun currentReadingBook(): Pair<String?, String?> {
         val state = mutableState.value
         val doc = state.bottomReader?.document ?: state.selectedDocument
         return doc?.id to doc?.title
-    }
-
-    private fun syncReadingClockState() {
-        val (docId, docTitle) = currentReadingBook()
-        if (appInForeground && readerSessionActive && docId != null) {
-            activeReadingDocId = docId
-            activeReadingDocTitle = docTitle
-            if (activeReadingStartElapsedMs == 0L) {
-                activeReadingStartElapsedMs = SystemClock.elapsedRealtime()
-            }
-            if (readingHeartbeatJob?.isActive != true) {
-                readingHeartbeatJob =
-                    viewModelScope.launch {
-                        while (isActive && appInForeground && readerSessionActive) {
-                            delay(15_000L)
-                            flushReadingTime()
-                        }
-                    }
-            }
-        } else {
-            readingHeartbeatJob?.cancel()
-            readingHeartbeatJob = null
-            activeReadingStartElapsedMs = 0L
-            activeReadingDocId = docId
-            activeReadingDocTitle = docTitle
-        }
-    }
-
-    private fun flushReadingTime() {
-        val started = activeReadingStartElapsedMs
-        if (started <= 0L) return
-        val now = SystemClock.elapsedRealtime()
-        val delta = (now - started).coerceAtLeast(0L)
-        activeReadingStartElapsedMs = if (appInForeground && readerSessionActive && activeReadingDocId != null) now else 0L
-        if (delta >= 1_000L) {
-            profileStatsStore.recordReadingDuration(activeReadingDocId, activeReadingDocTitle, delta)
-            refreshProfileAndStats()
-        }
     }
 
     private fun refreshProfileAndStats() {
@@ -1995,7 +1949,7 @@ class EntangleViewModel(
         recordRead: Boolean,
     ) {
         val openStartedMs = SystemClock.elapsedRealtime()
-        flushReadingTime()
+        readingClock.flush()
         val previousDoc = mutableState.value.selectedDocument
         referenceJob?.cancel()
         dismissWordLookup()
@@ -2038,7 +1992,7 @@ class EntangleViewModel(
             profileStatsStore.recordBookOpened(document.id, document.title)
             refreshProfileAndStats()
         }
-        syncReadingClockState()
+        readingClock.sync()
         viewModelScope.launch {
             handleErrors {
                 if (recordRead) repository.markOpened(document.id)
@@ -2356,7 +2310,7 @@ class EntangleViewModel(
             "bottom_reader",
         )
         showBottomReader(passage, returnPanel)
-        syncReadingClockState()
+        readingClock.sync()
     }
 
     private suspend fun restoreBottomReader() {
@@ -2578,12 +2532,12 @@ class EntangleViewModel(
     }
 
     fun closeBottomReader() {
-        flushReadingTime()
+        readingClock.flush()
         recordBottomReaderClosed()
         bottomReaderJob?.cancel()
         mutableState.update { it.copy(bottomReader = null) }
         saveBottomReader()
-        syncReadingClockState()
+        readingClock.sync()
     }
 
     private fun recordBottomReaderClosed() {
@@ -2790,8 +2744,7 @@ class EntangleViewModel(
     fun stopTts() = ttsController.stop()
 
     override fun onCleared() {
-        flushReadingTime()
-        readingHeartbeatJob?.cancel()
+        readingClock.shutdown()
         super.onCleared()
         ttsController.shutdown()
         repository.protectReaderOriginals(emptySet())

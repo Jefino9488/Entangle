@@ -24,9 +24,14 @@ The lint report is the machine-readable baseline:
 
 ## Prioritised findings
 
-28 findings: 0 **S1**, 14 **S2**, 14 **S3**. Fifteen were addressed in this pass
-(twelve fully, three partially); the rest are listed with a proposed solution and
-acceptance criteria.
+26 findings: 0 **S1**, 12 **S2**, 14 **S3**. Sixteen were addressed in this pass
+(twelve fully, four partially); the rest are listed with a proposed solution and
+acceptance criteria. U-03 (small touch targets) was investigated and withdrawn:
+Material 3 `IconButton` applies `minimumInteractiveComponentSize()` after the
+caller modifier, so the 36-40 dp visuals still get 48 dp touch targets, which is
+why lint did not flag them. U-04 (missing icon descriptions) was also withdrawn
+after inspecting all 12 sites: each is decorative (cover/avatar images, leading
+icons beside text labels, or labelled navigation items).
 
 Severity: **S1** data loss / crash / security, **S2** correctness or user-visible
 quality, **S3** maintainability or performance without immediate breakage.
@@ -35,7 +40,7 @@ quality, **S3** maintainability or performance without immediate breakage.
 
 | ID | Sev | Location | Finding | Root cause | Proposed solution | Acceptance criteria |
 | --- | --- | --- | --- | --- | --- | --- |
-| A-01 | S2 | `core/EntangleViewModel.kt` (3,996 lines, ~200 functions) | One ViewModel owns library, reader, references, knowledge, assistant, TTS, Drive, telemetry and settings state. | Features were added to the existing state holder instead of separate holders. | Extract feature state holders/delegates (Reader, References, Knowledge, TTS, Cloud, Settings) behind the existing `AppState` facade; migrate one feature per change. | No source file above 800 lines; each holder has unit tests; no public ViewModel API break for Compose callers. |
+| A-01 | S2 | `core/EntangleViewModel.kt` (3,996 lines, ~200 functions) | One ViewModel owns library, reader, references, knowledge, assistant, TTS, Drive, telemetry and settings state. | Features were added to the existing state holder instead of separate holders. | Extract feature state holders/delegates behind the existing `AppState` facade, one feature per change. First slice: reading-time accounting moved to the tested `core/ReadingSessionClock` (**partially implemented**). | No source file above 800 lines; each holder has unit tests; no public ViewModel API break for Compose callers. |
 | A-02 | S2 | `rust/entangle-core/src/lib.rs` | Migration ladder was a hand-written `if version < N` chain, and each migration SQL file stamps `PRAGMA user_version` itself while the opener stamps it again. | Incremental migration history. | Single ordered `apply_migrations()` dispatch with data repairs beside their schema change (**partially implemented**); remaining: remove per-file `user_version` stamping and derive the current version from the registry. | All migration/upgrade tests pass; adding v19 touches one dispatch arm; no migration file writes `user_version`. |
 | A-03 | S2 | `ui/EntangleApp.kt:357` | `LaunchedEffect(Unit) { delay(300); visitedTabs = Destination.entries.toSet() }` composes all four tabs (including the 1,821-line Home and 1,113-line Settings screens) 300 ms after launch. | Pre-warming to make first tab switch instant. | Compose tabs on demand (already done on navigation); if pre-warm is kept, gate it on idle and measure it. | Macrobenchmark shows lower startup compose/CPU with no regression in first-switch frame time. |
 | A-04 | S2 | `ui/EntangleApp.kt:191-199` | `visitedTabs` used `remember`, while `selectedTab` used `rememberSaveable`; after process death the two could disagree. | Mixed state-restoration choices. | `rememberSaveable` with a `listSaver` of destination names (**implemented**). | State restoration test after simulated process death. |
@@ -48,8 +53,6 @@ quality, **S3** maintainability or performance without immediate breakage.
 | --- | --- | --- | --- | --- | --- | --- |
 | U-01 | S2 | `ui/EntangleApp.kt`, `ui/EntangleTheme.kt`, reader screens | Motion timings were scattered literals (nav 220/180/140/90 ms, tab 120/150 ms, icon springs). | Ad-hoc animation code. | Central `EntangleMotion` vocabulary (**implemented**). | All navigation/tab/icon timings read from `ui/EntangleMotion.kt`. |
 | U-02 | S2 | `android/app/src/main/res/values`, all UI packages | No string resources: 401 hardcoded `Text` literals, while the manifest declares `supportsRtl="true"`. | MVP speed. | `strings.xml` added and navigation/app label migrated (**partially implemented**); migrate remaining screens with screenshot/UI tests, keeping provider data as data. | Zero lint `HardcodedText` in migrated screens; pseudo-locale build renders. |
-| U-03 | S2 | `features/reader/ReaderOverlays.kt:443,464,470,500` (40 dp), `features/reader/BottomBookReader.kt:365,399,409,419,500,524` (36-38 dp) | Interactive targets below the 48 dp accessibility minimum. | Visual size used directly as hit size. | Keep visuals, wrap with `minimumInteractiveComponentSize()` or 48 dp hit area. | Accessibility Scanner reports no touch-target violations for these controls. |
-| U-04 | S2 | Multiple, e.g. `features/discover/CatalogueScreen.kt:545`, `features/discover/NovelDetailsSheet.kt:460,1149,1196,1282,1295,1431` | 12 `contentDescription = null` usages; some are on actionable icons. | Decorative and actionable icons treated alike. | Audit each: decorative keeps `null`, actionable gets a resource-backed label. | TalkBack exposes every actionable icon. |
 | U-05 | S3 | `ui/TtsSettingsSheet.kt:51-66`, `tts/SpeechEngine.kt:53-93,156`, `tts/NeuralSpeechEngine.kt:684`, `domain/Models.kt:117-118` | The TTS voice catalogue was duplicated in the UI, locale inference and display-name mapping. | Each layer declared what it needed. | `PHONON_VOICES`/`KOKORO_VOICES` now live in `tts/SpeechEngine.kt` and every consumer derives from them (**implemented**); `domain/Models.kt` defaults are covered by a regression test. | Adding a voice edits one file; `TtsVoiceCatalogTest` asserts variant and setting defaults exist in the catalogue. |
 | U-06 | S3 | `data/CbzMangaArchive.kt:14`, `features/reader/BottomBookReader.kt:109` | Two reader bitmap LRUs used unrelated fixed sizes (24 MiB and 20 MiB) regardless of device heap. | Single-device tuning. | `ReaderMemoryBudget` derives one clamped budget from the Java heap and splits it between the caches (**implemented**). | Unit tests cover min/max/split; on-device RSS stays below the derived budget. |
 | U-07 | S3 | `ui/CloudSettingsSection.kt:320`, `features/discover/CatalogueBooks.kt:142`, `data/LocalLibraryRepository.kt:999` | Storage labels mix decimal MB (1,000,000 bytes) with limits expressed in binary MiB; the 512 MiB model cap is labelled "512 MB". | Each screen formatted bytes itself. | One byte formatter with explicit units, used everywhere; limits keep binary semantics with `MiB` labels. | Unit tests for boundary values; no remaining ad-hoc byte division. |
@@ -116,12 +119,15 @@ quality, **S3** maintainability or performance without immediate breakage.
 13. **TTS speed bounds unified**: one user range, one preset list and one
     effective playback window shared by the ViewModel, controller and prosody
     planner.
-14. **Documentation corrections** in `docs/architecture.md` and `docs/build-results.md`.
+14. **Reading-session clock extracted** from `EntangleViewModel` into
+    `core/ReadingSessionClock` with a fake-clock unit test; document switches now
+    flush time to the previous document before starting the next.
+15. **Documentation corrections** in `docs/architecture.md` and `docs/build-results.md`.
 
 ## Not done (requires device, data or a larger staged change)
 
-- A-01, A-03, U-03, U-04, U-07, U-08, R-01, R-03, D-03, D-04, and the
-  remaining halves of A-02, A-05 and U-02.
+- A-01, A-03, U-07, U-08, R-01, R-03, D-03, D-04, and the remaining halves of
+  A-02, A-05 and U-02.
 - Macrobenchmarks, thermal/memory profiling and multi-window UI checks still need
   a benchmark harness; the connected-device instrumented suite can run, but no
   macrobenchmark module exists yet.
@@ -137,7 +143,7 @@ Run on 2026-12-21 with JDK 17 and Rust 1.96.1:
 | `cargo fmt --all -- --check` | pass |
 | `cargo clippy --locked --workspace --all-targets --exclude entangle-inference -- -D warnings` | pass |
 | `cargo test --locked --workspace --exclude entangle-inference` | pass: 64 entangle-core + 93 entangle-android + 5 + 5 integration tests, 0 failed |
-| `./gradlew :app:compileDebugKotlin :app:ktlintCheck :app:testDebugUnitTest` | pass: 118 unit tests, 0 failed |
+| `./gradlew :app:compileDebugKotlin :app:ktlintCheck :app:testDebugUnitTest` | pass: 123 unit tests, 0 failed |
 | `./gradlew :app:lintDebug` | pass: 0 errors, 70 warnings, 0 hints (was 74 warnings + 5 hints) |
 | `./gradlew :app:compileDebugAndroidTestKotlin` | pass |
 | `./gradlew :app:checkReleaseApkSize -PrustAbis=arm64-v8a` | pass: arm64 release APK 91,505,158 bytes (< 100 MB) |
@@ -154,11 +160,11 @@ positive: the continuation is enqueued through `.fold(...).enqueue()`),
 ## Change report
 
 - **Completed and verified:** 12 findings fully (A-04, A-06, U-01, U-05, U-06,
-  U-09, C-01, C-02, C-03, R-02, D-01, D-02) and 3 partially (A-02, A-05, U-02).
+  U-09, C-01, C-02, C-03, R-02, D-01, D-02) and 4 partially (A-01, A-02, A-05,
+  U-02).
 - **Remaining:** the findings listed above, in priority order A-01 (ViewModel
   split), U-02 (string resources), A-03/D-03 (startup measurement and baseline
-  profile), U-03/U-04 (accessibility), R-01/R-03 (device-scaled SQLite and
-  relevance weights).
+  profile), R-01/R-03 (device-scaled SQLite and relevance weights).
 - **Blockers:** no benchmark library or exported candidate set is available, so
   retrieval relevance cannot be re-evaluated; macrobenchmark and thermal/memory
   profiling need a benchmark harness; multi-window UI checks need an emulator
