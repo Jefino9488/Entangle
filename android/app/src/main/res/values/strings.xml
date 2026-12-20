@@ -159,6 +159,15 @@
     <string name="common_on">on</string>
     <string name="common_off">off</string>
 
+    <!-- Home actions -->
+    <string name="home_organize">Organize</string>
+    <string name="home_categorize_hint">Categorize automatically via Google Books &amp; Open Library</string>
+    <string name="home_sync_folders">Sync folders</string>
+    <string name="home_add_folder">Add folder</string>
+    <string name="home_import_book">Import book</string>
+    <string name="cd_scan_folders">Scan book folders</string>
+    <string name="cd_import_books">Import books</string>
+
     <!-- Notices -->
     <string name="lookup_open_text_view">Open Text view to look up words on this Android version.</string>
     <string name="lookup_hold_word">Hold directly on a printed word. Scanned pages need selectable text.</string>

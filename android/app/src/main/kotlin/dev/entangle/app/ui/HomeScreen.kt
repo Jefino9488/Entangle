@@ -979,7 +979,7 @@ internal fun HomeScreen(
                                                     )
                                                     Text(
                                                         state.organizeStatus
-                                                            ?: "Categorize automatically via Google Books & Open Library",
+                                                            ?: stringResource(R.string.home_categorize_hint),
                                                         style = MaterialTheme.typography.bodySmall,
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                         maxLines = 2,
@@ -988,7 +988,7 @@ internal fun HomeScreen(
                                                 }
                                                 if (!state.organizingLibrary) {
                                                     FilledTonalActionChip(
-                                                        label = "Organize",
+                                                        label = stringResource(R.string.home_organize),
                                                         onClick = {
                                                             haptics.tap()
                                                             viewModel.autoOrganizeLibrary(forceRetry = false)
@@ -1130,33 +1130,33 @@ internal fun HomeActionsFab(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 HomeFabMenuAction(
-                    label = "Sync folders",
+                    label = stringResource(R.string.home_sync_folders),
                     enabled = canSync,
                     tag = "rescanFoldersButton",
                     staggerIndex = 3,
                     onClick = onSync,
-                ) { Icon(Icons.Default.Refresh, "Scan book folders", modifier = Modifier.size(18.dp)) }
+                ) { Icon(Icons.Default.Refresh, stringResource(R.string.cd_scan_folders), modifier = Modifier.size(18.dp)) }
                 HomeFabMenuAction(
-                    label = "Add folder",
+                    label = stringResource(R.string.home_add_folder),
                     enabled = canAddFolder,
                     tag = "addBookFolder",
                     staggerIndex = 2,
                     onClick = onAddFolder,
                 ) { FolderAddIcon(tint = LocalContentColor.current) }
                 HomeFabMenuAction(
-                    label = "Google Drive",
+                    label = stringResource(R.string.drive_title),
                     enabled = true,
                     tag = "libraryDrive",
                     staggerIndex = 1,
                     onClick = onDrive,
-                ) { Image(painterResource(R.drawable.ic_google_drive), "Google Drive", Modifier.size(20.dp)) }
+                ) { Image(painterResource(R.drawable.ic_google_drive), stringResource(R.string.drive_title), Modifier.size(20.dp)) }
                 HomeFabMenuAction(
-                    label = "Import book",
+                    label = stringResource(R.string.home_import_book),
                     enabled = canImport,
                     tag = "importDocument",
                     staggerIndex = 0,
                     onClick = onImport,
-                ) { Icon(Icons.Default.Add, "Import books", modifier = Modifier.size(20.dp)) }
+                ) { Icon(Icons.Default.Add, stringResource(R.string.cd_import_books), modifier = Modifier.size(20.dp)) }
             }
         }
         ToggleFloatingActionButton(
