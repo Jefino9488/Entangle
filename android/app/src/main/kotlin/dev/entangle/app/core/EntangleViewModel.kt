@@ -87,6 +87,7 @@ import dev.entangle.app.tts.SpeechEngineKind
 import dev.entangle.app.tts.TtsModelManager
 import dev.entangle.app.tts.TtsModelManagerState
 import dev.entangle.app.tts.TtsModelVariant
+import dev.entangle.app.tts.TtsSettingsPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -2628,22 +2629,15 @@ class EntangleViewModel(
     }
 
     fun setTtsEnginePreference(preference: String) {
-        updateReadingSettings(mutableState.value.readingSettings.copy(ttsEnginePreference = preference))
+        updateReadingSettings(TtsSettingsPolicy.withEnginePreference(mutableState.value.readingSettings, preference))
     }
 
     fun setTtsNarrationProfile(profile: NarrationProfile) {
-        updateReadingSettings(mutableState.value.readingSettings.copy(ttsNarrationProfile = profile.id))
+        updateReadingSettings(TtsSettingsPolicy.withNarrationProfile(mutableState.value.readingSettings, profile))
     }
 
     fun toggleTtsNarrationProfile() {
-        val current = NarrationProfile.fromId(mutableState.value.readingSettings.ttsNarrationProfile)
-        val next =
-            if (current == NarrationProfile.NATURAL_READING) {
-                NarrationProfile.AUDIOBOOK_READING
-            } else {
-                NarrationProfile.NATURAL_READING
-            }
-        setTtsNarrationProfile(next)
+        updateReadingSettings(TtsSettingsPolicy.toggledNarrationProfile(mutableState.value.readingSettings))
     }
 
     fun setTtsVoice(
@@ -2651,41 +2645,17 @@ class EntangleViewModel(
         voiceId: String,
     ) {
         val current = mutableState.value.readingSettings
-        val modelState = mutableState.value.ttsModels
-        val engineInstalled = modelState.installedForKind(engineKind, current.ttsAllowKokoroCpuAdvanced) != null
-        val updated =
-            when (engineKind) {
-                SpeechEngineKind.PHONON_31M ->
-                    current.copy(
-                        ttsPhononVoiceId = voiceId,
-                        ttsEnginePreference =
-                            if (engineInstalled) {
-                                SpeechEngineKind.PHONON_31M.id
-                            } else {
-                                current.ttsEnginePreference
-                            },
-                    )
-                SpeechEngineKind.KOKORO_82M ->
-                    current.copy(
-                        ttsKokoroVoiceId = voiceId,
-                        ttsEnginePreference =
-                            if (engineInstalled) {
-                                SpeechEngineKind.KOKORO_82M.id
-                            } else {
-                                current.ttsEnginePreference
-                            },
-                    )
-                SpeechEngineKind.SYSTEM -> current
-            }
-        updateReadingSettings(updated)
+        val engineInstalled =
+            mutableState.value.ttsModels.installedForKind(engineKind, current.ttsAllowKokoroCpuAdvanced) != null
+        updateReadingSettings(TtsSettingsPolicy.withVoice(current, engineKind, voiceId, engineInstalled))
     }
 
     fun setTtsSpeed(speed: Float) {
-        updateReadingSettings(mutableState.value.readingSettings.copy(ttsSpeed = speed.coerceIn(ReadingSettings.TTS_SPEED_RANGE)))
+        updateReadingSettings(TtsSettingsPolicy.withSpeed(mutableState.value.readingSettings, speed))
     }
 
     fun setAllowKokoroCpuAdvanced(enabled: Boolean) {
-        updateReadingSettings(mutableState.value.readingSettings.copy(ttsAllowKokoroCpuAdvanced = enabled))
+        updateReadingSettings(TtsSettingsPolicy.withKokoroCpuAdvanced(mutableState.value.readingSettings, enabled))
     }
 
     fun downloadTtsModel(variant: TtsModelVariant) {
