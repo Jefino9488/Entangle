@@ -73,7 +73,9 @@ import dev.entangle.app.core.EntangleViewModel
 import dev.entangle.app.data.UserProfileStatsStore
 import dev.entangle.app.diagnostics.DebugDiagnosticsSettingsSection
 import dev.entangle.app.domain.ReadingSettings
+import dev.entangle.app.domain.formatBinarySize
 import dev.entangle.app.telemetry.TelemetrySchema
+import dev.entangle.app.tts.TtsModelVariant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -705,7 +707,7 @@ internal fun SettingsScreen(
                             "Kokoro · ${settings.ttsKokoroVoiceId}"
                         phononReady ->
                             "Phonon · ${settings.ttsPhononVoiceId.replaceFirstChar { it.uppercase() }}"
-                        else -> "Freya voice pack (~87 MB)"
+                        else -> "Freya voice pack (~${formatBinarySize(TtsModelVariant.PHONON_31M_CPU.sizeBytes)})"
                     }
                 SettingsRow(
                     icon = Icons.Default.Info,
@@ -789,13 +791,14 @@ internal fun SettingsScreen(
 
         item {
             val cloud = state.cloudSettings
-            val pdfMb = state.localPdfCacheBytes / (1024.0 * 1024.0)
             val streamText = if (cloud.remotePdfStreamingEnabled) "on" else "off"
             SettingsGroup("DRIVE & STORAGE") {
                 SettingsRow(
                     icon = Icons.Default.Build,
                     title = "Storage & offline reading",
-                    subtitle = "${"%.1f".format(pdfMb)} MB cached · Budget ${cloud.cacheBudget.label} · Streaming $streamText",
+                    subtitle = "${formatBinarySize(
+                        state.localPdfCacheBytes,
+                    )} cached · Budget ${cloud.cacheBudget.label} · Streaming $streamText",
                     onClick = {
                         haptics.tap()
                         activeSheet = "cloudLifecycle"
@@ -829,11 +832,10 @@ internal fun SettingsScreen(
 
         item {
             SettingsGroup("STORAGE & CACHE") {
-                val mb = state.cacheBytes / (1024.0 * 1024.0)
                 SettingsRow(
                     icon = Icons.Default.Delete,
                     title = "Clear Cache",
-                    subtitle = cacheNotice ?: "Temporary Cache · ${"%.1f".format(mb)} MB",
+                    subtitle = cacheNotice ?: "Temporary Cache · ${formatBinarySize(state.cacheBytes)}",
                     onClick = {
                         haptics.confirm()
                         viewModel.clearAppCache()

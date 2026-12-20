@@ -2,6 +2,7 @@ package dev.entangle.app.features.discover
 
 import android.net.Uri
 import androidx.core.net.toUri
+import dev.entangle.app.domain.formatBinarySize
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -139,7 +140,7 @@ internal fun archiveFiles(
         path.split('/').forEach { uri.appendPath(it) }
         val sizeBytes = file.optLong("size", 0)
         val sizeLabel =
-            if (sizeBytes > 0) " · %.1f MB".format(sizeBytes / 1_000_000.0) else ""
+            if (sizeBytes > 0) " · ${formatBinarySize(sizeBytes)}" else ""
         result.putIfAbsent(
             ext,
             CatalogueFile(

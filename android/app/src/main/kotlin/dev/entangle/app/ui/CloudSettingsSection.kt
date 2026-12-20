@@ -45,6 +45,7 @@ import dev.entangle.app.core.AppState
 import dev.entangle.app.core.EntangleViewModel
 import dev.entangle.app.domain.CacheBudgetOption
 import dev.entangle.app.domain.CloudSettingsSummary
+import dev.entangle.app.domain.formatBinarySize
 
 @Composable
 internal fun DriveHeading() {
@@ -194,8 +195,8 @@ internal fun CloudLifecycleSheet(
         ) {
             Text("Storage & offline reading", style = MaterialTheme.typography.titleLarge)
             val pins = state.offlinePins.size
-            Text("${formatStorage(state.localPdfCacheBytes)} of originals and cached PDF data · $pins pinned")
-            Text("${formatStorage(state.libraryIndexBytes)} of library data", style = MaterialTheme.typography.bodySmall)
+            Text("${formatBinarySize(state.localPdfCacheBytes)} of originals and cached PDF data · $pins pinned")
+            Text("${formatBinarySize(state.libraryIndexBytes)} of library data", style = MaterialTheme.typography.bodySmall)
             Text("Drive cache budget", style = MaterialTheme.typography.titleSmall)
             CacheBudgetOption.entries.forEach { budget ->
                 FilterChip(
@@ -316,5 +317,3 @@ internal fun RecoveryFileSheet(
         }
     }
 }
-
-private fun formatStorage(bytes: Long): String = "%.1f MB".format(bytes / 1_000_000.0)

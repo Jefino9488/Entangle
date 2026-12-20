@@ -39,6 +39,7 @@ import dev.entangle.app.core.AppState
 import dev.entangle.app.core.EntangleViewModel
 import dev.entangle.app.domain.ReadingSettings
 import dev.entangle.app.domain.TtsState
+import dev.entangle.app.domain.formatBinarySize
 import dev.entangle.app.tts.KOKORO_VOICES
 import dev.entangle.app.tts.NarrationProfile
 import dev.entangle.app.tts.PHONON_VOICES
@@ -219,7 +220,10 @@ internal fun TtsSettingsSheet(
                 SpeechEngineKind.PHONON_31M -> {
                     TtsPackCard(
                         title = "Phonon · Standard voices",
-                        subtitle = "~87 MB download · English (Freya, Claire, Lukas, Sofia, Lucas)",
+                        subtitle =
+                            "~${formatBinarySize(
+                                TtsModelVariant.PHONON_31M_CPU.sizeBytes,
+                            )} download · English (Freya, Claire, Lukas, Sofia, Lucas)",
                         installed = phononInstalled != null,
                         downloadProgress = modelState.activeDownload?.takeIf { it.variant == TtsModelVariant.PHONON_31M_CPU },
                         busy = modelState.busyVariant != null,
@@ -266,7 +270,7 @@ internal fun TtsSettingsSheet(
                         title = "Kokoro · Expressive voices",
                         subtitle =
                             listOfNotNull(
-                                "~281 MB download · US & UK English voices",
+                                "~${formatBinarySize(TtsModelVariant.KOKORO_82M_GPU.sizeBytes)} download · US & UK English voices",
                                 gpuProbeNote,
                             ).joinToString("\n"),
                         installed = kokoroGpuInstalled != null,
@@ -487,10 +491,10 @@ private fun TtsPackCard(
             Text(title, style = MaterialTheme.typography.titleSmall)
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (downloadProgress != null) {
-                val dlMb = downloadProgress.downloadedBytes / (1024.0 * 1024.0)
-                val totalMb = downloadProgress.totalBytes / (1024.0 * 1024.0)
                 Text(
-                    "${downloadProgress.phase} · ${"%.1f".format(dlMb)} / ${"%.1f".format(totalMb)} MB",
+                    "${downloadProgress.phase} · ${formatBinarySize(
+                        downloadProgress.downloadedBytes,
+                    )} / ${formatBinarySize(downloadProgress.totalBytes)}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
                 )

@@ -48,6 +48,7 @@ import dev.entangle.app.domain.ScoreBreakdown
 import dev.entangle.app.domain.SourceLocation
 import dev.entangle.app.domain.SourcePassage
 import dev.entangle.app.domain.TerminologyMapping
+import dev.entangle.app.domain.formatBinarySize
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -996,7 +997,9 @@ class LocalLibraryRepository internal constructor(
                             val count = input.read(bytes)
                             if (count < 0) break
                             total += count
-                            require(total <= 512L * 1024 * 1024) { "Choose a quantized GGUF below 512 MB for this device's memory budget." }
+                            require(total <= 512L * 1024 * 1024) {
+                                "Choose a quantized GGUF below ${formatBinarySize(512L * 1024 * 1024)} for this device's memory budget."
+                            }
                             output.write(bytes, 0, count)
                         }
                     }

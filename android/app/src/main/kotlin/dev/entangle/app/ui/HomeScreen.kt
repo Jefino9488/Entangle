@@ -114,6 +114,7 @@ import dev.entangle.app.data.DocumentCoverCache
 import dev.entangle.app.data.loadDocumentPreview
 import dev.entangle.app.domain.LibraryCategory
 import dev.entangle.app.domain.LibraryDocument
+import dev.entangle.app.domain.formatBinarySize
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -1308,7 +1309,7 @@ private fun PortraitBookCard(
                     .substringAfterLast('/')
                     .uppercase()
                     .take(4),
-                if (book.fileSizeBytes > 0) "%.1f MB".format(book.fileSizeBytes / 1_000_000.0) else null,
+                if (book.fileSizeBytes > 0) formatBinarySize(book.fileSizeBytes) else null,
             ).joinToString(" · "),
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1451,7 +1452,7 @@ private fun PlayBooksListRow(
             .substringAfterLast('/')
             .uppercase()
             .take(5)
-    val sizeLabel = if (book.fileSizeBytes > 0) "%.1f MB".format(book.fileSizeBytes / 1_000_000.0) else null
+    val sizeLabel = if (book.fileSizeBytes > 0) formatBinarySize(book.fileSizeBytes) else null
     val progressLabel =
         when {
             book.ingestionState == "failed" -> "Needs attention"
@@ -1539,7 +1540,7 @@ private fun CollectionCard(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val scale = rememberExpressivePressScale(interactionSource, pressedScale = 0.98f)
-    val totalMb = books.sumOf { it.fileSizeBytes } / 1_000_000.0
+    val totalBytes = books.sumOf { it.fileSizeBytes }
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -1573,7 +1574,7 @@ private fun CollectionCard(
                     if (books.isEmpty()) {
                         "No books yet"
                     } else {
-                        val sizePart = if (totalMb >= 0.1) " · %.1f MB".format(totalMb) else ""
+                        val sizePart = if (totalBytes >= 100_000) " · ${formatBinarySize(totalBytes)}" else ""
                         "${books.size} ${if (books.size == 1) "book" else "books"}$sizePart"
                     },
                     style = MaterialTheme.typography.bodySmall,
