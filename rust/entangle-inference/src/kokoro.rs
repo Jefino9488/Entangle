@@ -4,12 +4,14 @@ use crate::embedding::EmbeddingError;
 use crate::ort_runtime::shared_ort_environment;
 use misaki_rs::fallback::{Fallback, FallbackError};
 use misaki_rs::{Language, MToken, G2P};
+use ort::ep;
 use ort::session::Session;
 use ort::value::TensorRef;
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::Read;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
@@ -468,6 +470,30 @@ pub fn blend_style_vectors(
     out
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KokoroEpMode {
+    Cpu,
+    CpuLowMem,
+    Xnnpack,
+    Nnapi,
+}
+
+impl KokoroEpMode {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "cpu_lowmem" | "lowmem" => Self::CpuLowMem,
+            "xnnpack" => Self::Xnnpack,
+            "nnapi" => Self::Nnapi,
+            _ => Self::Cpu,
+        }
+    }
+}
+
+pub fn warmup_g2p(is_british: bool) {
+    let g2p = if is_british { g2p_gb() } else { g2p_us() };
+    let _ = g2p.g2p("Warmup.");
+}
+
 pub struct KokoroSession {
     session: Mutex<Session>,
     vocab: KokoroVocab,
@@ -477,11 +503,26 @@ pub struct KokoroSession {
     speed_name: String,
     waveform_output_name: String,
     pred_dur_output_name: Option<String>,
+    max_chunk_tokens: usize,
 }
 
 impl KokoroSession {
     /// Load `model_quantized.onnx` (or `model.onnx` fallback), `tokenizer.json`, and `voices/*.bin` from `bundle_dir`.
     pub fn load(bundle_dir: &Path, threads: usize) -> Result<Self, KokoroError> {
+        Self::load_with_options(
+            bundle_dir,
+            threads,
+            KokoroEpMode::Xnnpack,
+            MAX_SAFE_CHUNK_TOKENS,
+        )
+    }
+
+    pub fn load_with_options(
+        bundle_dir: &Path,
+        threads: usize,
+        ep_mode: KokoroEpMode,
+        max_chunk_tokens: usize,
+    ) -> Result<Self, KokoroError> {
         if !bundle_dir.is_dir() {
             return Err(KokoroError::InvalidBundle(format!(
                 "missing bundle directory {}",
@@ -499,15 +540,50 @@ impl KokoroSession {
             ));
         }
 
+        let n_threads = threads.clamp(1, 6);
         let env = shared_ort_environment().map_err(KokoroError::Runtime)?;
-        let session = Session::builder(&env)
-            .map_err(|e| KokoroError::Runtime(e.to_string()))?
-            .with_intra_threads(threads.clamp(1, 6))
-            .map_err(|e| KokoroError::Runtime(e.to_string()))?
-            .commit_from_file(&model_path)
-            .map_err(|e| {
-                KokoroError::Runtime(format!("failed loading {}: {e}", model_path.display()))
-            })?;
+        let builder = Session::builder(&env).map_err(|e| KokoroError::Runtime(e.to_string()))?;
+        let mut builder = match ep_mode {
+            KokoroEpMode::Cpu => builder
+                .with_intra_threads(n_threads)
+                .map_err(|e| KokoroError::Runtime(e.to_string()))?,
+            KokoroEpMode::CpuLowMem => builder
+                .with_intra_threads(n_threads)
+                .map_err(|e| KokoroError::Runtime(e.to_string()))?
+                .with_memory_pattern(false)
+                .map_err(|e| KokoroError::Runtime(e.to_string()))?
+                .with_config_entry("session.memory.enable_arena_shrinkage", "cpu:0")
+                .map_err(|e| KokoroError::Runtime(e.to_string()))?,
+            KokoroEpMode::Xnnpack => {
+                let nz = NonZeroUsize::new(n_threads).unwrap_or(NonZeroUsize::MIN);
+                builder
+                    .with_intra_op_spinning(false)
+                    .map_err(|e| KokoroError::Runtime(e.to_string()))?
+                    .with_intra_threads(1)
+                    .map_err(|e| KokoroError::Runtime(e.to_string()))?
+                    .with_memory_pattern(false)
+                    .map_err(|e| KokoroError::Runtime(e.to_string()))?
+                    .with_config_entry("session.memory.enable_arena_shrinkage", "cpu:0")
+                    .map_err(|e| KokoroError::Runtime(e.to_string()))?
+                    .with_execution_providers([ep::XNNPACK::default()
+                        .with_intra_op_num_threads(nz)
+                        .build()])
+                    .map_err(|e| KokoroError::Runtime(e.to_string()))?
+            }
+            KokoroEpMode::Nnapi => builder
+                .with_intra_threads(n_threads)
+                .map_err(|e| KokoroError::Runtime(e.to_string()))?
+                .with_memory_pattern(false)
+                .map_err(|e| KokoroError::Runtime(e.to_string()))?
+                .with_execution_providers([ep::NNAPI::default()
+                    .with_fp16(true)
+                    .with_disable_cpu(true)
+                    .build()])
+                .map_err(|e| KokoroError::Runtime(e.to_string()))?,
+        };
+        let session = builder.commit_from_file(&model_path).map_err(|e| {
+            KokoroError::Runtime(format!("failed loading {}: {e}", model_path.display()))
+        })?;
 
         let input_names: Vec<String> = session
             .inputs()
@@ -547,6 +623,7 @@ impl KokoroSession {
             speed_name,
             waveform_output_name,
             pred_dur_output_name,
+            max_chunk_tokens: max_chunk_tokens.clamp(60, MAX_PHONEME_TOKENS),
         })
     }
 
@@ -602,7 +679,7 @@ impl KokoroSession {
             &tokens,
             &token_spans,
             &self.vocab,
-            MAX_SAFE_CHUNK_TOKENS,
+            self.max_chunk_tokens,
         );
 
         let started = Instant::now();

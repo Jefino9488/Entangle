@@ -49,7 +49,7 @@ pub fn prepare_speech_analysis(text: String) -> PreparedSpeechAnalysisRecord {
     }
 }
 
-use entangle_inference::kokoro::{KokoroError, KokoroSession};
+use entangle_inference::kokoro::{warmup_g2p, KokoroEpMode, KokoroError, KokoroSession};
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
@@ -97,6 +97,8 @@ pub struct KokoroSynthOutputRecord {
 struct CachedKokoro {
     bundle_dir: PathBuf,
     threads: usize,
+    ep_mode: KokoroEpMode,
+    max_chunk_tokens: usize,
     session: KokoroSession,
 }
 
@@ -106,24 +108,47 @@ fn kokoro_cache() -> &'static Mutex<Option<CachedKokoro>> {
 }
 
 #[uniffi::export]
+pub fn kokoro_onnx_warmup_g2p(is_british: bool) {
+    warmup_g2p(is_british);
+}
+
+#[uniffi::export]
 pub fn kokoro_onnx_initialize(
     bundle_dir: String,
     threads: u32,
 ) -> Result<Vec<KokoroVoiceRecord>, KokoroRuntimeError> {
+    kokoro_onnx_initialize_tuned(bundle_dir, threads, "xnnpack".into(), 460)
+}
+
+#[uniffi::export]
+pub fn kokoro_onnx_initialize_tuned(
+    bundle_dir: String,
+    threads: u32,
+    ep_mode: String,
+    max_chunk_tokens: u32,
+) -> Result<Vec<KokoroVoiceRecord>, KokoroRuntimeError> {
     let dir = PathBuf::from(bundle_dir);
     let clamped_threads = (threads as usize).clamp(1, 6);
+    let parsed_ep = KokoroEpMode::parse(&ep_mode);
+    let chunk_budget = (max_chunk_tokens as usize).clamp(60, 510);
     let mut guard = kokoro_cache().lock().map_err(|_| KokoroRuntimeError::Tts {
         detail: "Kokoro session lock poisoned".into(),
     })?;
-    let reuse = guard
-        .as_ref()
-        .is_some_and(|c| c.bundle_dir == dir && c.threads == clamped_threads);
+    let reuse = guard.as_ref().is_some_and(|c| {
+        c.bundle_dir == dir
+            && c.threads == clamped_threads
+            && c.ep_mode == parsed_ep
+            && c.max_chunk_tokens == chunk_budget
+    });
     if !reuse {
         *guard = None;
-        let session = KokoroSession::load(&dir, clamped_threads)?;
+        let session =
+            KokoroSession::load_with_options(&dir, clamped_threads, parsed_ep, chunk_budget)?;
         *guard = Some(CachedKokoro {
             bundle_dir: dir,
             threads: clamped_threads,
+            ep_mode: parsed_ep,
+            max_chunk_tokens: chunk_budget,
             session,
         });
     }
