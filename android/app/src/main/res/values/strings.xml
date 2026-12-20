@@ -159,6 +159,40 @@
     <string name="common_on">on</string>
     <string name="common_off">off</string>
 
+    <!-- Knowledge graph -->
+    <string name="knowledge_search_concepts">Search concepts</string>
+    <string name="knowledge_import_hint">Import and index a book to explore its concepts.</string>
+    <string name="knowledge_connected_concepts">%1$d connected concepts</string>
+    <string name="knowledge_no_matches">No indexed concepts match this search.</string>
+    <string name="knowledge_linked_concepts">Linked concepts · %1$s</string>
+    <string name="knowledge_connections">Connections</string>
+    <string name="knowledge_find_path">Find a path</string>
+    <string name="knowledge_semantic_only">Semantic only</string>
+    <string name="knowledge_all_relationships">All relationships</string>
+    <string name="knowledge_hops">Hops: %1$d</string>
+    <string name="knowledge_all_origins">All origins</string>
+    <string name="knowledge_indexed">Indexed</string>
+    <string name="knowledge_source_relationships">Source relationships</string>
+    <string name="knowledge_reader_saved">Reader saved</string>
+    <string name="knowledge_concept_missing">This concept is no longer in the library.</string>
+    <string name="knowledge_no_filtered_connections">No connections match these filters.</string>
+    <string name="knowledge_truncated">Showing the strongest nearby connections.</string>
+    <string name="knowledge_search_second">Search for a second concept</string>
+    <string name="knowledge_no_path">No path connects these concepts with the current relationship filter.</string>
+    <string name="knowledge_no_other_concepts">No other concepts match this search.</string>
+    <string name="knowledge_back">Back to connections</string>
+    <string name="knowledge_no_source_passages">No source passages are available for this relationship.</string>
+    <string name="knowledge_source_of_interpretation">Source of interpretation · %1$s</string>
+    <string name="knowledge_remove_saved">Remove saved relationship</string>
+    <string name="knowledge_first_page">First page</string>
+    <string name="knowledge_more_sources">More sources</string>
+    <string name="knowledge_remove_title">Remove your saved relationship?</string>
+    <string name="knowledge_conflict">Possible conflict in source interpretations</string>
+    <string name="knowledge_view_evidence">View evidence (%1$d)</string>
+    <string name="knowledge_read_in_book">Read in book</string>
+    <string name="knowledge_load_failed">Could not load library connections.</string>
+    <string name="action_delete">Delete</string>
+
     <!-- Onboarding -->
     <string name="onboarding_welcome_title">Welcome to Entangle</string>
     <string name="onboarding_welcome_body">Your books, connected. Read your sources and discover related passages across your library.</string>
