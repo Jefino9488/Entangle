@@ -660,7 +660,8 @@ class LocalLibraryRepository internal constructor(
 
     fun optionalModelBytes(): Long =
         directoryBytes(File(context.noBackupFilesDir, "models")) +
-            directoryBytes(File(context.noBackupFilesDir, "knowledge/library.semantic-models"))
+            directoryBytes(File(context.noBackupFilesDir, "knowledge/library.semantic-models")) +
+            directoryBytes(File(context.noBackupFilesDir, "tts_models"))
 
     suspend fun loadCoverThumbnail(document: LibraryDocument): Bitmap? =
         withContext(Dispatchers.IO) {

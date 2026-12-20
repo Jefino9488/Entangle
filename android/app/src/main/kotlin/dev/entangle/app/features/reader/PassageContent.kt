@@ -31,7 +31,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +50,8 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
@@ -109,6 +113,9 @@ internal fun PassageContent(
     settings: ReadingSettings = ReadingSettings(),
     isTtsActive: Boolean = false,
     onSpeakPassage: ((String) -> Unit)? = null,
+    activeWordRange: TextRange? = null,
+    onListenFromSelection: ((String, Int) -> Unit)? = null,
+    onActiveWordY: ((Float) -> Unit)? = null,
 ) {
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val lookup by rememberUpdatedState(onWord)
@@ -121,6 +128,8 @@ internal fun PassageContent(
     var annotationKind by rememberSaveable(passage.id) { mutableStateOf<String?>(null) }
     var copiedNotice by remember(passage.id, selectionStart, selectionEnd) { mutableStateOf(false) }
 
+    val ttsWordBg = MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+    val ttsWordFg = MaterialTheme.colorScheme.onPrimaryContainer
     val text =
         buildAnnotatedString {
             append(passage.text)
@@ -134,14 +143,30 @@ internal fun PassageContent(
                     start = passage.text.indexOf(annotation.quote, start + annotation.quote.length)
                 }
             }
+            if (isTtsActive && activeWordRange != null) {
+                val wordStart = activeWordRange.start.coerceIn(0, passage.text.length)
+                val wordEnd = activeWordRange.end.coerceIn(wordStart, passage.text.length)
+                if (wordEnd > wordStart) {
+                    addStyle(SpanStyle(background = ttsWordBg, color = ttsWordFg), wordStart, wordEnd)
+                }
+            }
         }
     val selection = TextRange(selectionStart.coerceIn(0, text.length), selectionEnd.coerceIn(0, text.length))
     val quote = if (selection.collapsed) passage.text else passage.text.substring(selection.min, selection.max)
+    var topInColumn by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(isTtsActive, activeWordRange, layout) {
+        val textLayout = layout ?: return@LaunchedEffect
+        if (!isTtsActive || activeWordRange == null || passage.text.isEmpty()) return@LaunchedEffect
+        val offset = activeWordRange.start.coerceIn(0, passage.text.lastIndex)
+        val box = textLayout.getBoundingBox(offset)
+        onActiveWordY?.invoke(topInColumn + box.top)
+    }
 
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = if (isTtsActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f) else Color.Transparent,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().onGloballyPositioned { topInColumn = it.positionInParent().y },
     ) {
         Column(
             Modifier.padding(vertical = if (isTtsActive) 6.dp else 0.dp, horizontal = if (isTtsActive) 8.dp else 0.dp),
@@ -316,6 +341,14 @@ internal fun PassageContent(
                                         onSpeakPassage(passage.id)
                                     },
                                 ) { Text("Speak") }
+                            }
+                            if (onListenFromSelection != null && !selection.collapsed) {
+                                TextButton(
+                                    onClick = {
+                                        haptics.tap()
+                                        onListenFromSelection(passage.id, selection.min)
+                                    },
+                                ) { Text("Listen here") }
                             }
                             TextButton(
                                 onClick = {

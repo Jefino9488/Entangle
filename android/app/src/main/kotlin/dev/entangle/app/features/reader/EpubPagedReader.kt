@@ -180,10 +180,13 @@ internal fun EpubPagedReader(
     navigationCommand: EpubNavigationCommand? = null,
     searchRequest: EpubSearchRequest? = null,
     clearSelectionSeq: Long = 0L,
+    activeTtsSnippet: String? = null,
+    activeTtsPassageAnchor: String? = null,
     onPageChanged: (Int) -> Unit,
     onPageStateChanged: (page: Int, totalPages: Int) -> Unit = { _, _ -> },
     onChapterPagesChanged: (Map<String, Int>) -> Unit = {},
     onAdjacentPagesChanged: (prevSnippet: String, nextSnippet: String) -> Unit = { _, _ -> },
+    onVisibleTextChanged: (String) -> Unit = {},
     onSelectionChanged: (EpubSelectionInfo?) -> Unit = {},
     onAnnotationClicked: (String) -> Unit = {},
     onSearchResults: (List<EpubSearchHit>) -> Unit = {},
@@ -204,6 +207,7 @@ internal fun EpubPagedReader(
     val latestOnPageStateChanged by rememberUpdatedState(onPageStateChanged)
     val latestOnChapterPagesChanged by rememberUpdatedState(onChapterPagesChanged)
     val latestOnAdjacentPagesChanged by rememberUpdatedState(onAdjacentPagesChanged)
+    val latestOnVisibleTextChanged by rememberUpdatedState(onVisibleTextChanged)
     val latestOnSelectionChanged by rememberUpdatedState(onSelectionChanged)
     val latestOnAnnotationClicked by rememberUpdatedState(onAnnotationClicked)
     val latestOnSearchResults by rememberUpdatedState(onSearchResults)
@@ -296,6 +300,16 @@ internal fun EpubPagedReader(
         if (!sessionReady || !pageLoaded || clearSelectionSeq == lastClearSelSeq) return@LaunchedEffect
         lastClearSelSeq = clearSelectionSeq
         web.evaluateJavascript("window.getSelection && window.getSelection().removeAllRanges();", null)
+    }
+
+    LaunchedEffect(sessionReady, pageLoaded, webView, activeTtsPassageAnchor, activeTtsSnippet) {
+        val web = webView ?: return@LaunchedEffect
+        if (!sessionReady || !pageLoaded) return@LaunchedEffect
+        web.evaluateJavascript(
+            "window.__entangleSetTtsHighlight && window.__entangleSetTtsHighlight(" +
+                "${JSONObject.quote(activeTtsPassageAnchor ?: "")}, ${JSONObject.quote(activeTtsSnippet ?: "")});",
+            null,
+        )
     }
 
     // External page/TOC navigation commands.
@@ -429,6 +443,11 @@ internal fun EpubPagedReader(
                                         nextText: String,
                                     ) {
                                         post { latestOnAdjacentPagesChanged(prevText, nextText) }
+                                    }
+
+                                    @JavascriptInterface
+                                    fun onVisiblePageText(text: String) {
+                                        post { latestOnVisibleTextChanged(text) }
                                     }
 
                                     @JavascriptInterface
@@ -643,6 +662,8 @@ private fun buildEpubCssRules(
       border-radius: 4px;
       white-space: pre-wrap;
     }
+    #entangle-content mark.entangle-tts-hl { background-color: rgba(103, 80, 164, 0.28) !important; border-radius: 3px; }
+    #entangle-content .entangle-tts-block { background-color: rgba(103, 80, 164, 0.14) !important; border-radius: 6px; }
     #entangle-content a { color: $accentHex !important; text-decoration: underline; }
     #entangle-content hr { border: none; border-top: 1px solid rgba(128,128,128,0.28); margin: 1.5em 0; }
     """.trimIndent()
@@ -667,7 +688,7 @@ private fun buildEpubPagerScript(
       var startX = null, startY = null, suppressClickUntil = 0, settled = false;
       var pendingPage = null, pendingAnchor = null;
       var chapterAnchors = [], cachedHighlights = [];
-      var selTimer = null, adjTimer = null;
+      var selTimer = null, adjTimer = null, lastTtsBlockIdx = -1;
 
       function viewport(){ return document.getElementById('entangle-viewport'); }
       function content(){ return document.getElementById('entangle-content'); }
@@ -697,6 +718,7 @@ private fun buildEpubPagerScript(
         if(!animate){
           vp.scrollLeft = targetLeft;
           vp.scrollTop = 0;
+          sampleAdjacentPages();
           scheduleAdjacentPreview();
           return;
         }
@@ -741,12 +763,13 @@ private fun buildEpubPagerScript(
         clearTimeout(adjTimer);
         adjTimer = setTimeout(sampleAdjacentPages, 140);
       }
-      function sampleColumnText(colMinX, colMaxX){
+      function sampleColumnText(colMinX, colMaxX, maxLen){
+        var cap = maxLen || 320;
         var c = content();
         if(!c) return '';
         var blocks = c.querySelectorAll('p, h1, h2, h3, h4, blockquote, li');
         var out = [], totalLen = 0;
-        for(var i = 0; i < blocks.length && totalLen < 320; i++){
+        for(var i = 0; i < blocks.length && totalLen < cap; i++){
           var el = blocks[i];
           var br = el.getBoundingClientRect();
           if(br.right <= colMinX || br.left >= colMaxX) continue;
@@ -761,7 +784,7 @@ private fun buildEpubPagerScript(
           // Block spans across a column boundary: walk text nodes to grab only words in [colMinX, colMaxX).
           var w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, null, false);
           var tn, chunkWords = [];
-          while((tn = w.nextNode()) && totalLen < 320){
+          while((tn = w.nextNode()) && totalLen < cap){
             var str = tn.nodeValue || '';
             if(!str.trim()) continue;
             var re = /\S+/g, m;
@@ -771,10 +794,10 @@ private fun buildEpubPagerScript(
                 range.setStart(tn, m.index);
                 range.setEnd(tn, m.index + m[0].length);
                 var wr = range.getBoundingClientRect();
-                if(wr.width > 0 && wr.left >= colMinX && wr.right <= colMaxX + 4){
+                if(wr.width > 0 && wr.right > colMinX && wr.left < colMaxX + 4){
                   chunkWords.push(m[0]);
                   totalLen += m[0].length + 1;
-                  if(totalLen >= 320) break;
+                  if(totalLen >= cap) break;
                 }
               } catch(err) {}
             }
@@ -783,18 +806,22 @@ private fun buildEpubPagerScript(
             out.push(chunkWords.join(' '));
           }
         }
-        return out.join('\n\n').slice(0, 320);
+        return out.join('\n\n').slice(0, cap);
       }
       function sampleAdjacentPages(){
         var vp = viewport();
         if(!vp || !colStep || total <= 1){
           try { EntanglePager.onAdjacentPages('', ''); } catch(e) {}
+          var singleTxt = vp ? sampleColumnText(0, vp.clientWidth || window.innerWidth || 0, 1800) : '';
+          try { EntanglePager.onVisiblePageText(singleTxt); } catch(e) {}
           return;
         }
         var vw = vp.clientWidth || window.innerWidth || 0;
-        var prevTxt = page > 0 ? sampleColumnText(-colStep - 4, -2) : '';
-        var nextTxt = (page + 1 < total) ? sampleColumnText(vw + 2, vw + colStep + 4) : '';
+        var prevTxt = page > 0 ? sampleColumnText(-colStep - 4, -2, 320) : '';
+        var nextTxt = (page + 1 < total) ? sampleColumnText(vw + 2, vw + colStep + 4, 320) : '';
+        var curTxt = sampleColumnText(0, vw, 1800);
         try { EntanglePager.onAdjacentPages(prevTxt, nextTxt); } catch(e) {}
+        try { EntanglePager.onVisiblePageText(curTxt); } catch(e) {}
       }
       function paginate(keepRatio){
         var vp = viewport(), c = content();
@@ -994,6 +1021,130 @@ private fun buildEpubPagerScript(
         if(settled) applyHighlights(list);
         else cachedHighlights = Array.isArray(list) ? list : [];
       };
+      function normalizeTtsStr(s){
+        return (s || '')
+          .replace(/[\u2018\u2019]/g, "'")
+          .replace(/[\u201C\u201D]/g, '"')
+          .replace(/\s+/g, ' ')
+          .trim();
+      }
+      function collapseDropCapStr(s){
+        return s.replace(/\b([b-hj-z])\s+([a-z']{2,})\b/g, '${'$'}1${'$'}2');
+      }
+      function blockMatchesTts(bNorm, probe){
+        if(!probe || probe.length < 3) return false;
+        if(bNorm.indexOf(probe) >= 0) return true;
+        if(probe.length > 28 && bNorm.indexOf(probe.slice(0, 28)) >= 0) return true;
+        var dcBlock = collapseDropCapStr(bNorm);
+        var dcProbe = collapseDropCapStr(probe);
+        if(dcBlock.indexOf(dcProbe) >= 0) return true;
+        return dcProbe.length > 28 && dcBlock.indexOf(dcProbe.slice(0, 28)) >= 0;
+      }
+      window.__entangleSetTtsHighlight = function(anchorRaw, needleRaw){
+        var c = content();
+        if(!c) return;
+        var prevBlocks = c.querySelectorAll('.entangle-tts-block');
+        for(var j = 0; j < prevBlocks.length; j++){
+          prevBlocks[j].classList.remove('entangle-tts-block');
+          prevBlocks[j].style.backgroundColor = '';
+        }
+        var prev = c.querySelectorAll('mark.entangle-tts-hl');
+        for(var i = prev.length - 1; i >= 0; i--){
+          var m = prev[i], p = m.parentNode;
+          if(!p) continue;
+          while(m.firstChild) p.insertBefore(m.firstChild, m);
+          p.removeChild(m);
+          p.normalize();
+        }
+        var anchor = normalizeTtsStr(anchorRaw).toLowerCase();
+        var needle = normalizeTtsStr(needleRaw).toLowerCase();
+        if(anchor.length < 3 && needle.length < 3){
+          lastTtsBlockIdx = -1;
+          return;
+        }
+        var blocks = c.querySelectorAll('p, h1, h2, h3, h4, li, blockquote');
+        var vp = viewport();
+        var vw = vp ? vp.clientWidth : (window.innerWidth || 1);
+        var anchorProbe = anchor.slice(0, Math.min(anchor.length, 72));
+        var needleBlockProbe = needle.slice(0, Math.min(needle.length, 48));
+        function findCandidateBlock(probeStr){
+          if(!probeStr || probeStr.length < 4) return -1;
+          var bestIdx = -1, bestScore = 1e12;
+          for(var b = 0; b < blocks.length; b++){
+            var blk = blocks[b];
+            if(blk.querySelector('p, h1, h2, h3, h4, li, blockquote')) continue;
+            var bNorm = normalizeTtsStr(blk.innerText || blk.textContent || '').toLowerCase();
+            if(!blockMatchesTts(bNorm, probeStr)) continue;
+            var rect = blk.getBoundingClientRect();
+            var inView = rect.right > 2 && rect.left < vw - 2;
+            var nearLast = lastTtsBlockIdx >= 0 && b >= lastTtsBlockIdx && b <= lastTtsBlockIdx + 6;
+            var score;
+            if(nearLast && (inView || Math.abs(rect.left) < vw * 2)){
+              score = (b - lastTtsBlockIdx);
+            } else if(inView){
+              score = 1000 + Math.max(0, Math.round(rect.left));
+            } else if(lastTtsBlockIdx >= 0 && b >= lastTtsBlockIdx){
+              score = 10000 + (b - lastTtsBlockIdx);
+            } else {
+              score = 50000 + (lastTtsBlockIdx >= 0 ? Math.abs(b - lastTtsBlockIdx) : b);
+            }
+            if(score < bestScore){
+              bestScore = score;
+              bestIdx = b;
+            }
+          }
+          return bestIdx;
+        }
+        var matchedIdx = findCandidateBlock(anchorProbe);
+        if(matchedIdx < 0 && needleBlockProbe.length >= 10){
+          matchedIdx = findCandidateBlock(needleBlockProbe);
+        }
+        if(matchedIdx < 0 && needleBlockProbe.length >= 4 && anchorProbe.length === 0){
+          matchedIdx = findCandidateBlock(needleBlockProbe);
+        }
+        if(matchedIdx < 0) return;
+        lastTtsBlockIdx = matchedIdx;
+        var highlightedEl = null;
+        if(needle.length >= 3){
+          var wordProbe = needle.slice(0, Math.min(needle.length, 48));
+          var endSearchIdx = Math.min(blocks.length - 1, matchedIdx + 4);
+          for(var sb = matchedIdx; sb <= endSearchIdx && !highlightedEl; sb++){
+            var walker = document.createTreeWalker(blocks[sb], NodeFilter.SHOW_TEXT, null, false);
+            var n;
+            while((n = walker.nextNode())){
+              var rawVal = n.nodeValue || '';
+              var normVal = rawVal.replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"').toLowerCase();
+              var idx = normVal.indexOf(wordProbe);
+              if(idx < 0 && wordProbe.length >= 20){ idx = normVal.indexOf(wordProbe.slice(0, 20)); }
+              if(idx >= 0){
+                try {
+                  var range = document.createRange();
+                  var spanLen = Math.min(rawVal.length - idx, Math.max(4, Math.min(needle.length, 48)));
+                  range.setStart(n, idx);
+                  range.setEnd(n, idx + spanLen);
+                  var mark = document.createElement('mark');
+                  mark.className = 'entangle-tts-hl';
+                  range.surroundContents(mark);
+                  highlightedEl = mark;
+                  break;
+                } catch(err) {}
+              }
+            }
+          }
+        }
+        if(!highlightedEl){
+          blocks[matchedIdx].classList.add('entangle-tts-block');
+          highlightedEl = blocks[matchedIdx];
+        }
+        if(highlightedEl && colStep && c){
+          var hlRect = highlightedEl.getBoundingClientRect();
+          if(hlRect.right <= 2 || hlRect.left >= vw - 2){
+            var relX = Math.max(0, hlRect.left - c.getBoundingClientRect().left);
+            var targetPage = Math.max(0, Math.min(Math.max(0, total - 1), Math.floor((relX + 4) / colStep)));
+            if(targetPage !== page){ goToPage(targetPage, false); }
+          }
+        }
+      };
       window.__entangleSearch = function(query){ return searchText(query); };
       window.__entangleUpdateStyle = function(bg, fg, accent, fontFamily, fontWeight, fontSizePx, lineSpacing, alignCss, hyphensCss, marginPx, twoColLandscape){
         padPx = marginPx;
@@ -1021,6 +1172,8 @@ private fun buildEpubPagerScript(
           '#entangle-content img { max-width:100%!important; max-height:calc(100vh - 128px)!important; width:auto!important; height:auto!important; object-fit:contain; border-radius:6px; display:block; margin:0.75em auto; break-inside:avoid; page-break-inside:avoid; }' +
           '#entangle-content svg { max-width:100%!important; max-height:calc(100vh - 128px)!important; width:100%; height:auto; display:block; margin:0.75em auto; break-inside:avoid; page-break-inside:avoid; }' +
           '#entangle-content pre, #entangle-content code { background-color:rgba(128,128,128,0.12)!important; border-radius:4px; white-space:pre-wrap; }' +
+          '#entangle-content mark.entangle-tts-hl { background-color:rgba(103, 80, 164, 0.28)!important; border-radius:3px; }' +
+          '#entangle-content .entangle-tts-block { background-color:rgba(103, 80, 164, 0.14)!important; border-radius:6px; }' +
           '#entangle-content a { color:' + accent + '!important; text-decoration:underline; }' +
           '#entangle-content hr { border:none; border-top:1px solid rgba(128,128,128,0.28); margin:1.5em 0; }';
         if(settled) paginate(true);

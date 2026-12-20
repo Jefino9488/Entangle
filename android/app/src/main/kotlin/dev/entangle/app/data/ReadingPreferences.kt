@@ -34,6 +34,12 @@ class ReadingPreferences(
             textAlign = preferences.getString("textAlign", "original") ?: "original",
             twoPageLandscape = preferences.getBoolean("twoPageLandscape", true),
             pageMargins = preferences.getString("pageMargins", "standard") ?: "standard",
+            ttsEnginePreference = preferences.getString("ttsEnginePreference", "auto") ?: "auto",
+            ttsPhononVoiceId = preferences.getString("ttsPhononVoiceId", "freya") ?: "freya",
+            ttsKokoroVoiceId = preferences.getString("ttsKokoroVoiceId", "af_heart") ?: "af_heart",
+            ttsNarrationProfile = preferences.getString("ttsNarrationProfile", "natural") ?: "natural",
+            ttsSpeed = preferences.getFloat("ttsSpeed", 1.0f).coerceIn(0.75f, 2.0f),
+            ttsAllowKokoroCpuAdvanced = preferences.getBoolean("ttsAllowKokoroCpuAdvanced", false),
         )
 
     fun save(settings: ReadingSettings) {
@@ -62,6 +68,12 @@ class ReadingPreferences(
             .putString("textAlign", settings.textAlign)
             .putBoolean("twoPageLandscape", settings.twoPageLandscape)
             .putString("pageMargins", settings.pageMargins)
+            .putString("ttsEnginePreference", settings.ttsEnginePreference)
+            .putString("ttsPhononVoiceId", settings.ttsPhononVoiceId)
+            .putString("ttsKokoroVoiceId", settings.ttsKokoroVoiceId)
+            .putString("ttsNarrationProfile", settings.ttsNarrationProfile)
+            .putFloat("ttsSpeed", settings.ttsSpeed.coerceIn(0.75f, 2.0f))
+            .putBoolean("ttsAllowKokoroCpuAdvanced", settings.ttsAllowKokoroCpuAdvanced)
             .apply()
     }
 

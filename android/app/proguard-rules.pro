@@ -7,3 +7,11 @@
 -dontwarn java.awt.GraphicsEnvironment
 -dontwarn java.awt.HeadlessException
 -dontwarn java.awt.Window
+
+# MediaPipe Tasks Audio (TextToSpeech) & LiteRT JNI callbacks
+-keep class com.google.mediapipe.tasks.audio.texttospeech.** { *; }
+-keep class com.google.mediapipe.tasks.core.BaseOptions** { *; }
+-keep class com.google.mediapipe.tasks.core.Delegate** { *; }
+-keep class com.google.ai.edge.litert.** { *; }
+-dontwarn com.google.android.datatransport.**
+-dontwarn com.google.auto.value.**

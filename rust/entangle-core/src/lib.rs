@@ -11,7 +11,12 @@ mod passage_connections;
 mod relevance;
 mod semantic;
 mod semantic_index;
+mod speech_prep;
 pub use semantic_index::{SemanticModel, SemanticPassage, SemanticProgress};
+pub use speech_prep::{
+    prepare_speech_analysis, utf8_byte_to_utf16_map, PreparedSpeechAnalysis,
+    SpeechNormalizationSpan, SpeechPosToken,
+};
 mod terminology;
 mod vault;
 mod vector_index;

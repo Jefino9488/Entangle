@@ -45,7 +45,10 @@ internal fun HtmlBookReader(
     preSanitized: Boolean = false,
     chapters: List<EpubChapter> = emptyList(),
     navigationCommand: EpubNavigationCommand? = null,
+    activeTtsSnippet: String? = null,
+    activeTtsPassageAnchor: String? = null,
     onScrollProgressChanged: (fraction: Float, currentChapterAnchor: String?) -> Unit = { _, _ -> },
+    onVisibleTextChanged: (String) -> Unit = {},
     onToggleControls: () -> Unit = {},
 ) {
     val bgColor = MaterialTheme.colorScheme.background.toArgb()
@@ -59,6 +62,7 @@ internal fun HtmlBookReader(
 
     val latestOnScrollChanged by rememberUpdatedState(onScrollChanged)
     val latestOnScrollProgress by rememberUpdatedState(onScrollProgressChanged)
+    val latestOnVisibleTextChanged by rememberUpdatedState(onVisibleTextChanged)
     val latestOnToggleControls by rememberUpdatedState(onToggleControls)
 
     val session = remember(localPath, epubPath, preSanitized) { ReaderWebSession(epubZipPath = epubPath) }
@@ -114,6 +118,16 @@ internal fun HtmlBookReader(
         val web = webView ?: return@LaunchedEffect
         if (!sessionReady || !pageLoaded) return@LaunchedEffect
         web.evaluateJavascript("window.__entangleSetHtmlChapters && window.__entangleSetHtmlChapters($chaptersJson);", null)
+    }
+
+    LaunchedEffect(sessionReady, pageLoaded, webView, activeTtsPassageAnchor, activeTtsSnippet) {
+        val web = webView ?: return@LaunchedEffect
+        if (!sessionReady || !pageLoaded) return@LaunchedEffect
+        web.evaluateJavascript(
+            "window.__entangleSetTtsHighlight && window.__entangleSetTtsHighlight(" +
+                "${JSONObject.quote(activeTtsPassageAnchor ?: "")}, ${JSONObject.quote(activeTtsSnippet ?: "")});",
+            null,
+        )
     }
 
     LaunchedEffect(sessionReady, webView, navigationCommand?.id) {
@@ -202,6 +216,11 @@ internal fun HtmlBookReader(
                                 ) {
                                     post { latestOnScrollProgress(fraction.coerceIn(0f, 1f), activeAnchor.ifBlank { null }) }
                                 }
+
+                                @JavascriptInterface
+                                fun onVisiblePageText(text: String) {
+                                    post { latestOnVisibleTextChanged(text) }
+                                }
                             },
                             "EntangleHtmlHost",
                         )
@@ -259,6 +278,8 @@ private fun buildHtmlStyleTag(
     section { margin-bottom: 2em; }
     pre, code { background-color: rgba(128,128,128,0.12) !important; border-radius: 4px; white-space: pre-wrap; }
     hr { border: none; border-top: 1px solid rgba(128,128,128,0.25); margin: 2em 0; }
+    mark.entangle-tts-hl { background-color: rgba(103, 80, 164, 0.28) !important; border-radius: 3px; }
+    .entangle-tts-block { background-color: rgba(103, 80, 164, 0.14) !important; border-radius: 6px; }
     </style>
     """.trimIndent()
 
@@ -283,9 +304,11 @@ private fun buildHtmlHelperScript(): String =
           'h1, h2, h3, h4 { line-height:1.3; margin-top:1.3em; color:' + fg + '!important; text-align:left!important; }' +
           'p { margin-bottom:1em; } section { margin-bottom:2em; }' +
           'pre, code { background-color:rgba(128,128,128,0.12)!important; border-radius:4px; white-space:pre-wrap; }' +
-          'hr { border:none; border-top:1px solid rgba(128,128,128,0.25); margin:2em 0; }';
+          'hr { border:none; border-top:1px solid rgba(128,128,128,0.25); margin:2em 0; }' +
+          'mark.entangle-tts-hl { background-color:rgba(103, 80, 164, 0.28)!important; border-radius:3px; }' +
+          '.entangle-tts-block { background-color:rgba(103, 80, 164, 0.14)!important; border-radius:6px; }';
       };
-      var chapterIds = [], progressTimer = null;
+      var chapterIds = [], progressTimer = null, lastTtsBlockIdx = -1, lastAutoScrollMs = 0;
       function emitProgress(){
         var docEl = document.documentElement, body = document.body;
         var scrollH = Math.max(docEl ? docEl.scrollHeight : 0, body ? body.scrollHeight : 0);
@@ -301,6 +324,20 @@ private fun buildHtmlHelperScript(): String =
           }
         }
         try { EntangleHtmlHost.onScrollProgress(frac, active); } catch(err) {}
+        var visibleParts = [], totalChars = 0;
+        var vBlocks = document.querySelectorAll('p, h1, h2, h3, h4, li, blockquote');
+        for(var j = 0; j < vBlocks.length; j++){
+          var vb = vBlocks[j];
+          if(vb.querySelector('p, h1, h2, h3, h4, li, blockquote')) continue;
+          var r = vb.getBoundingClientRect();
+          if(r.bottom <= 8 || r.top >= vh - 8) continue;
+          var txt = (vb.innerText || vb.textContent || '').replace(/\s+/g, ' ').trim();
+          if(!txt) continue;
+          visibleParts.push(txt);
+          totalChars += txt.length;
+          if(totalChars >= 1800) break;
+        }
+        try { EntangleHtmlHost.onVisiblePageText(visibleParts.join('\n\n')); } catch(err) {}
       }
       function scheduleProgress(){
         clearTimeout(progressTimer);
@@ -314,6 +351,136 @@ private fun buildHtmlHelperScript(): String =
         var el = document.getElementById(id);
         if(el && el.scrollIntoView) el.scrollIntoView({behavior:'smooth', block:'start'});
         setTimeout(emitProgress, 320);
+      };
+      function normalizeTtsStr(s){
+        return (s || '')
+          .replace(/[\u2018\u2019]/g, "'")
+          .replace(/[\u201C\u201D]/g, '"')
+          .replace(/\s+/g, ' ')
+          .trim();
+      }
+      function collapseDropCapStr(s){
+        return s.replace(/\b([b-hj-z])\s+([a-z']{2,})\b/g, '${'$'}1${'$'}2');
+      }
+      function blockMatchesTts(bNorm, probe){
+        if(!probe || probe.length < 3) return false;
+        if(bNorm.indexOf(probe) >= 0) return true;
+        if(probe.length > 28 && bNorm.indexOf(probe.slice(0, 28)) >= 0) return true;
+        var dcBlock = collapseDropCapStr(bNorm);
+        var dcProbe = collapseDropCapStr(probe);
+        if(dcBlock.indexOf(dcProbe) >= 0) return true;
+        return dcProbe.length > 28 && dcBlock.indexOf(dcProbe.slice(0, 28)) >= 0;
+      }
+      window.__entangleSetTtsHighlight = function(anchorRaw, needleRaw){
+        var root = document.body;
+        if(!root) return;
+        var prevBlocks = root.querySelectorAll('.entangle-tts-block');
+        for(var pb = prevBlocks.length - 1; pb >= 0; pb--){
+          prevBlocks[pb].classList.remove('entangle-tts-block');
+        }
+        var prev = root.querySelectorAll('mark.entangle-tts-hl');
+        for(var i = prev.length - 1; i >= 0; i--){
+          var m = prev[i], p = m.parentNode;
+          if(!p) continue;
+          while(m.firstChild) p.insertBefore(m.firstChild, m);
+          p.removeChild(m);
+          p.normalize();
+        }
+        var anchor = normalizeTtsStr(anchorRaw).toLowerCase();
+        var needle = normalizeTtsStr(needleRaw).toLowerCase();
+        if(anchor.length < 3 && needle.length < 3){
+          lastTtsBlockIdx = -1;
+          return;
+        }
+        var blocks = root.querySelectorAll('p, h1, h2, h3, h4, li, blockquote');
+        var vh = window.innerHeight || 600;
+        var anchorProbe = anchor.slice(0, Math.min(anchor.length, 72));
+        var needleBlockProbe = needle.slice(0, Math.min(needle.length, 48));
+        function findCandidateBlock(probeStr){
+          if(!probeStr || probeStr.length < 4) return -1;
+          var bestIdx = -1, bestScore = 1e12;
+          for(var b = 0; b < blocks.length; b++){
+            var blk = blocks[b];
+            if(blk.querySelector('p, h1, h2, h3, h4, li, blockquote')) continue;
+            var bNorm = normalizeTtsStr(blk.innerText || blk.textContent || '').toLowerCase();
+            if(!blockMatchesTts(bNorm, probeStr)) continue;
+            var rect = blk.getBoundingClientRect();
+            var nearViewport = rect.bottom >= -140 && rect.top <= vh + 260;
+            var nearScroll = lastTtsBlockIdx >= 0 && b >= lastTtsBlockIdx && b <= lastTtsBlockIdx + 6 && rect.bottom >= -200 && rect.top <= vh + 600;
+            var score;
+            if(nearScroll){
+              score = (b - lastTtsBlockIdx);
+            } else if(nearViewport){
+              score = 1000 + Math.abs(rect.top - vh * 0.25);
+            } else if(lastTtsBlockIdx >= 0 && b >= lastTtsBlockIdx){
+              score = 10000 + (b - lastTtsBlockIdx);
+            } else {
+              score = 50000 + (lastTtsBlockIdx >= 0 ? Math.abs(b - lastTtsBlockIdx) : b);
+            }
+            if(score < bestScore){
+              bestScore = score;
+              bestIdx = b;
+            }
+          }
+          return bestIdx;
+        }
+        var matchedIdx = findCandidateBlock(anchorProbe);
+        if(matchedIdx < 0 && needleBlockProbe.length >= 10){
+          matchedIdx = findCandidateBlock(needleBlockProbe);
+        }
+        if(matchedIdx < 0 && needleBlockProbe.length >= 4 && anchorProbe.length === 0){
+          matchedIdx = findCandidateBlock(needleBlockProbe);
+        }
+        if(matchedIdx < 0) return;
+        lastTtsBlockIdx = matchedIdx;
+        var scrollTarget = blocks[matchedIdx];
+        if(needle.length >= 3){
+          var wordProbe = needle.slice(0, Math.min(needle.length, 48));
+          var endSearchIdx = Math.min(blocks.length - 1, matchedIdx + 4);
+          var foundMark = false;
+          for(var sb = matchedIdx; sb <= endSearchIdx && !foundMark; sb++){
+            var walker = document.createTreeWalker(blocks[sb], NodeFilter.SHOW_TEXT, null, false);
+            var n;
+            while((n = walker.nextNode())){
+              var rawVal = n.nodeValue || '';
+              var normVal = rawVal.replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"').toLowerCase();
+              var idx = normVal.indexOf(wordProbe);
+              if(idx < 0 && wordProbe.length >= 20){
+                idx = normVal.indexOf(wordProbe.slice(0, 20));
+              }
+              if(idx >= 0){
+                try {
+                  var range = document.createRange();
+                  var endIdx = Math.min(rawVal.length, idx + Math.min(needle.length, rawVal.length - idx));
+                  range.setStart(n, idx);
+                  range.setEnd(n, endIdx);
+                  var mark = document.createElement('mark');
+                  mark.className = 'entangle-tts-hl';
+                  range.surroundContents(mark);
+                  scrollTarget = mark;
+                  foundMark = true;
+                  break;
+                } catch(err) {}
+              }
+            }
+          }
+          if(!foundMark){
+            blocks[matchedIdx].classList.add('entangle-tts-block');
+          }
+        } else {
+          blocks[matchedIdx].classList.add('entangle-tts-block');
+        }
+        var targetRect = scrollTarget.getBoundingClientRect();
+        if(targetRect.top < 28 || targetRect.bottom > vh - 72){
+          var now = Date.now();
+          if(now - lastAutoScrollMs >= 450){
+            lastAutoScrollMs = now;
+            var curY = window.scrollY || window.pageYOffset || 0;
+            var targetTop = Math.max(0, Math.round(curY + targetRect.top - vh * 0.24));
+            window.scrollTo({ top: targetTop, behavior: 'auto' });
+            scheduleProgress();
+          }
+        }
       };
       window.__entangleScrollToFraction = function(frac){
         var docEl = document.documentElement, body = document.body;

@@ -73,6 +73,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Fill
@@ -421,6 +422,9 @@ internal fun ReaderOverviewTopBar(
     onOpenMenu: () -> Unit,
     onDismissMenu: () -> Unit,
     seamless: Boolean = false,
+    showReadAloudButton: Boolean = false,
+    readAloudActive: Boolean = false,
+    onReadAloud: () -> Unit = {},
     menuContent: @Composable () -> Unit,
 ) {
     Surface(
@@ -469,6 +473,14 @@ internal fun ReaderOverviewTopBar(
                     filled = bookmarked,
                     tint = if (bookmarked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                 )
+            }
+            if (showReadAloudButton) {
+                IconButton(
+                    onClick = onReadAloud,
+                    modifier = Modifier.testTag("readerReadAloud"),
+                ) {
+                    HeadphonesIcon(active = readAloudActive)
+                }
             }
             if (showAppearanceButton) {
                 TextButton(
@@ -1188,5 +1200,45 @@ internal fun HighlightNoteSheet(
                 Button(onClick = { onSave(noteText.trim(), color) }) { Text("Save") }
             }
         }
+    }
+}
+
+@Composable
+internal fun HeadphonesIcon(
+    active: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    Canvas(modifier.size(20.dp)) {
+        val w = size.width
+        val h = size.height
+        val stroke = 1.8.dp.toPx()
+        drawArc(
+            color = tint,
+            startAngle = 180f,
+            sweepAngle = 180f,
+            useCenter = false,
+            topLeft = Offset(w * 0.16f, h * 0.14f),
+            size = Size(w * 0.68f, h * 0.72f),
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+        val cupWidth = w * 0.2f
+        val cupHeight = h * 0.34f
+        val cupRadius = CornerRadius(w * 0.08f, w * 0.08f)
+        val cupStyle = if (active) Fill else Stroke(width = stroke, join = StrokeJoin.Round)
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(w * 0.12f, h * 0.5f),
+            size = Size(cupWidth, cupHeight),
+            cornerRadius = cupRadius,
+            style = cupStyle,
+        )
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(w * 0.68f, h * 0.5f),
+            size = Size(cupWidth, cupHeight),
+            cornerRadius = cupRadius,
+            style = cupStyle,
+        )
     }
 }

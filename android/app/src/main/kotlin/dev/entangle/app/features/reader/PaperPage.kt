@@ -31,6 +31,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -87,6 +88,7 @@ internal fun PaperPage(
     onTurnPage: (Int) -> Unit = {},
     nightInvert: Boolean = false,
     paperWarmth: Boolean = false,
+    activeTtsPassageId: String? = null,
 ) {
     val pageColorFilter =
         remember(nightInvert, paperWarmth) {
@@ -335,6 +337,7 @@ internal fun PaperPage(
                 colorFilter = pageColorFilter,
                 modifier = Modifier.fillMaxSize(),
             )
+            val ttsHighlightColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
             Canvas(Modifier.fillMaxSize()) {
                 if (curl != null) return@Canvas
                 val fit = min(size.width / bitmap.width, size.height / bitmap.height)
@@ -342,6 +345,31 @@ internal fun PaperPage(
                 val height = bitmap.height * fit
                 val left = (size.width - width) / 2f
                 val top = (size.height - height) / 2f
+                if (activeTtsPassageId != null && ready) {
+                    val activeBounds = bounds.firstOrNull { it.passageId == activeTtsPassageId }?.bounds.orEmpty()
+                    activeBounds.forEach { rect ->
+                        drawRoundRect(
+                            color = ttsHighlightColor,
+                            topLeft = Offset(left + rect.left * width - 2.dp.toPx(), top + rect.top * height - 1.dp.toPx()),
+                            size =
+                                Size(
+                                    (rect.width() * width + 4.dp.toPx()).coerceAtLeast(2f),
+                                    (rect.height() * height + 2.dp.toPx()).coerceAtLeast(2f),
+                                ),
+                            cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+                        )
+                    }
+                    activeBounds.firstOrNull()?.let { firstRect ->
+                        val lastRect = activeBounds.last()
+                        drawLine(
+                            color = ttsHighlightColor.copy(alpha = 0.85f),
+                            start = Offset(left + firstRect.left * width - 5.dp.toPx(), top + firstRect.top * height),
+                            end = Offset(left + firstRect.left * width - 5.dp.toPx(), top + lastRect.bottom * height),
+                            strokeWidth = 2.5.dp.toPx(),
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                }
                 if (showConnections && ready) {
                     val invZoom = 1f / zoom.coerceIn(1f, 2.5f)
                     val strokePx = (0.65f * invZoom).dp.toPx()

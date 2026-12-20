@@ -1,6 +1,9 @@
 package dev.entangle.app.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -96,6 +99,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.vectorResource
@@ -107,6 +111,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.NavHost
@@ -160,6 +165,24 @@ fun EntangleApp(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var showRecovery by rememberSaveable { mutableStateOf(false) }
+    var showReaderTtsSheet by rememberSaveable { mutableStateOf(false) }
+    var readerTtsSamples by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+    var requestedNotificationPermission by rememberSaveable { mutableStateOf(false) }
+    val appContext = LocalContext.current
+    val notificationPermissionLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    LaunchedEffect(state.tts.active, state.tts.playing) {
+        if (state.tts.active &&
+            state.tts.playing &&
+            !requestedNotificationPermission &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            requestedNotificationPermission = true
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
     val nav = rememberNavController()
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route ?: MAIN_TABS
@@ -450,12 +473,19 @@ fun EntangleApp(
                                         onBottomReaderBack = viewModel::restorePanelFromBottomReader,
                                         onBottomReaderClose = viewModel::closeBottomReader,
                                         onStartTts = viewModel::startTtsFromPassage,
+                                        onStartTtsFromOffset = viewModel::startTtsFromOffset,
+                                        onSeekTtsPassage = viewModel::seekTtsPassage,
                                         onSpeakText = viewModel::speakSelectedText,
                                         onToggleTts = viewModel::toggleTtsPlayPause,
                                         onNextTts = viewModel::nextTtsPassage,
                                         onPrevTts = viewModel::previousTtsPassage,
                                         onCycleTtsSpeed = viewModel::cycleTtsSpeed,
                                         onStopTts = viewModel::stopTts,
+                                        onToggleTtsProfile = viewModel::toggleTtsNarrationProfile,
+                                        onOpenTtsSettings = { samples ->
+                                            readerTtsSamples = samples
+                                            showReaderTtsSheet = true
+                                        },
                                         onReferenceBack = viewModel::backToReferences,
                                         onReferenceDismiss = viewModel::dismissReferences,
                                         onOpenLibrary = { nav.popBackStack() },
@@ -491,6 +521,14 @@ fun EntangleApp(
                             composable(KNOWLEDGE) { KnowledgeScreen(state, viewModel, { nav.popBackStack() }, readSource) }
                             composable(ASSISTANT) { AssistantScreen(state, viewModel, { nav.popBackStack() }, readSource) }
                         }
+                    }
+                    if (showReaderTtsSheet) {
+                        EntangleTtsSettingsSheetHost(
+                            state = state,
+                            viewModel = viewModel,
+                            previewSamples = readerTtsSamples,
+                            onDismiss = { showReaderTtsSheet = false },
+                        )
                     }
                     if (showFloatingNav) {
                         NavBottomFadeScrim(

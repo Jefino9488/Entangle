@@ -304,7 +304,7 @@ fn mature_parsers_extract_epub_docx_markdown_and_html() {
             ("mimetype", "application/epub+zip"),
             ("META-INF/container.xml", "<?xml version='1.0'?><container version='1.0' xmlns='urn:oasis:names:tc:opendocument:xmlns:container'><rootfiles><rootfile full-path='package.opf' media-type='application/oebps-package+xml'/></rootfiles></container>"),
             ("package.opf", "<?xml version='1.0'?><package version='3.0' unique-identifier='id' xmlns='http://www.idpf.org/2007/opf'><metadata xmlns:dc='http://purl.org/dc/elements/1.1/'><dc:identifier id='id'>book</dc:identifier><dc:title>Networks</dc:title><dc:language>en</dc:language></metadata><manifest><item id='chapter' href='chapter.xhtml' media-type='application/xhtml+xml'/></manifest><spine><itemref idref='chapter'/></spine></package>"),
-            ("chapter.xhtml", "<html xmlns='http://www.w3.org/1999/xhtml'><head><title>Neural networks</title></head><body><h1>Neural networks</h1><p>A neural network connects artificial neurons through weighted connections.</p></body></html>"),
+            ("chapter.xhtml", "<html xmlns='http://www.w3.org/1999/xhtml'><head><title>Neural networks</title></head><body><h1>Neural networks</h1><p>“W<i class='char-i'>hat’s</i> two plus two?” A neural network connects artificial neurons through weighted connections.</p><p>First line.<br/>Second line.</p></body></html>"),
         ];
         for (name, text) in files {
             zip.start_file(name, options).unwrap();
@@ -314,16 +314,17 @@ fn mature_parsers_extract_epub_docx_markdown_and_html() {
     }
     register_file(&mut store, &epub_path, "epub", "application/epub+zip");
     finish(&mut store, "epub");
-    assert!(store
-        .passages("epub", None)
-        .unwrap()
+    let epub_passages = store.passages("epub", None).unwrap();
+    assert!(epub_passages
         .iter()
         .any(|p| p.text.contains("artificial neurons")));
-    assert!(store
-        .passages("epub", None)
-        .unwrap()
+    assert!(epub_passages
         .iter()
-        .all(|p| p.page_number.is_none()));
+        .any(|p| p.text.contains("“What’s two plus two?”")));
+    assert!(epub_passages
+        .iter()
+        .any(|p| p.text.contains("First line. Second line.")));
+    assert!(epub_passages.iter().all(|p| p.page_number.is_none()));
 
     // Verify Readium LCP DRM-protected EPUB reports a clear DRM error instead of raw UTF-8 noise
     let lcp_path = dir.path().join("protected_lcp.epub");

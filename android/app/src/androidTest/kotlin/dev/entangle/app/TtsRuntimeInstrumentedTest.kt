@@ -1,0 +1,501 @@
+package dev.entangle.app
+
+import android.content.Context
+import android.content.Intent
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.google.mediapipe.tasks.audio.texttospeech.SynthesisOptions
+import com.google.mediapipe.tasks.audio.texttospeech.TextToSpeech
+import com.google.mediapipe.tasks.audio.texttospeech.TextToSpeechOptions
+import com.google.mediapipe.tasks.core.BaseOptions
+import dev.entangle.app.data.EntangleTtsController
+import dev.entangle.app.domain.ReadingSettings
+import dev.entangle.app.domain.SourcePassage
+import dev.entangle.app.tts.ContextualPronunciationResolver
+import dev.entangle.app.tts.EnginePronunciationAdapter
+import dev.entangle.app.tts.EntanglePlaybackService
+import dev.entangle.app.tts.ExceptionStore
+import dev.entangle.app.tts.NarrationProfile
+import dev.entangle.app.tts.NaturalTextNormalizer
+import dev.entangle.app.tts.NeuralSpeechEngine
+import dev.entangle.app.tts.ProsodyPlanner
+import dev.entangle.app.tts.SpeechEngineConfig
+import dev.entangle.app.tts.SpeechEngineKind
+import dev.entangle.app.tts.SpeechNormalizationMode
+import dev.entangle.app.tts.SpokenWordTiming
+import dev.entangle.app.tts.StreamingAudioSink
+import dev.entangle.app.tts.SynthesisRequest
+import dev.entangle.app.tts.SystemSpeechEngine
+import dev.entangle.app.tts.TextAlignmentMapper
+import dev.entangle.app.tts.TtsMediaControlHandler
+import dev.entangle.app.tts.TtsMediaSnapshot
+import dev.entangle.app.tts.TtsModelManager
+import dev.entangle.app.tts.TtsModelVariant
+import dev.entangle.app.tts.TtsPlaybackBridge
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import kotlin.math.max
+
+@RunWith(AndroidJUnit4::class)
+class TtsRuntimeInstrumentedTest {
+    @Test
+    fun mediaPipeSyntheticTestModelSynthesizesAndStreamsOverAudioTrackOnDevice() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val cacheDir = File(ctx.cacheDir, "synthetic_tts_test").apply { mkdirs() }
+        val options =
+            TextToSpeechOptions(
+                baseOptions =
+                    BaseOptions
+                        .builder()
+                        .setModelAssetPath(TextToSpeech.SYNTHETIC_TEST_MODEL_PATH)
+                        .build(),
+                cacheDir = cacheDir.absolutePath,
+            )
+        val tts = TextToSpeech.create(options)
+        try {
+            val res = tts.synthesize("Natural narration test.", SynthesisOptions())
+            assertTrue(res.samples.isNotEmpty())
+            assertTrue(res.samples.all { it.isFinite() })
+
+            val rate = if (res.sampleRateHz > 0) res.sampleRateHz else 24_000
+            val minBytes = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT)
+            assertTrue(minBytes > 0)
+            val track =
+                AudioTrack
+                    .Builder()
+                    .setAudioAttributes(
+                        AudioAttributes
+                            .Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build(),
+                    ).setAudioFormat(
+                        AudioFormat
+                            .Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+                            .setSampleRate(rate)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build(),
+                    ).setBufferSizeInBytes(max(minBytes, rate * Float.SIZE_BYTES / 4))
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+            assertEquals(AudioTrack.STATE_INITIALIZED, track.state)
+            try {
+                val slice = minOf(res.samples.size, rate / 10)
+                track.setVolume(0f)
+                track.play()
+                val written = track.write(res.samples, 0, slice, AudioTrack.WRITE_BLOCKING)
+                assertEquals(slice, written)
+            } finally {
+                runCatching { track.stop() }
+                track.release()
+            }
+        } finally {
+            tts.close()
+        }
+    }
+
+    @Test
+    fun androidIcuRegexesAndTtsModelManagerInitializeCleanlyOnDevice() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val manager = TtsModelManager(ctx)
+        assertTrue(manager.installedBytesTotal() >= 0L)
+        manager.readInstalledVariant(TtsModelVariant.PHONON_31M_CPU)?.let {
+            assertTrue(File(it.filePath).exists())
+        }
+
+        val raw = "The patient received 5 mg of H₂O in 2026 during preprocessing."
+        val passage =
+            SourcePassage(
+                id = "p-art-1",
+                documentId = "doc-art-1",
+                documentTitle = "Sample",
+                editionId = "ed-1",
+                section = "Intro",
+                pageNumber = 1,
+                ordinal = 0,
+                text = raw,
+                startOffset = null,
+                endOffset = null,
+                extractionMethod = "epub",
+                processingVersion = "1",
+            )
+        val planner =
+            ProsodyPlanner(
+                normalizer = NaturalTextNormalizer(),
+                pronunciationAdapter =
+                    EnginePronunciationAdapter(
+                        ContextualPronunciationResolver(ExceptionStore.fromAssets(ctx)),
+                    ),
+            )
+        val chunks = planner.planPassage(passage, null, SpeechEngineKind.PHONON_31M, NarrationProfile.NATURAL_READING, 1.0f)
+        assertTrue(chunks.isNotEmpty())
+        assertTrue(chunks.first().spokenText.contains("five milligrams"))
+        assertTrue(chunks.first().spokenText.contains("H two O"))
+        assertTrue(chunks.first().spokenText.contains("pre-processing"))
+    }
+
+    @Test
+    fun verbalizeRustAndKotlinComparisonAndUtf16AlignmentOnDevice() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val rustNorm = NaturalTextNormalizer(SpeechNormalizationMode.RUST_VERBALIZE_REQUIRED)
+        val kotlinNorm = NaturalTextNormalizer(SpeechNormalizationMode.KOTLIN_FALLBACK)
+
+        val corpusChecks =
+            listOf(
+                "In 2026, case 2026 showed improvement." to listOf("twenty twenty-six", "case two thousand twenty-six"),
+                "On 1/2/2026, absorption rose by 1/2 to 3.14 mmol/L." to listOf("January second", "one half", "millimoles per liter"),
+                "Administer 5 mg at 37.5 °C over 12–16 hours on pp. 104–118." to
+                    listOf(
+                        "five milligrams",
+                        "thirty-seven point five degrees Celsius",
+                        "twelve to sixteen hours",
+                        "pages one hundred four to one hundred eighteen",
+                    ),
+                "Pure H₂O concentration is 10⁻⁶ M." to listOf("H two O", "minus six"),
+                "Dr. Vance paid $42.50 on her 21st visit, e.g. for Eq. 4, No. 2. No. Faster now." to
+                    listOf(
+                        "Doctor Vance",
+                        "forty-two dollars and fifty cents",
+                        "twenty-first",
+                        "for example",
+                        "Equation four",
+                        "Number two",
+                        "No. Faster now.",
+                    ),
+            )
+        val coldStartNs = System.nanoTime()
+        val firstRes = rustNorm.normalizeWithAnalysis(corpusChecks.first().first)
+        val coldMs = (System.nanoTime() - coldStartNs) / 1_000_000.0
+        assertTrue(firstRes.usedNativeBackend)
+
+        for ((raw, expectedSubstrings) in corpusChecks) {
+            val rustOut = rustNorm.normalize(raw).spokenText
+            val kotlinOut = kotlinNorm.normalize(raw).spokenText
+            for (needle in expectedSubstrings) {
+                assertTrue(
+                    "Rust verbalize missing '$needle' in '$rustOut' (kotlin='$kotlinOut')",
+                    rustOut.contains(needle, ignoreCase = needle.startsWith("Equation") || needle.startsWith("Number")),
+                )
+            }
+        }
+
+        // Surrogate emoji + Greek + subscript + superscript UTF-16 alignment verification
+        val complexRaw = "## Summary\nΔp (α + β): **H₂O** [12] at 10⁻⁶; sample 🔬 costs ($5.00) over 5 mg."
+        val complexRes = rustNorm.normalizeWithAnalysis(complexRaw)
+        assertTrue(complexRes.usedNativeBackend)
+        val mapper = TextAlignmentMapper(complexRes.aligned)
+        val checkToken: (String, String) -> Unit = { spokenNeedle, expectedSource ->
+            val idx = complexRes.aligned.spokenText.indexOf(spokenNeedle)
+            assertTrue("Missing '$spokenNeedle' in '${complexRes.aligned.spokenText}'", idx >= 0)
+            val range = mapper.mapSpokenRange(idx, idx + spokenNeedle.length)
+            assertEquals(expectedSource, complexRaw.substring(range.first, range.last + 1))
+        }
+        checkToken("delta", "Δ")
+        checkToken("alpha", "α")
+        checkToken("H two O", "H₂O")
+        checkToken("minus six", "10⁻⁶")
+        checkToken("five dollars", "$5.00")
+        checkToken("five milligrams", "5 mg")
+
+        // POS-assisted heteronym resolution end-to-end
+        val planner =
+            ProsodyPlanner(
+                normalizer = rustNorm,
+                pronunciationAdapter =
+                    EnginePronunciationAdapter(
+                        ContextualPronunciationResolver(ExceptionStore.fromAssets(ctx)),
+                    ),
+            )
+        val heteronymPassage =
+            SourcePassage(
+                id = "het-1",
+                documentId = "doc-het",
+                documentTitle = "Grammar",
+                editionId = "ed-het",
+                section = null,
+                pageNumber = 1,
+                ordinal = 0,
+                text = "She read it yesterday; did they read today? Traces of lead never take the lead.",
+                startOffset = null,
+                endOffset = null,
+                extractionMethod = "txt",
+                processingVersion = "1",
+            )
+        val hetChunks = planner.planPassage(heteronymPassage, null, SpeechEngineKind.KOKORO_82M, NarrationProfile.NATURAL_READING, 1.0f)
+        val hetSpoken = hetChunks.joinToString(" ") { it.spokenText }
+        assertTrue("Unexpected heteronym output: $hetSpoken", hetSpoken.contains("She red it yesterday"))
+        assertTrue("Unexpected heteronym output: $hetSpoken", hetSpoken.contains("did they read today"))
+        assertTrue("Unexpected heteronym output: $hetSpoken", hetSpoken.contains("Traces of led never take the lead"))
+
+        // Warm throughput benchmark on device
+        val warmStartNs = System.nanoTime()
+        repeat(50) { rustNorm.normalizeWithAnalysis(complexRaw) }
+        val warmAvgMs = (System.nanoTime() - warmStartNs) / 50_000_000.0
+        android.util.Log.i("EntangleSpeechBench", "verbalize+pos coldMs=$coldMs warmAvgMs=$warmAvgMs")
+        assertTrue("Expected < 25 ms warm latency per paragraph on device, got $warmAvgMs ms", warmAvgMs < 25.0)
+    }
+
+    @Test
+    fun foregroundPlaybackServicePromotesAndStopsWithoutCrashing() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        var stopped = false
+        TtsPlaybackBridge.handler =
+            object : TtsMediaControlHandler {
+                override fun onMediaTogglePlayPause(play: Boolean) = Unit
+
+                override fun onMediaNextPassage() = Unit
+
+                override fun onMediaPreviousPassage() = Unit
+
+                override fun onMediaSetSpeed(speed: Float) = Unit
+
+                override fun onMediaStop() {
+                    stopped = true
+                }
+            }
+        val intent = Intent(ctx, EntanglePlaybackService::class.java)
+        try {
+            TtsPlaybackBridge.update(
+                TtsMediaSnapshot(
+                    active = true,
+                    playing = true,
+                    bookTitle = "Atomic Habits",
+                    passageLabel = "Passage 1 of 4",
+                    passageOrdinal = 0,
+                    totalPassages = 4,
+                    engineLabel = "Phonon · Freya",
+                ),
+            )
+            ctx.startForegroundService(intent)
+            // Exceed Android's 5s startForeground deadline to prove synchronous promotion succeeds.
+            Thread.sleep(5_600L)
+            assertTrue(!stopped)
+        } finally {
+            TtsPlaybackBridge.update(TtsMediaSnapshot(active = false, playing = false))
+            ctx.stopService(intent)
+            TtsPlaybackBridge.handler = null
+        }
+    }
+
+    @Test
+    fun phononInstalledRealEngineStreamsSmoothlyWhenPresent() =
+        runBlocking {
+            val ctx = ApplicationProvider.getApplicationContext<Context>()
+            val manager = TtsModelManager(ctx)
+            val installed = manager.readInstalledVariant(TtsModelVariant.PHONON_31M_CPU)
+            assumeTrue("Phonon model not installed on device", installed != null)
+
+            val neural = NeuralSpeechEngine(ctx)
+            val system = SystemSpeechEngine(ctx)
+            val capturedChunks = mutableListOf<FloatArray>()
+            val activatedPassages = mutableListOf<Pair<String, Int>>()
+            val seenTimings = mutableListOf<SpokenWordTiming>()
+            val sink =
+                object : StreamingAudioSink {
+                    override var onWordTimingCallback: ((SpokenWordTiming?) -> Unit)? = null
+                    override var onPassageActivatedCallback: ((String, Int) -> Unit)? = null
+                    override var onFocusPauseRequestedCallback: (() -> Unit)? = null
+
+                    override fun prepare(rateHz: Int): Boolean = true
+
+                    override fun markPassageStart(
+                        passageId: String,
+                        passageOrdinal: Int,
+                    ) {
+                        activatedPassages += passageId to passageOrdinal
+                        onPassageActivatedCallback?.invoke(passageId, passageOrdinal)
+                    }
+
+                    override fun writeChunk(
+                        samples: FloatArray,
+                        sampleRateHz: Int,
+                        wordTimings: List<SpokenWordTiming>,
+                        streamAudioBaseSec: Float,
+                    ): Boolean {
+                        capturedChunks += samples
+                        seenTimings += wordTimings
+                        wordTimings.firstOrNull()?.let { onWordTimingCallback?.invoke(it) }
+                        return true
+                    }
+
+                    override fun writeSilence(durationMs: Long) = Unit
+
+                    override suspend fun awaitDrain(isCancelled: () -> Boolean) = Unit
+
+                    override fun pause() = Unit
+
+                    override fun resume() = Unit
+
+                    override fun flushAndStop() = Unit
+                }
+
+            val controller =
+                EntangleTtsController(
+                    modelStateProvider = {
+                        dev.entangle.app.tts.TtsModelManagerState(
+                            installedModels = mapOf(TtsModelVariant.PHONON_31M_CPU to installed!!),
+                        )
+                    },
+                    neuralEngine = neural,
+                    systemEngine = system,
+                    audioSink = sink,
+                    prosodyPlanner =
+                        ProsodyPlanner(
+                            normalizer = NaturalTextNormalizer(),
+                            pronunciationAdapter =
+                                EnginePronunciationAdapter(
+                                    ContextualPronunciationResolver(ExceptionStore.fromAssets(ctx)),
+                                ),
+                        ),
+                    thermalStatusProvider = { 0 },
+                    mediaSnapshotPublisher = { snap -> EntanglePlaybackService.syncPlayback(ctx, snap) },
+                    scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+                    idleUnloadDelayMs = 0L,
+                )
+
+            val passages =
+                listOf(
+                    SourcePassage(
+                        id = "ph-1",
+                        documentId = "doc-ph",
+                        documentTitle = "Atomic Habits",
+                        editionId = "ed-1",
+                        section = "Introduction",
+                        pageNumber = 7,
+                        ordinal = 0,
+                        text = "Immediately, a wave of swelling surged throughout my head.",
+                        startOffset = null,
+                        endOffset = null,
+                        extractionMethod = "epub",
+                        processingVersion = "1",
+                    ),
+                    SourcePassage(
+                        id = "ph-2",
+                        documentId = "doc-ph",
+                        documentTitle = "Atomic Habits",
+                        editionId = "ed-1",
+                        section = "Introduction",
+                        pageNumber = 7,
+                        ordinal = 1,
+                        text = "Pure H₂O dose was 5 mg at 37.5 °C in 2026.",
+                        startOffset = null,
+                        endOffset = null,
+                        extractionMethod = "epub",
+                        processingVersion = "1",
+                    ),
+                )
+
+            try {
+                controller.updateSettings(
+                    ReadingSettings(
+                        ttsEnginePreference = SpeechEngineKind.PHONON_31M.id,
+                        ttsPhononVoiceId = "freya",
+                    ),
+                )
+                withTimeout(45_000L) {
+                    controller.start(passages, 0, documentTitle = "Atomic Habits")
+                    while (activatedPassages.size < 2 || controller.state.value.active) {
+                        if (controller.state.value.error != null) break
+                        kotlinx.coroutines.delay(50L)
+                    }
+                }
+                assertNull(controller.state.value.error)
+                assertTrue(capturedChunks.isNotEmpty())
+                assertTrue(capturedChunks.all { c -> c.isNotEmpty() && c.all { it.isFinite() } })
+                assertEquals(listOf("ph-1" to 0, "ph-2" to 1), activatedPassages)
+                assertTrue(seenTimings.isNotEmpty())
+            } finally {
+                controller.shutdown()
+                neural.shutdown()
+                system.unload()
+            }
+        }
+
+    @Test
+    fun kokoroGpuRealEngineInitializesListsVoicesAndSynthesizesWhenPresent() =
+        runBlocking {
+            val ctx = ApplicationProvider.getApplicationContext<Context>()
+            val staged = File(ctx.cacheDir, "entangle_kokoro_gpu_test.litertlm")
+            val installedPath =
+                TtsModelManager(ctx).readInstalledVariant(TtsModelVariant.KOKORO_82M_GPU)?.filePath
+                    ?: staged.takeIf { it.isFile && it.length() > 1_000_000L }?.absolutePath
+            assumeTrue("Kokoro GPU model not staged or installed", installedPath != null)
+
+            val serviceIntent = Intent(ctx, EntanglePlaybackService::class.java)
+            val neural = NeuralSpeechEngine(ctx)
+            try {
+                TtsPlaybackBridge.update(
+                    TtsMediaSnapshot(
+                        active = true,
+                        playing = true,
+                        bookTitle = "Kokoro Verify",
+                        passageLabel = "Passage 1",
+                        passageOrdinal = 0,
+                        totalPassages = 1,
+                        engineLabel = "Kokoro-82M GPU",
+                    ),
+                )
+                ctx.startForegroundService(serviceIntent)
+                withTimeout(60_000L) {
+                    neural.initialize(
+                        SpeechEngineConfig(
+                            variant = TtsModelVariant.KOKORO_82M_GPU,
+                            modelPath = installedPath,
+                            defaultVoiceId = "af_heart",
+                            speakingRate = 1.0f,
+                            useGpu = true,
+                        ),
+                    )
+                    val voices = neural.listVoices()
+                    assertTrue(voices.any { it.id == "af_heart" })
+                    val normalizer = NaturalTextNormalizer(SpeechNormalizationMode.RUST_VERBALIZE_REQUIRED)
+                    val text = "When I opened my eyes, Δp (α + β) saw 🔬 5 mg H₂O in 2026; No. 2 had read Eq. 4. No. Faster."
+                    val prep = normalizer.normalizeWithAnalysis(text)
+                    assertTrue(prep.usedNativeBackend)
+                    val aligned = prep.aligned
+                    val chunks =
+                        neural
+                            .synthesizeStream(
+                                SynthesisRequest(
+                                    passageId = "k-1",
+                                    rawText = text,
+                                    spokenText = aligned.spokenText,
+                                    alignmentMapper = TextAlignmentMapper(aligned),
+                                    voiceId = "af_heart",
+                                    locale = "en-US",
+                                    speakingRate = 1.0f,
+                                    profile = NarrationProfile.AUDIOBOOK_READING,
+                                ),
+                            ).toList()
+                    assertTrue(chunks.isNotEmpty())
+                    assertTrue(chunks.sumOf { it.samples.size } > 12_000)
+                    assertTrue(chunks.all { ch -> ch.sampleRateHz == 24_000 && ch.samples.all { it.isFinite() } })
+                    assertTrue(
+                        chunks.flatMap { it.wordTimings }.all { wt ->
+                            wt.originalStartChar in 0..text.length &&
+                                wt.originalEndChar in wt.originalStartChar..text.length
+                        },
+                    )
+                }
+            } finally {
+                neural.shutdown()
+                TtsPlaybackBridge.update(TtsMediaSnapshot(active = false, playing = false))
+                ctx.stopService(serviceIntent)
+            }
+        }
+}

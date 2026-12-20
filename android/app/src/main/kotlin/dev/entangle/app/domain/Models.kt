@@ -113,6 +113,12 @@ data class ReadingSettings(
     val textAlign: String = "original",
     val twoPageLandscape: Boolean = true,
     val pageMargins: String = "standard",
+    val ttsEnginePreference: String = "auto",
+    val ttsPhononVoiceId: String = "freya",
+    val ttsKokoroVoiceId: String = "af_heart",
+    val ttsNarrationProfile: String = "natural",
+    val ttsSpeed: Float = 1.0f,
+    val ttsAllowKokoroCpuAdvanced: Boolean = false,
 )
 
 data class SourcePassage(
@@ -599,11 +605,22 @@ data class BottomReaderState(
 data class TtsState(
     val active: Boolean = false,
     val playing: Boolean = false,
+    val preparing: Boolean = false,
     val documentId: String? = null,
+    val documentTitle: String = "",
     val passageId: String? = null,
     val passageOrdinal: Int = 0,
     val totalPassages: Int = 0,
     val speed: Float = 1.0f,
+    val activeEngineId: String = "system",
+    val activeEngineLabel: String = "System TTS",
+    val activeVoiceId: String? = null,
+    val activeVoiceLabel: String = "",
+    val narrationProfileId: String = "natural",
+    val activeWordStartChar: Int? = null,
+    val activeWordEndChar: Int? = null,
+    val fallbackNotice: String? = null,
+    val thermalNotice: String? = null,
     val error: String? = null,
 )
 

@@ -12,7 +12,7 @@ Validated host: Linux x86_64. User-facing validation date: 2026-11-21. Android a
 | Kotlin | 2.2.20 |
 | Android compile/target SDK | 36 |
 | Android build tools | 36.0.0 |
-| Android minimum SDK | 26 |
+| Android minimum SDK | 28 |
 | Android NDK | 28.2.13676358 |
 | Rust | 1.96.1 via rust/rust-toolchain.toml |
 | cargo-ndk | 4.1.2 |

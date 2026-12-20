@@ -1,0 +1,418 @@
+package dev.entangle.app.tts
+
+import com.google.mediapipe.tasks.audio.texttospeech.WordTimestamp
+import dev.entangle.app.domain.SourcePassage
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class TextAlignmentMapperAndProsodyPlannerTest {
+    private fun passage(
+        text: String,
+        id: String = "p1",
+        section: String? = "Chapter 1",
+    ) = SourcePassage(
+        id = id,
+        documentId = "doc1",
+        documentTitle = "Book",
+        editionId = "ed1",
+        section = section,
+        pageNumber = 1,
+        ordinal = 0,
+        text = text,
+        startOffset = null,
+        endOffset = null,
+        extractionMethod = "epub",
+        processingVersion = "1",
+    )
+
+    @Test
+    fun oneToManyExpansionAndSlicedChunkOffsetMapBackToExactSourceSpan() {
+        val raw = "First sentence. Administer 5 mg (H₂O) cleanly."
+        val chunks =
+            ProsodyPlanner().planPassage(
+                passage = passage(raw),
+                previousPassageSection = "Chapter 1",
+                engineKind = SpeechEngineKind.KOKORO_82M,
+                profile = NarrationProfile.NATURAL_READING,
+                userSpeed = 1.0f,
+            )
+        assertEquals(1, chunks.size)
+        val chunk = chunks.first()
+        val mgStart = chunk.spokenText.indexOf("milligrams")
+        val timing =
+            chunk.mapper.mapWordTimestamp(
+                word = "milligrams",
+                passageId = "p1",
+                spokenStartChar = mgStart,
+                spokenEndChar = mgStart + "milligrams".length,
+                startSec = 1.0f,
+                endSec = 1.4f,
+            )
+        assertEquals("5 mg", raw.substring(timing.originalStartChar, timing.originalEndChar))
+    }
+
+    @Test
+    fun kokoroPreChunksLongSentencesUnderPhonemeCeilingWhilePhononKeepsFlow() {
+        val longSentence =
+            "Although nineteenth-century naturalists cataloged thousands of coastal specimens with remarkable patience, " +
+                "recording tidal heights, barometric anomalies, and subtle shifts across neighboring coves, " +
+                "they still lacked a unified statistical framework capable of separating inherited variation " +
+                "from transient environmental stress until modern genetics arrived."
+        val planner = ProsodyPlanner()
+        val phononChunks =
+            planner.planPassage(
+                passage(longSentence),
+                "Chapter 1",
+                SpeechEngineKind.PHONON_31M,
+                NarrationProfile.NATURAL_READING,
+                1.0f,
+            )
+        val kokoroChunks =
+            planner.planPassage(
+                passage(longSentence),
+                "Chapter 1",
+                SpeechEngineKind.KOKORO_82M,
+                NarrationProfile.NATURAL_READING,
+                1.0f,
+            )
+
+        assertEquals(1, phononChunks.size)
+        assertTrue("Expected Kokoro to pre-split long clause cleanly", kokoroChunks.size >= 2)
+        assertTrue(kokoroChunks.all { it.spokenText.length <= 280 })
+    }
+
+    @Test
+    fun audiobookProfileAppliesSlightlySlowerRateAndLongerStructuralPauses() {
+        val planner = ProsodyPlanner()
+        val p = passage("Chapter 2: Thermodynamics\n\nEnergy flows downhill.", section = "Chapter 2")
+        val natural = planner.planPassage(p, "Chapter 1", SpeechEngineKind.PHONON_31M, NarrationProfile.NATURAL_READING, 1.0f)
+        val audiobook = planner.planPassage(p, "Chapter 1", SpeechEngineKind.PHONON_31M, NarrationProfile.AUDIOBOOK_READING, 1.0f)
+
+        assertTrue(audiobook.first().effectiveRate < natural.first().effectiveRate)
+        assertTrue(audiobook.first().leadSilenceMs > natural.first().leadSilenceMs)
+        assertEquals(BlockKind.HEADING, audiobook.first().blockKind)
+    }
+
+    @Test
+    fun startCharOffsetSkipsAlreadySpokenPrefixCleanly() {
+        val raw = "Sentence one ends here. Sentence two begins right here."
+        val startTwo = raw.indexOf("Sentence two")
+        val chunks =
+            ProsodyPlanner().planPassage(
+                passage = passage(raw),
+                previousPassageSection = "Chapter 1",
+                engineKind = SpeechEngineKind.KOKORO_82M,
+                profile = NarrationProfile.NATURAL_READING,
+                userSpeed = 1.0f,
+                startCharOffset = startTwo,
+            )
+        // Only the chunk containing Sentence two remains, without re-reading Sentence one separately.
+        assertEquals(1, chunks.size)
+        assertTrue(chunks.first().spokenText.contains("Sentence two"))
+    }
+
+    @Test
+    fun allCapsMultiWordHeadingIsTitleCasedAndMidSentenceTailSkipsParagraphPause() {
+        val planner = ProsodyPlanner()
+        val headingChunks =
+            planner.planPassage(
+                passage = passage("MY RECOVERY", section = "My Recovery"),
+                previousPassageSection = "Prev",
+                engineKind = SpeechEngineKind.KOKORO_82M,
+                profile = NarrationProfile.NATURAL_READING,
+                userSpeed = 1.0f,
+            )
+        assertEquals("My Recovery", headingChunks.single().spokenText)
+        assertEquals(BlockKind.HEADING, headingChunks.single().blockKind)
+
+        val usaHeading =
+            planner.planPassage(
+                passage = passage("CHAPTER IV IN THE USA", section = "Ch4"),
+                previousPassageSection = "Prev",
+                engineKind = SpeechEngineKind.KOKORO_82M,
+                profile = NarrationProfile.NATURAL_READING,
+                userSpeed = 1.0f,
+            )
+        assertEquals("Chapter IV In The USA", usaHeading.single().spokenText)
+
+        val midSentence =
+            planner.planPassage(
+                passage = passage("When I finally regained consciousness, I discovered that I had"),
+                previousPassageSection = "Chapter 1",
+                engineKind = SpeechEngineKind.KOKORO_82M,
+                profile = NarrationProfile.NATURAL_READING,
+                userSpeed = 1.0f,
+            )
+        assertEquals(BlockKind.PARAGRAPH, midSentence.single().blockKind)
+        assertEquals(0L, midSentence.single().trailSilenceMs)
+
+        val shortLowerContinuation =
+            planner.planPassage(
+                passage = passage("lost my ability to"),
+                previousPassageSection = "Chapter 1",
+                engineKind = SpeechEngineKind.KOKORO_82M,
+                profile = NarrationProfile.NATURAL_READING,
+                userSpeed = 1.0f,
+            )
+        assertEquals(BlockKind.PARAGRAPH, shortLowerContinuation.single().blockKind)
+        assertEquals(0L, shortLowerContinuation.single().trailSilenceMs)
+    }
+
+    @Test
+    fun kokoroChunkTrimmerRemovesBakedMidPhraseSilenceAndRebasesCumulativeTimings() {
+        val sr = 24_000
+        // Simulate chunk 1 (prior=4.0s): 320 ms silence lead + 1.0s audio + 580 ms silence tail = 1.90s raw
+        val raw = FloatArray((sr * 1.9f).toInt())
+        val speechStartSample = (sr * 0.32f).toInt()
+        val speechEndSample = (sr * 1.32f).toInt()
+        for (i in speechStartSample until speechEndSample) {
+            raw[i] = 0.15f
+        }
+        val req =
+            SynthesisRequest(
+                passageId = "p1",
+                rawText = "rebounded to the point",
+                spokenText = "the point",
+                alignmentMapper = TextAlignmentMapper.identity("the point"),
+                voiceId = "af_heart",
+                leadSilenceMs = 0L,
+                trailSilenceMs = 0L,
+            )
+        val trimmedMidPhrase =
+            NeuralSpeechEngine.processSynthesizedChunk(
+                rawSamples = raw,
+                sampleRateHz = sr,
+                chunkIndex = 1,
+                isFinal = false,
+                rawWordTimestamps =
+                    listOf(
+                        WordTimestamp("the", 0, 3, 4.32f, 4.55f),
+                        WordTimestamp("point", 4, 9, 4.56f, 5.32f),
+                    ),
+                untrimmedElapsedSec = 4.0f,
+                engineKind = SpeechEngineKind.KOKORO_82M,
+                request = req,
+            )
+        // Trimmed to ~16ms lead (chunk 1) + 1000ms speech + 14ms trail = ~1.030s (instead of 1.90s!)
+        assertTrue(trimmedMidPhrase.samples.size in 24_200..25_800)
+        assertTrue(trimmedMidPhrase.wordTimings.first().startSec in 0.005f..0.035f)
+        assertTrue(trimmedMidPhrase.wordTimings.last().endSec in 1.00f..1.04f)
+
+        // Sentence terminator even when isFinal=true (mid-passage sentence) preserves ~310ms natural breath pause!
+        val trimmedSentence =
+            NeuralSpeechEngine.processSynthesizedChunk(
+                rawSamples = raw,
+                sampleRateHz = sr,
+                chunkIndex = 0,
+                isFinal = true,
+                rawWordTimestamps =
+                    listOf(
+                        WordTimestamp("the", 0, 3, 0.32f, 0.55f),
+                        WordTimestamp("coma.", 4, 9, 0.56f, 1.32f),
+                    ),
+                untrimmedElapsedSec = 0.0f,
+                engineKind = SpeechEngineKind.KOKORO_82M,
+                request = req,
+            )
+        assertTrue(trimmedSentence.samples.size > trimmedMidPhrase.samples.size + 6_500)
+
+        // Dr. abbreviation should NOT trigger a 310ms full-stop pause.
+        val trimmedDr =
+            NeuralSpeechEngine.processSynthesizedChunk(
+                rawSamples = raw,
+                sampleRateHz = sr,
+                chunkIndex = 0,
+                isFinal = true,
+                rawWordTimestamps =
+                    listOf(
+                        WordTimestamp("ask", 0, 3, 0.32f, 0.55f),
+                        WordTimestamp("Dr.", 4, 7, 0.56f, 1.32f),
+                    ),
+                untrimmedElapsedSec = 0.0f,
+                engineKind = SpeechEngineKind.KOKORO_82M,
+                request = req,
+            )
+        assertTrue(trimmedSentence.samples.size > trimmedDr.samples.size + 6_500)
+    }
+
+    @Test
+    fun kokoroPlannerBreaksAtClauseWordsAndBridgesMidSentencePassages() {
+        val sentence =
+            "Mercifully, by the very next morning my breathing and oxygen saturation had rebounded remarkably well after days of intensive hospital monitoring to the exact point where the attending doctors felt comfortable releasing me from the intensive care unit."
+        val chunks =
+            ProsodyPlanner().planPassage(
+                passage = passage(sentence),
+                previousPassageSection = "Chapter 1",
+                engineKind = SpeechEngineKind.KOKORO_82M,
+                profile = NarrationProfile.NATURAL_READING,
+                userSpeed = 1.0f,
+            )
+        assertEquals(2, chunks.size)
+        assertTrue(chunks.all { it.spokenText.length <= 220 })
+        assertTrue(chunks[0].spokenText.endsWith("point"))
+        assertTrue(chunks[1].spokenText.startsWith("where the attending doctors"))
+
+        val p1 =
+            passage(
+                "When I finally regained consciousness, I discovered that I had",
+                id = "p6",
+                section = "Recovery",
+            )
+        val p2 =
+            passage(
+                "lost my ability to smell. As a test, a nurse asked me to blow my nose.",
+                id = "p7",
+                section = "Recovery",
+            )
+        val planner = ProsodyPlanner()
+        val batch =
+            planner.planPassageWithBridge(
+                passage = p1,
+                nextPassage = p2,
+                previousPassageSection = "Recovery",
+                engineKind = SpeechEngineKind.KOKORO_82M,
+                profile = NarrationProfile.NATURAL_READING,
+                userSpeed = 1.0f,
+            )
+        val bridged = batch.chunks.single()
+        assertEquals(
+            "When I finally regained consciousness, I discovered that I had lost my ability to smell.",
+            bridged.spokenText,
+        )
+        assertTrue(batch.nextPassageConsumedRawEnd == "lost my ability to smell.".length)
+        val split = bridged.bridgeSplit!!
+        assertEquals("p7", split.nextPassageId)
+
+        // Word before split maps to p6; word after split maps to p7 ("lost" at index 0..4).
+        val hadStart = bridged.spokenText.indexOf("had")
+        val lostStart = bridged.spokenText.indexOf("lost")
+        val mapped =
+            NeuralSpeechEngine
+                .processSynthesizedChunk(
+                    rawSamples = FloatArray(24_000) { 0.1f },
+                    sampleRateHz = 24_000,
+                    chunkIndex = 0,
+                    isFinal = true,
+                    rawWordTimestamps =
+                        listOf(
+                            WordTimestamp("had", hadStart, hadStart + 3, 0.2f, 0.4f),
+                            WordTimestamp("lost", lostStart, lostStart + 4, 0.42f, 0.65f),
+                        ),
+                    untrimmedElapsedSec = 0f,
+                    engineKind = SpeechEngineKind.KOKORO_82M,
+                    request =
+                        SynthesisRequest(
+                            passageId = p1.id,
+                            rawText = p1.text,
+                            spokenText = bridged.spokenText,
+                            alignmentMapper = bridged.mapper,
+                            voiceId = "af_heart",
+                            bridgeSplit = split,
+                        ),
+                ).wordTimings
+        assertEquals("p6", mapped[0].passageId)
+        assertEquals("had", p1.text.substring(mapped[0].originalStartChar, mapped[0].originalEndChar))
+        assertEquals("p7", mapped[1].passageId)
+        assertEquals("lost", p2.text.substring(mapped[1].originalStartChar, mapped[1].originalEndChar))
+
+        // Remaining portion of p7 starts cleanly at "As a test..." without repeating "lost my ability".
+        val p2Remainder =
+            planner.planPassageWithBridge(
+                passage = p2,
+                nextPassage = null,
+                previousPassageSection = "Recovery",
+                engineKind = SpeechEngineKind.KOKORO_82M,
+                profile = NarrationProfile.NATURAL_READING,
+                userSpeed = 1.0f,
+                startCharOffset = batch.nextPassageConsumedRawEnd,
+            )
+        assertTrue(
+            p2Remainder.chunks
+                .single()
+                .spokenText
+                .startsWith("As a test"),
+        )
+    }
+
+    @Test
+    fun pitchPreservingSpeedScalerRetains1xIdentityAndScalesDurationAndTimings() {
+        val sr = 24_000
+        // 1.0s synthetic 150 Hz harmonic tone cleanly sized beyond Sonic minimum period.
+        val tone = FloatArray(sr) { i -> kotlin.math.sin(2.0 * Math.PI * 150.0 * i / sr).toFloat() * 0.4f }
+
+        val passThrough = PitchPreservingSpeedScaler(sr, 1.0f)
+        assertTrue(passThrough.bypass)
+        assertTrue(passThrough.process(tone, flush = true) === tone)
+
+        val faster = PitchPreservingSpeedScaler(sr, 1.25f)
+        val outFast = faster.process(tone, flush = true)
+        faster.reset()
+        // 1.0s at 1.25x -> ~0.80s (~19,200 samples, within Sonic period quantization).
+        assertTrue("Expected scaled float samples ~19200, got ${outFast.size}", outFast.size in 17_500..21_000)
+
+        val timings = listOf(SpokenWordTiming("hello", "p1", 0, 5, 0.25f, 0.75f))
+        val scaledTimings = faster.scaleTimings(timings)
+        assertEquals(0.20f, scaledTimings.single().startSec, 0.001f)
+        assertEquals(0.60f, scaledTimings.single().endSec, 0.001f)
+
+        assertEquals("1.0x", formatSpeedLabel(1.0f))
+        assertEquals("1.25x", formatSpeedLabel(1.25f))
+        assertEquals("0.8x", formatSpeedLabel(0.8f))
+    }
+
+    @Test
+    fun cleanerSanitizesQuotesStackedPunctAndHeadingsWhilePreservingAlignment() {
+        val planner = ProsodyPlanner()
+        val dialogueRaw = "“Uh. Um.” I stalled. “Really?!” she whispered—and waited..."
+        val dialogueChunks =
+            planner.planPassage(
+                passage = passage(dialogueRaw),
+                previousPassageSection = "Chapter 1",
+                engineKind = SpeechEngineKind.KOKORO_82M,
+                profile = NarrationProfile.NATURAL_READING,
+                userSpeed = 1.0f,
+            )
+        val spoken = dialogueChunks.joinToString(" ") { it.spokenText }
+        assertTrue("got: $spoken", spoken.contains("Uh, Um."))
+        assertTrue("got: $spoken", spoken.contains("Really?"))
+        assertTrue("got: $spoken", !spoken.contains("?!"))
+        assertTrue("got: $spoken", !spoken.contains("“") && !spoken.contains("”") && !spoken.contains("\""))
+
+        val reallyPos = dialogueChunks.first().spokenText.indexOf("Really")
+        val mapped =
+            dialogueChunks.first().mapper.mapWordTimestamp(
+                word = "Really",
+                passageId = "p1",
+                spokenStartChar = reallyPos,
+                spokenEndChar = reallyPos + "Really".length,
+                startSec = 0.5f,
+                endSec = 0.9f,
+            )
+        assertEquals("Really", dialogueRaw.substring(mapped.originalStartChar, mapped.originalEndChar))
+
+        val ch1 =
+            planner.planPassage(
+                passage = passage("CHAPTER 1\n\nWhen I opened my eyes, I saw light.", section = "Ch 1"),
+                previousPassageSection = "Prev",
+                engineKind = SpeechEngineKind.KOKORO_82M,
+                profile = NarrationProfile.NATURAL_READING,
+                userSpeed = 1.0f,
+            )
+        assertTrue(
+            "got: ${ch1.first().spokenText}",
+            ch1.first().spokenText in setOf("Chapter 1", "Chapter one"),
+        )
+        assertEquals(BlockKind.HEADING, ch1.first().blockKind)
+
+        val intro =
+            planner.planPassage(
+                passage = passage("INTRODUCTION\n\nLet us begin.", section = "Intro"),
+                previousPassageSection = "Prev",
+                engineKind = SpeechEngineKind.KOKORO_82M,
+                profile = NarrationProfile.NATURAL_READING,
+                userSpeed = 1.0f,
+            )
+        assertEquals("Introduction", intro.first().spokenText)
+    }
+}

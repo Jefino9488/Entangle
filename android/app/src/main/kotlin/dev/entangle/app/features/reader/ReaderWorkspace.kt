@@ -6,7 +6,13 @@ import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -24,11 +30,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -40,18 +50,25 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -80,17 +97,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.entangle.app.core.AppState
@@ -116,6 +133,8 @@ import dev.entangle.app.domain.SourcePassage
 import dev.entangle.app.domain.TtsState
 import dev.entangle.app.features.references.ReferencePanel
 import dev.entangle.app.features.references.ReferenceReadingPane
+import dev.entangle.app.tts.NarrationProfile
+import dev.entangle.app.tts.formatSpeedLabel
 import dev.entangle.app.ui.EntangleFormatting
 import dev.entangle.app.ui.rememberEntangleHaptics
 import kotlinx.coroutines.FlowPreview
@@ -167,12 +186,16 @@ fun ReaderWorkspace(
     onBottomReaderBack: () -> Unit = {},
     onBottomReaderClose: () -> Unit = {},
     onStartTts: (String?) -> Unit = {},
+    onStartTtsFromOffset: (String, Int) -> Unit = { _, _ -> },
+    onSeekTtsPassage: (String, Int) -> Unit = { _, _ -> },
     onSpeakText: (String) -> Unit = {},
     onToggleTts: () -> Unit = {},
     onNextTts: () -> Unit = {},
     onPrevTts: () -> Unit = {},
     onCycleTtsSpeed: () -> Unit = {},
     onStopTts: () -> Unit = {},
+    onToggleTtsProfile: () -> Unit = {},
+    onOpenTtsSettings: (List<String>) -> Unit = {},
     loadPdfPage: suspend (LibraryDocument, Int, Int) -> DocumentPreview = { doc, pageIndex, width ->
         loadDocumentPreview(doc, pageIndex, targetWidth = width)
     },
@@ -276,7 +299,74 @@ fun ReaderWorkspace(
                     document.pageIndex
             }
         }
-    val currentPassage = passages.find { it.id == state.selectedPassage?.id } ?: passages.firstOrNull()
+    var epubVisibleText by remember(document.id) { mutableStateOf("") }
+    val currentPassage =
+        remember(
+            passages,
+            state.passages,
+            state.selectedPassage?.id,
+            epubFormattedActive,
+            epubVisibleText,
+            epubCurrentPage,
+            epubTotalPages,
+        ) {
+            if (epubFormattedActive) {
+                val fracIdx =
+                    if (epubTotalPages > 1 && state.passages.isNotEmpty()) {
+                        ((epubCurrentPage.toFloat() / (epubTotalPages - 1).toFloat()) * state.passages.lastIndex)
+                            .roundToInt()
+                            .coerceIn(0, state.passages.lastIndex)
+                    } else {
+                        0
+                    }
+                val fallbackEpubPassage =
+                    state.passages.getOrNull(fracIdx) ?: state.passages.firstOrNull()
+                if (epubVisibleText.isNotBlank()) {
+                    findBestVisiblePassageId(state.passages, epubVisibleText, fallbackEpubPassage?.id)
+                        ?.let { id -> state.passages.find { it.id == id } }
+                        ?: fallbackEpubPassage
+                } else {
+                    fallbackEpubPassage
+                }
+            } else {
+                passages.find { it.id == state.selectedPassage?.id } ?: passages.firstOrNull()
+            }
+        }
+    val activeTtsPassage =
+        remember(
+            state.tts.active,
+            state.tts.documentId,
+            state.tts.passageId,
+            state.passages,
+            passages,
+            document.id,
+        ) {
+            if (!state.tts.active || state.tts.documentId != document.id) {
+                null
+            } else {
+                state.passages.find { it.id == state.tts.passageId }
+                    ?: passages.find { it.id == state.tts.passageId }
+            }
+        }
+    val activeTtsSnippet =
+        remember(activeTtsPassage, state.tts.activeWordStartChar) {
+            activeTtsPassage?.let { p ->
+                extractTtsHighlightWindow(p.text, state.tts.activeWordStartChar)
+            }
+        }
+    val activeTtsPassageAnchor =
+        remember(activeTtsPassage, state.tts.activeWordStartChar) {
+            activeTtsPassage?.let { p ->
+                extractTtsAnchorWindow(p.text, state.tts.activeWordStartChar)
+            }
+        }
+    val onListenFromSelection: (String, Int) -> Unit = { passageId, offset ->
+        if (state.tts.active && state.tts.documentId == document.id) {
+            onSeekTtsPassage(passageId, offset)
+        } else {
+            onStartTtsFromOffset(passageId, offset)
+        }
+    }
     val count =
         when {
             epubPagedActive -> epubTotalPages.coerceAtLeast(1)
@@ -444,6 +534,40 @@ fun ReaderWorkspace(
         }
     val density = LocalDensity.current
     val bottomDockPadding = if (state.bottomReader != null) bottomReaderDockHeight else 0.dp
+    val ttsVisibleForDoc = state.tts.active && state.tts.documentId == document.id
+    var ttsWaveDocked by rememberSaveable(document.id) { mutableStateOf(false) }
+    val currentChapterTitle =
+        remember(chapterSummary, epubFormattedActive) {
+            if (epubFormattedActive) {
+                chapterSummary
+                    ?.substringBefore(" · ")
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() && !it.endsWith("% read") }
+            } else {
+                currentPassage?.section?.trim()?.takeIf { it.isNotBlank() }
+            }
+        }
+    val activePageFraction = if (count > 1) activePageIndex.toFloat() / (count - 1).toFloat() else 0f
+    val pagePreviewSamples =
+        remember(
+            state.passages,
+            epubVisibleText,
+            activePageIndex,
+            epubFormattedActive,
+            currentChapterTitle,
+            activePageFraction,
+            currentPassage?.id,
+        ) {
+            extractPagePreviewSamples(
+                passages = state.passages,
+                visibleText = epubVisibleText,
+                activePageIndex = activePageIndex,
+                currentPassage = currentPassage,
+                epubFormatted = epubFormattedActive,
+                chapterTitle = currentChapterTitle,
+                pageFraction = activePageFraction,
+            )
+        }
     Box(Modifier.fillMaxSize().testTag("readerWorkspace")) {
         // Fixed-size viewport with unified MaterialTheme.colorScheme.surfaceContainer overview canvas.
         val clampedOverview = overviewProgress.coerceIn(0f, 1f)
@@ -452,472 +576,337 @@ fun ReaderWorkspace(
         val epubCardRadius = (16f * clampedOverview).dp
         val epubCardElevation = (6f * clampedOverview).dp
         val epubYBiasPx = with(density) { -8.dp.toPx() * overviewProgress }
-        Box(Modifier.fillMaxSize().padding(bottom = bottomDockPadding).background(overviewBg)) {
-            if (carouselEnabled) {
-                ReaderCarouselPeekCards(
-                    overviewProgress = overviewProgress,
-                    currentPage = activePageIndex,
-                    totalPages = count,
-                    dragOffsetPx = carouselDragPx,
-                    isPdf = pdf && showPageImage,
-                    centerBitmap = pdfCenterBitmap,
-                    prevBitmap = if (pdf) neighbors[activePageIndex - 1] else null,
-                    nextBitmap = if (pdf) neighbors[activePageIndex + 1] else null,
-                    pdfColorFilter = pdfColorFilter,
-                    prevText = if (epubPagedActive) epubPrevPreview else "",
-                    nextText = if (epubPagedActive) epubNextPreview else "",
-                    onJumpPage = { target ->
-                        haptics.tap()
-                        jumpToActivePage(target)
-                    },
-                )
-            }
-            val useEpubCardTransform = epubPagedActive && overviewProgress > 0.01f
-            val pdfUnderlayAlpha = if (pdf && showPageImage) (1f - overviewProgress * 1.6f).coerceIn(0f, 1f) else 1f
-            Surface(
-                shape = RoundedCornerShape(if (epubPagedActive) epubCardRadius else 0.dp),
-                shadowElevation = if (epubPagedActive) epubCardElevation else 0.dp,
-                border =
-                    if (useEpubCardTransform) {
-                        BorderStroke(
-                            0.6.dp,
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = (0.45f * clampedOverview).coerceIn(0f, 1f)),
-                        )
-                    } else {
-                        null
-                    },
-                color = if (useEpubCardTransform) MaterialTheme.colorScheme.background else Color.Transparent,
-                modifier =
-                    Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            alpha = pdfUnderlayAlpha
-                            if (useEpubCardTransform) {
-                                scaleX = epubCardScale
-                                scaleY = epubCardScale
-                                translationX = carouselDragPx
-                                translationY = epubYBiasPx
-                            }
-                        },
+        Column(Modifier.fillMaxSize()) {
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(bottom = bottomDockPadding)
+                    .background(overviewBg),
             ) {
-                Box(Modifier.fillMaxSize()) {
-                    if (isComic) {
-                        MangaReader(
-                            localPath = document.localPath,
-                            entries = comicEntries,
-                            pageIndex = document.pageIndex,
-                            mode = mangaMode,
-                            hapticsEnabled = state.readingSettings.hapticsEnabled,
-                            onPageChange = onPageChange,
-                            onToggleControls = { controls = !controls },
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    } else if (isHtml && (htmlFormatted || state.passages.isEmpty())) {
-                        HtmlBookReader(
-                            localPath = document.localPath,
-                            scrollOffset = document.scrollOffset,
-                            settings = state.readingSettings,
-                            onScrollChanged = { scroll -> onPositionChange(document.pageIndex, scroll) },
-                            onToggleControls = { controls = !controls },
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    } else if (isEpub && epubPreparing && (htmlFormatted || state.passages.isEmpty())) {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                CircularProgressIndicator()
-                                Text(
-                                    "Preparing EPUB…",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    } else if (epubFormattedActive) {
-                        if (epubPaged) {
-                            EpubPagedReader(
-                                localPath = epubFormattedPath!!,
-                                epubPath = document.localPath,
-                                initialPage = epubInitialPage,
-                                settings = state.readingSettings,
-                                chapters = epubChapters,
-                                annotations = state.annotations,
-                                navigationCommand = epubNavCommand,
-                                searchRequest = epubSearchReq,
-                                clearSelectionSeq = clearSelSeq,
-                                onPageChanged = { p -> epubPageStore.save(epubPageKey, p, "", 0) },
-                                onPageStateChanged = { p, total ->
-                                    epubCurrentPage = p
-                                    epubTotalPages = total
-                                },
-                                onChapterPagesChanged = { pagesMap -> epubChapterPages = pagesMap },
-                                onAdjacentPagesChanged = { prevText, nextText ->
-                                    epubPrevPreview = prevText
-                                    epubNextPreview = nextText
-                                },
-                                onSelectionChanged = { info -> epubSelection = info },
-                                onAnnotationClicked = { annId ->
-                                    state.annotations.find { it.id == annId }?.let { editingAnnotation = it }
-                                },
-                                onSearchResults = { hits -> epubSearchHits = hits },
-                                onToggleControls = {
-                                    epubSelection = null
-                                    controls = !controls
-                                },
-                                onPaginationFailed = {
-                                    onUpdateReadingSettings(state.readingSettings.copy(epubScrollMode = "vertical"))
-                                },
-                                modifier = Modifier.fillMaxSize(),
+                if (carouselEnabled) {
+                    ReaderCarouselPeekCards(
+                        overviewProgress = overviewProgress,
+                        currentPage = activePageIndex,
+                        totalPages = count,
+                        dragOffsetPx = carouselDragPx,
+                        isPdf = pdf && showPageImage,
+                        centerBitmap = pdfCenterBitmap,
+                        prevBitmap = if (pdf) neighbors[activePageIndex - 1] else null,
+                        nextBitmap = if (pdf) neighbors[activePageIndex + 1] else null,
+                        pdfColorFilter = pdfColorFilter,
+                        prevText = if (epubPagedActive) epubPrevPreview else "",
+                        nextText = if (epubPagedActive) epubNextPreview else "",
+                        onJumpPage = { target ->
+                            haptics.tap()
+                            jumpToActivePage(target)
+                        },
+                    )
+                }
+                val useEpubCardTransform = epubPagedActive && overviewProgress > 0.01f
+                val pdfUnderlayAlpha = if (pdf && showPageImage) (1f - overviewProgress * 1.6f).coerceIn(0f, 1f) else 1f
+                Surface(
+                    shape = RoundedCornerShape(if (epubPagedActive) epubCardRadius else 0.dp),
+                    shadowElevation = if (epubPagedActive) epubCardElevation else 0.dp,
+                    border =
+                        if (useEpubCardTransform) {
+                            BorderStroke(
+                                0.6.dp,
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = (0.45f * clampedOverview).coerceIn(0f, 1f)),
                             )
                         } else {
-                            HtmlBookReader(
-                                localPath = epubFormattedPath!!,
-                                epubPath = document.localPath,
-                                preSanitized = true,
-                                scrollOffset = document.scrollOffset,
-                                settings = state.readingSettings,
-                                chapters = epubChapters,
-                                navigationCommand = epubNavCommand,
-                                onScrollChanged = { scroll -> onPositionChange(document.pageIndex, scroll) },
-                                onScrollProgressChanged = { frac, anchor ->
-                                    epubVerticalFraction = frac
-                                    epubVerticalAnchor = anchor
-                                },
+                            null
+                        },
+                    color = if (useEpubCardTransform) MaterialTheme.colorScheme.background else Color.Transparent,
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                alpha = pdfUnderlayAlpha
+                                if (useEpubCardTransform) {
+                                    scaleX = epubCardScale
+                                    scaleY = epubCardScale
+                                    translationX = carouselDragPx
+                                    translationY = epubYBiasPx
+                                }
+                            },
+                ) {
+                    Box(Modifier.fillMaxSize()) {
+                        if (isComic) {
+                            MangaReader(
+                                localPath = document.localPath,
+                                entries = comicEntries,
+                                pageIndex = document.pageIndex,
+                                mode = mangaMode,
+                                hapticsEnabled = state.readingSettings.hapticsEnabled,
+                                onPageChange = onPageChange,
                                 onToggleControls = { controls = !controls },
                                 modifier = Modifier.fillMaxSize(),
                             )
-                        }
-                    } else if (pdf && showPageImage) {
-                        val bitmap =
-                            state.preview?.bitmap?.takeIf { state.preview.pageIndex == document.pageIndex }
-                                ?: neighbors[document.pageIndex]
-                                ?: state.preview?.bitmap?.takeIf { document.cachedLocally }
-                        val pageReady = !state.previewLoading && state.preview?.pageIndex == document.pageIndex
-                        if (bitmap != null) {
-                            key(document.id) {
-                                PaperPage(
-                                    bitmap,
-                                    state.preview?.pageIndex ?: document.pageIndex,
-                                    state.pdfPassageBounds,
-                                    state.readingSettings.showConnections,
-                                    fold = fold && !controls,
-                                    { id -> passages.find { it.id == id }?.let(onPassageRelations) },
-                                    { controls = !controls },
-                                    Modifier.fillMaxSize(),
-                                    pageCount = count,
-                                    neighbors = neighbors,
-                                    linkedPassages = state.passageLinks.mapTo(mutableSetOf()) { it.passageId },
-                                    ready = pageReady,
-                                    onWord = onPdfWord,
-                                    buttonTurn = buttonTurn,
-                                    onTurnPage = { direction ->
-                                        if (!state.previewLoading) onPageChange(document.pageIndex + direction)
+                        } else if (isHtml && (htmlFormatted || state.passages.isEmpty())) {
+                            HtmlBookReader(
+                                localPath = document.localPath,
+                                scrollOffset = document.scrollOffset,
+                                settings = state.readingSettings,
+                                activeTtsSnippet = activeTtsSnippet,
+                                activeTtsPassageAnchor = activeTtsPassageAnchor,
+                                onScrollChanged = { scroll -> onPositionChange(document.pageIndex, scroll) },
+                                onToggleControls = { controls = !controls },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else if (isEpub && epubPreparing && (htmlFormatted || state.passages.isEmpty())) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    CircularProgressIndicator()
+                                    Text(
+                                        "Preparing EPUB…",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        } else if (epubFormattedActive) {
+                            if (epubPaged) {
+                                EpubPagedReader(
+                                    localPath = epubFormattedPath!!,
+                                    epubPath = document.localPath,
+                                    initialPage = epubInitialPage,
+                                    settings = state.readingSettings,
+                                    chapters = epubChapters,
+                                    annotations = state.annotations,
+                                    navigationCommand = epubNavCommand,
+                                    searchRequest = epubSearchReq,
+                                    clearSelectionSeq = clearSelSeq,
+                                    activeTtsSnippet = activeTtsSnippet,
+                                    activeTtsPassageAnchor = activeTtsPassageAnchor,
+                                    onPageChanged = { p -> epubPageStore.save(epubPageKey, p, "", 0) },
+                                    onPageStateChanged = { p, total ->
+                                        epubCurrentPage = p
+                                        epubTotalPages = total
                                     },
-                                    nightInvert = isDarkTheme && state.readingSettings.pdfNightInvert,
-                                    paperWarmth =
-                                        !isDarkTheme &&
-                                            (state.readingSettings.theme == "paper" || state.readingSettings.theme == "sepia"),
+                                    onChapterPagesChanged = { pagesMap -> epubChapterPages = pagesMap },
+                                    onAdjacentPagesChanged = { prevText, nextText ->
+                                        epubPrevPreview = prevText
+                                        epubNextPreview = nextText
+                                    },
+                                    onVisibleTextChanged = { text -> epubVisibleText = text },
+                                    onSelectionChanged = { info -> epubSelection = info },
+                                    onAnnotationClicked = { annId ->
+                                        state.annotations.find { it.id == annId }?.let { editingAnnotation = it }
+                                    },
+                                    onSearchResults = { hits -> epubSearchHits = hits },
+                                    onToggleControls = {
+                                        epubSelection = null
+                                        controls = !controls
+                                    },
+                                    onPaginationFailed = {
+                                        onUpdateReadingSettings(state.readingSettings.copy(epubScrollMode = "vertical"))
+                                    },
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                HtmlBookReader(
+                                    localPath = epubFormattedPath!!,
+                                    epubPath = document.localPath,
+                                    preSanitized = true,
+                                    scrollOffset = document.scrollOffset,
+                                    settings = state.readingSettings,
+                                    chapters = epubChapters,
+                                    navigationCommand = epubNavCommand,
+                                    activeTtsSnippet = activeTtsSnippet,
+                                    activeTtsPassageAnchor = activeTtsPassageAnchor,
+                                    onScrollChanged = { scroll -> onPositionChange(document.pageIndex, scroll) },
+                                    onScrollProgressChanged = { frac, anchor ->
+                                        epubVerticalFraction = frac
+                                        epubVerticalAnchor = anchor
+                                    },
+                                    onVisibleTextChanged = { text -> epubVisibleText = text },
+                                    onToggleControls = { controls = !controls },
+                                    modifier = Modifier.fillMaxSize(),
                                 )
                             }
-                        } else if (!state.previewLoading && state.pdfReaderError != null) {
-                            Column(Modifier.fillMaxSize()) {
-                                Column(
-                                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Text(state.pdfReaderError, style = MaterialTheme.typography.bodySmall)
-                                    TextButton(onClick = onRetryOriginalPdf) { Text("Retry original PDF") }
+                        } else if (pdf && showPageImage) {
+                            val bitmap =
+                                state.preview?.bitmap?.takeIf { state.preview.pageIndex == document.pageIndex }
+                                    ?: neighbors[document.pageIndex]
+                                    ?: state.preview?.bitmap?.takeIf { document.cachedLocally }
+                            val pageReady = !state.previewLoading && state.preview?.pageIndex == document.pageIndex
+                            if (bitmap != null) {
+                                key(document.id) {
+                                    PaperPage(
+                                        bitmap,
+                                        state.preview?.pageIndex ?: document.pageIndex,
+                                        state.pdfPassageBounds,
+                                        state.readingSettings.showConnections,
+                                        fold = fold && !controls,
+                                        { id -> passages.find { it.id == id }?.let(onPassageRelations) },
+                                        { controls = !controls },
+                                        Modifier.fillMaxSize(),
+                                        pageCount = count,
+                                        neighbors = neighbors,
+                                        linkedPassages = state.passageLinks.mapTo(mutableSetOf()) { it.passageId },
+                                        ready = pageReady,
+                                        onWord = onPdfWord,
+                                        buttonTurn = buttonTurn,
+                                        onTurnPage = { direction ->
+                                            if (!state.previewLoading) onPageChange(document.pageIndex + direction)
+                                        },
+                                        nightInvert = isDarkTheme && state.readingSettings.pdfNightInvert,
+                                        paperWarmth =
+                                            !isDarkTheme &&
+                                                (state.readingSettings.theme == "paper" || state.readingSettings.theme == "sepia"),
+                                        activeTtsPassageId =
+                                            state.tts.passageId.takeIf {
+                                                state.tts.active &&
+                                                    state.tts.documentId == document.id
+                                            },
+                                    )
                                 }
-                                if (passages.isNotEmpty()) {
-                                    key(document.id, document.pageIndex) {
-                                        ReaderContent(
-                                            state,
-                                            passages,
-                                            false,
-                                            panel != null || state.wordLookup != null,
-                                            onPositionChange,
-                                            onSelectPassage,
-                                            onPassageRelations,
-                                            onSaveAnnotation,
-                                            Modifier.weight(1f).fillMaxWidth(),
-                                            onTextWord,
-                                            onStartTts,
+                            } else if (!state.previewLoading && state.pdfReaderError != null) {
+                                Column(Modifier.fillMaxSize()) {
+                                    Column(
+                                        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Text(state.pdfReaderError, style = MaterialTheme.typography.bodySmall)
+                                        TextButton(onClick = onRetryOriginalPdf) { Text("Retry original PDF") }
+                                    }
+                                    if (passages.isNotEmpty()) {
+                                        key(document.id, document.pageIndex) {
+                                            ReaderContent(
+                                                state,
+                                                passages,
+                                                false,
+                                                panel != null || state.wordLookup != null,
+                                                onPositionChange,
+                                                onSelectPassage,
+                                                onPassageRelations,
+                                                onSaveAnnotation,
+                                                Modifier.weight(1f).fillMaxWidth(),
+                                                onTextWord,
+                                                onStartTts,
+                                                onListenFromSelection,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (state.previewLoading) {
+                                Surface(
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+                                    shadowElevation = 4.dp,
+                                    modifier =
+                                        Modifier
+                                            .align(
+                                                if (bitmap == null || passages.isEmpty()) Alignment.Center else Alignment.TopCenter,
+                                            ).padding(top = if (bitmap == null || passages.isEmpty()) 0.dp else 12.dp),
+                                ) {
+                                    Row(
+                                        Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        LoadingIndicator(Modifier.size(22.dp))
+                                        Text(
+                                            if (state.pdfDownloadingOriginal) {
+                                                "Downloading original PDF…"
+                                            } else if (!document.cachedLocally && document.isAvailableRemotely) {
+                                                "Streaming page ${document.pageIndex + 1} from Google Drive…"
+                                            } else {
+                                                "Rendering page ${document.pageIndex + 1}…"
+                                            },
+                                            style = MaterialTheme.typography.labelMedium,
                                         )
                                     }
                                 }
                             }
+                        } else {
+                            key(document.id, document.pageIndex) {
+                                ReaderContent(
+                                    state,
+                                    passages,
+                                    false,
+                                    panel != null || state.wordLookup != null,
+                                    onPositionChange,
+                                    onSelectPassage,
+                                    onPassageRelations,
+                                    onSaveAnnotation,
+                                    Modifier.fillMaxSize(),
+                                    onTextWord,
+                                    onStartTts,
+                                    onListenFromSelection,
+                                )
+                            }
                         }
-                        if (state.previewLoading) {
+                        if (!controls && currentBookmark != null) {
                             Surface(
-                                shape = RoundedCornerShape(20.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
-                                shadowElevation = 4.dp,
-                                modifier =
-                                    Modifier
-                                        .align(
-                                            if (bitmap == null || passages.isEmpty()) Alignment.Center else Alignment.TopCenter,
-                                        ).padding(top = if (bitmap == null || passages.isEmpty()) 0.dp else 12.dp),
+                                onClick = {
+                                    navInitialTab = 1
+                                    dialog = "annotations"
+                                },
+                                shape = RoundedCornerShape(bottomStart = 10.dp, bottomEnd = 10.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.85f),
+                                tonalElevation = 2.dp,
+                                modifier = Modifier.align(Alignment.TopEnd).padding(end = 14.dp),
                             ) {
-                                Row(
-                                    Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    LoadingIndicator(Modifier.size(22.dp))
-                                    Text(
-                                        if (state.pdfDownloadingOriginal) {
-                                            "Downloading original PDF…"
-                                        } else if (!document.cachedLocally && document.isAvailableRemotely) {
-                                            "Streaming page ${document.pageIndex + 1} from Google Drive…"
-                                        } else {
-                                            "Rendering page ${document.pageIndex + 1}…"
-                                        },
-                                        style = MaterialTheme.typography.labelMedium,
-                                    )
+                                Box(Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+                                    BookmarkRibbonIcon(filled = true, tint = MaterialTheme.colorScheme.primary)
                                 }
                             }
                         }
-                    } else {
-                        key(document.id, document.pageIndex) {
-                            ReaderContent(
-                                state,
-                                passages,
-                                false,
-                                panel != null || state.wordLookup != null,
-                                onPositionChange,
-                                onSelectPassage,
-                                onPassageRelations,
-                                onSaveAnnotation,
-                                Modifier.fillMaxSize(),
-                                onTextWord,
-                                onStartTts,
+                        if (controls && carouselEnabled) {
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .pointerInput(activePageIndex, count) {
+                                        detectTapGestures(
+                                            onTap = { controls = false },
+                                        )
+                                    }.pointerInput(activePageIndex, count) {
+                                        detectHorizontalDragGestures(
+                                            onDragStart = { rawCarouselDragPx = 0f },
+                                            onHorizontalDrag = { _, delta ->
+                                                val proposed = rawCarouselDragPx + delta
+                                                val maxDrag = size.width * 0.45f
+                                                val limited =
+                                                    when {
+                                                        proposed > 0f && activePageIndex == 0 -> proposed * 0.25f
+                                                        proposed < 0f && activePageIndex + 1 >= count -> proposed * 0.25f
+                                                        else -> proposed
+                                                    }
+                                                rawCarouselDragPx = limited.coerceIn(-maxDrag, maxDrag)
+                                            },
+                                            onDragEnd = {
+                                                val threshold = size.width * 0.16f
+                                                when {
+                                                    rawCarouselDragPx > threshold && activePageIndex > 0 ->
+                                                        stepPage(-1)
+                                                    rawCarouselDragPx < -threshold && activePageIndex + 1 < count ->
+                                                        stepPage(1)
+                                                }
+                                                rawCarouselDragPx = 0f
+                                            },
+                                            onDragCancel = { rawCarouselDragPx = 0f },
+                                        )
+                                    },
                             )
                         }
                     }
-                    if (!controls && currentBookmark != null) {
-                        Surface(
-                            onClick = {
-                                navInitialTab = 1
-                                dialog = "annotations"
-                            },
-                            shape = RoundedCornerShape(bottomStart = 10.dp, bottomEnd = 10.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.85f),
-                            tonalElevation = 2.dp,
-                            modifier = Modifier.align(Alignment.TopEnd).padding(end = 14.dp),
-                        ) {
-                            Box(Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
-                                BookmarkRibbonIcon(filled = true, tint = MaterialTheme.colorScheme.primary)
-                            }
-                        }
-                    }
-                    if (controls && carouselEnabled) {
-                        Box(
-                            Modifier
-                                .fillMaxSize()
-                                .pointerInput(activePageIndex, count) {
-                                    detectTapGestures(
-                                        onTap = { controls = false },
-                                    )
-                                }.pointerInput(activePageIndex, count) {
-                                    detectHorizontalDragGestures(
-                                        onDragStart = { rawCarouselDragPx = 0f },
-                                        onHorizontalDrag = { _, delta ->
-                                            val proposed = rawCarouselDragPx + delta
-                                            val maxDrag = size.width * 0.45f
-                                            val limited =
-                                                when {
-                                                    proposed > 0f && activePageIndex == 0 -> proposed * 0.25f
-                                                    proposed < 0f && activePageIndex + 1 >= count -> proposed * 0.25f
-                                                    else -> proposed
-                                                }
-                                            rawCarouselDragPx = limited.coerceIn(-maxDrag, maxDrag)
-                                        },
-                                        onDragEnd = {
-                                            val threshold = size.width * 0.16f
-                                            when {
-                                                rawCarouselDragPx > threshold && activePageIndex > 0 ->
-                                                    stepPage(-1)
-                                                rawCarouselDragPx < -threshold && activePageIndex + 1 < count ->
-                                                    stepPage(1)
-                                            }
-                                            rawCarouselDragPx = 0f
-                                        },
-                                        onDragCancel = { rawCarouselDragPx = 0f },
-                                    )
-                                },
-                        )
-                    }
                 }
             }
-            AnimatedVisibility(
-                visible = controls,
-                enter =
-                    fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
-                        slideInVertically(MaterialTheme.motionScheme.fastSpatialSpec()) { -it / 3 },
-                exit =
-                    fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
-                        slideOutVertically(MaterialTheme.motionScheme.fastSpatialSpec()) { -it / 3 },
-                modifier = Modifier.align(Alignment.TopCenter),
-            ) {
-                ReaderOverviewTopBar(
-                    title = EntangleFormatting.readableBookTitle(document.title),
-                    bookmarked = currentBookmark != null,
-                    showAppearanceButton = isEpub || isHtml || pdf,
-                    onBack = onOpenLibrary,
-                    onOpenBookSwitch = { dialog = "books" },
-                    onSearch = { dialog = "search" },
-                    onToggleBookmark = toggleCurrentBookmark,
-                    onOpenAppearance = {
-                        haptics.tap()
-                        dialog = "appearance"
-                    },
-                    menuExpanded = menu,
-                    onOpenMenu = { menu = true },
-                    onDismissMenu = { menu = false },
-                    seamless = carouselEnabled,
+            if (ttsVisibleForDoc && !controls) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth().navigationBarsPadding(),
                 ) {
-                    DropdownMenuItem(
-                        text = { Text("Contents, bookmarks & quotes") },
-                        onClick = {
-                            menu = false
-                            navInitialTab = 0
-                            dialog = "contents"
-                        },
-                        modifier = Modifier.testTag("readerContents"),
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Quotes & notes (${state.annotations.count { it.kind != "bookmark" }})") },
-                        onClick = {
-                            menu = false
-                            navInitialTab = 2
-                            dialog = "annotations"
-                        },
-                        modifier = Modifier.testTag("readerAnnotations"),
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Go to page") },
-                        onClick = {
-                            menu = false
-                            dialog = "page"
-                        },
-                    )
-                    if (state.passages.isNotEmpty()) {
-                        DropdownMenuItem(
-                            text = { Text(if (state.tts.active && state.tts.playing) "Pause read aloud" else "Read aloud (TTS)") },
-                            leadingIcon = { HeadphonesIcon(active = state.tts.active && state.tts.playing) },
-                            onClick = {
-                                menu = false
-                                haptics.tap()
-                                if (state.tts.active) onToggleTts() else onStartTts(currentPassage?.id)
-                            },
-                            modifier = Modifier.testTag("readerTtsButton"),
-                        )
-                    }
-                    if (currentPassage != null && onOpenKnowledge != null) {
-                        DropdownMenuItem(
-                            text = { Text("Passage connections") },
-                            onClick = {
-                                menu = false
-                                onPassageRelations(currentPassage)
-                            },
-                            modifier = Modifier.testTag("currentPassageConnections"),
-                        )
-                    }
-                    if (pdf && !document.isAvailableRemotely) {
-                        DropdownMenuItem(
-                            text = { Text(if (showPageImage) "Read as text" else "Original PDF page") },
-                            onClick = {
-                                menu = false
-                                val nextPdf = !showLocalPdfImage
-                                onReaderSwitched(
-                                    if (showLocalPdfImage) "pdf_original" else "pdf_text",
-                                    if (nextPdf) "pdf_original" else "pdf_text",
-                                    document,
-                                )
-                                showLocalPdfImage = nextPdf
-                            },
-                            modifier = Modifier.testTag("toggleReaderView"),
-                        )
-                    }
-                    if (isComic) {
-                        DropdownMenuItem(
-                            text = { Text("Mode: Vertical (Webtoon)") },
-                            onClick = {
-                                menu = false
-                                mangaMode = MangaReadMode.WEBTOON
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Mode: Manga (Right to Left)") },
-                            onClick = {
-                                menu = false
-                                mangaMode = MangaReadMode.MANGA_RTL
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Mode: Comic (Left to Right)") },
-                            onClick = {
-                                menu = false
-                                mangaMode = MangaReadMode.COMIC_LTR
-                            },
-                        )
-                    }
-                    if (isEpub && epubFormattedPath != null && htmlFormatted) {
-                        DropdownMenuItem(
-                            text = { Text(if (epubPaged) "Vertical scroll EPUB" else "Horizontal paged EPUB") },
-                            onClick = {
-                                menu = false
-                                val nextMode = if (epubPaged) "vertical" else "horizontal"
-                                onUpdateReadingSettings(state.readingSettings.copy(epubScrollMode = nextMode))
-                            },
-                        )
-                    }
-                    if ((isHtml || isEpub) && state.passages.isNotEmpty()) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    when {
-                                        htmlFormatted -> "Read indexed passages"
-                                        isEpub -> "Formatted EPUB"
-                                        else -> "Formatted HTML"
-                                    },
-                                )
-                            },
-                            onClick = {
-                                menu = false
-                                val nextHtml = !htmlFormatted
-                                onReaderSwitched(
-                                    if (htmlFormatted) {
-                                        if (isEpub) "epub_formatted" else "html_formatted"
-                                    } else {
-                                        "indexed_text"
-                                    },
-                                    if (nextHtml) {
-                                        if (isEpub) "epub_formatted" else "html_formatted"
-                                    } else {
-                                        "indexed_text"
-                                    },
-                                    document,
-                                )
-                                htmlFormatted = nextHtml
-                            },
-                        )
-                    }
-                    DropdownMenuItem(
-                        text = { Text("General settings") },
-                        onClick = {
-                            menu = false
-                            onOpenSettings()
-                        },
-                    )
-                }
-            }
-            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
-                if (state.tts.active && state.tts.documentId == document.id) {
                     TtsMiniPanel(
                         tts = state.tts,
+                        waveDocked = ttsWaveDocked,
+                        onToggleWaveDock = { ttsWaveDocked = !ttsWaveDocked },
                         onTogglePlayPause = {
                             haptics.tap()
                             onToggleTts()
@@ -934,38 +923,255 @@ fun ReaderWorkspace(
                             haptics.tap()
                             onCycleTtsSpeed()
                         },
+                        onToggleProfile = {
+                            haptics.tap()
+                            onToggleTtsProfile()
+                        },
+                        onOpenSettings = {
+                            haptics.tap()
+                            onOpenTtsSettings(pagePreviewSamples)
+                        },
                         onClose = {
                             haptics.tap()
+                            ttsWaveDocked = false
                             onStopTts()
                         },
                     )
                 }
-                if (controls) {
-                    ReaderOverviewBottomBar(
-                        currentPage = activePageIndex,
-                        totalPages = count,
-                        chapterSummary = chapterSummary,
-                        chapterFractions = chapterFractions,
-                        enabled = !pdf || !state.previewLoading,
-                        onOpenContents = {
+            }
+        }
+        AnimatedVisibility(
+            visible = controls,
+            enter =
+                fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                    slideInVertically(MaterialTheme.motionScheme.fastSpatialSpec()) { -it / 3 },
+            exit =
+                fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                    slideOutVertically(MaterialTheme.motionScheme.fastSpatialSpec()) { -it / 3 },
+            modifier = Modifier.align(Alignment.TopCenter),
+        ) {
+            ReaderOverviewTopBar(
+                title = EntangleFormatting.readableBookTitle(document.title),
+                bookmarked = currentBookmark != null,
+                showAppearanceButton = isEpub || isHtml || pdf,
+                onBack = onOpenLibrary,
+                onOpenBookSwitch = { dialog = "books" },
+                onSearch = { dialog = "search" },
+                onToggleBookmark = toggleCurrentBookmark,
+                onOpenAppearance = {
+                    haptics.tap()
+                    dialog = "appearance"
+                },
+                menuExpanded = menu,
+                onOpenMenu = { menu = true },
+                onDismissMenu = { menu = false },
+                seamless = carouselEnabled,
+                showReadAloudButton = state.passages.isNotEmpty() || document.indexedPassages > 0,
+                readAloudActive = state.tts.active && state.tts.documentId == document.id && state.tts.playing,
+                onReadAloud = {
+                    haptics.tap()
+                    menu = false
+                    dialog = "ttsStart"
+                },
+            ) {
+                DropdownMenuItem(
+                    text = { Text("Contents, bookmarks & quotes") },
+                    onClick = {
+                        menu = false
+                        navInitialTab = 0
+                        dialog = "contents"
+                    },
+                    modifier = Modifier.testTag("readerContents"),
+                )
+                DropdownMenuItem(
+                    text = { Text("Quotes & notes (${state.annotations.count { it.kind != "bookmark" }})") },
+                    onClick = {
+                        menu = false
+                        navInitialTab = 2
+                        dialog = "annotations"
+                    },
+                    modifier = Modifier.testTag("readerAnnotations"),
+                )
+                DropdownMenuItem(
+                    text = { Text("Go to page") },
+                    onClick = {
+                        menu = false
+                        dialog = "page"
+                    },
+                )
+                if (state.passages.isNotEmpty() || document.indexedPassages > 0) {
+                    DropdownMenuItem(
+                        text = { Text(if (state.tts.active && state.tts.playing) "Read aloud controls" else "Read aloud (TTS)") },
+                        leadingIcon = { HeadphonesIcon(active = state.tts.active && state.tts.playing) },
+                        onClick = {
+                            menu = false
                             haptics.tap()
-                            navInitialTab = 0
-                            dialog = "contents"
+                            dialog = "ttsStart"
                         },
-                        onStepPage = stepPage,
-                        onOpenPagePicker = { dialog = "page" },
-                        onScrubStart = {},
-                        onScrubFinish = { targetPage -> jumpToActivePage(targetPage) },
-                        seamless = carouselEnabled,
-                    )
-                } else {
-                    ImmersiveProgressFooter(
-                        currentPage = activePageIndex,
-                        totalPages = count,
-                        chapterFractions = chapterFractions,
-                        onOpenOverview = { controls = true },
+                        modifier = Modifier.testTag("readerTtsButton"),
                     )
                 }
+                if (currentPassage != null && onOpenKnowledge != null) {
+                    DropdownMenuItem(
+                        text = { Text("Passage connections") },
+                        onClick = {
+                            menu = false
+                            onPassageRelations(currentPassage)
+                        },
+                        modifier = Modifier.testTag("currentPassageConnections"),
+                    )
+                }
+                if (pdf && !document.isAvailableRemotely) {
+                    DropdownMenuItem(
+                        text = { Text(if (showPageImage) "Read as text" else "Original PDF page") },
+                        onClick = {
+                            menu = false
+                            val nextPdf = !showLocalPdfImage
+                            onReaderSwitched(
+                                if (showLocalPdfImage) "pdf_original" else "pdf_text",
+                                if (nextPdf) "pdf_original" else "pdf_text",
+                                document,
+                            )
+                            showLocalPdfImage = nextPdf
+                        },
+                        modifier = Modifier.testTag("toggleReaderView"),
+                    )
+                }
+                if (isComic) {
+                    DropdownMenuItem(
+                        text = { Text("Mode: Vertical (Webtoon)") },
+                        onClick = {
+                            menu = false
+                            mangaMode = MangaReadMode.WEBTOON
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Mode: Manga (Right to Left)") },
+                        onClick = {
+                            menu = false
+                            mangaMode = MangaReadMode.MANGA_RTL
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Mode: Comic (Left to Right)") },
+                        onClick = {
+                            menu = false
+                            mangaMode = MangaReadMode.COMIC_LTR
+                        },
+                    )
+                }
+                if (isEpub && epubFormattedPath != null && htmlFormatted) {
+                    DropdownMenuItem(
+                        text = { Text(if (epubPaged) "Vertical scroll EPUB" else "Horizontal paged EPUB") },
+                        onClick = {
+                            menu = false
+                            val nextMode = if (epubPaged) "vertical" else "horizontal"
+                            onUpdateReadingSettings(state.readingSettings.copy(epubScrollMode = nextMode))
+                        },
+                    )
+                }
+                if ((isHtml || isEpub) && state.passages.isNotEmpty()) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                when {
+                                    htmlFormatted -> "Read indexed passages"
+                                    isEpub -> "Formatted EPUB"
+                                    else -> "Formatted HTML"
+                                },
+                            )
+                        },
+                        onClick = {
+                            menu = false
+                            val nextHtml = !htmlFormatted
+                            onReaderSwitched(
+                                if (htmlFormatted) {
+                                    if (isEpub) "epub_formatted" else "html_formatted"
+                                } else {
+                                    "indexed_text"
+                                },
+                                if (nextHtml) {
+                                    if (isEpub) "epub_formatted" else "html_formatted"
+                                } else {
+                                    "indexed_text"
+                                },
+                                document,
+                            )
+                            htmlFormatted = nextHtml
+                        },
+                    )
+                }
+                DropdownMenuItem(
+                    text = { Text("General settings") },
+                    onClick = {
+                        menu = false
+                        onOpenSettings()
+                    },
+                )
+            }
+        }
+        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+            if (ttsVisibleForDoc && controls) {
+                TtsMiniPanel(
+                    tts = state.tts,
+                    waveDocked = ttsWaveDocked,
+                    onToggleWaveDock = { ttsWaveDocked = !ttsWaveDocked },
+                    onTogglePlayPause = {
+                        haptics.tap()
+                        onToggleTts()
+                    },
+                    onPrev = {
+                        haptics.tap()
+                        onPrevTts()
+                    },
+                    onNext = {
+                        haptics.tap()
+                        onNextTts()
+                    },
+                    onCycleSpeed = {
+                        haptics.tap()
+                        onCycleTtsSpeed()
+                    },
+                    onToggleProfile = {
+                        haptics.tap()
+                        onToggleTtsProfile()
+                    },
+                    onOpenSettings = {
+                        haptics.tap()
+                        onOpenTtsSettings(pagePreviewSamples)
+                    },
+                    onClose = {
+                        haptics.tap()
+                        ttsWaveDocked = false
+                        onStopTts()
+                    },
+                )
+            }
+            if (controls) {
+                ReaderOverviewBottomBar(
+                    currentPage = activePageIndex,
+                    totalPages = count,
+                    chapterSummary = chapterSummary,
+                    chapterFractions = chapterFractions,
+                    enabled = !pdf || !state.previewLoading,
+                    onOpenContents = {
+                        haptics.tap()
+                        navInitialTab = 0
+                        dialog = "contents"
+                    },
+                    onStepPage = stepPage,
+                    onOpenPagePicker = { dialog = "page" },
+                    onScrubStart = {},
+                    onScrubFinish = { targetPage -> jumpToActivePage(targetPage) },
+                    seamless = carouselEnabled,
+                )
+            } else if (!ttsVisibleForDoc) {
+                ImmersiveProgressFooter(
+                    currentPage = activePageIndex,
+                    totalPages = count,
+                    chapterFractions = chapterFractions,
+                    onOpenOverview = { controls = true },
+                )
             }
         }
         if (epubPagedActive && !controls) {
@@ -1013,7 +1219,12 @@ fun ReaderWorkspace(
                     epubSelection = null
                 },
                 onSpeak = { selected ->
-                    onSpeakText(selected)
+                    val hit = findPassageOffsetForSelection(state.passages, selected)
+                    if (hit != null && selected.length >= 24) {
+                        onStartTtsFromOffset(hit.first, hit.second)
+                    } else {
+                        onSpeakText(selected)
+                    }
                     clearSelSeq++
                     epubSelection = null
                 },
@@ -1264,6 +1475,75 @@ fun ReaderWorkspace(
                     }
                 }
             }
+        "ttsStart" -> {
+            val candidates =
+                remember(
+                    state.passages,
+                    epubVisibleText,
+                    activePageIndex,
+                    epubFormattedActive,
+                    currentChapterTitle,
+                    activePageFraction,
+                    currentPassage?.id,
+                ) {
+                    extractPageStartCandidates(
+                        passages = state.passages,
+                        visibleText = epubVisibleText,
+                        activePageIndex = activePageIndex,
+                        currentPassage = currentPassage,
+                        epubFormatted = epubFormattedActive,
+                        chapterTitle = currentChapterTitle,
+                        pageFraction = activePageFraction,
+                    )
+                }
+            val startContextLabel =
+                listOfNotNull(
+                    currentChapterTitle,
+                    if (epubVerticalActive) {
+                        "${(activePageFraction * 100).roundToInt().coerceIn(0, 100)}% read"
+                    } else {
+                        "Page ${activePageIndex + 1} of $count"
+                    },
+                ).joinToString(" · ")
+            TtsStartOptionsSheet(
+                tts = state.tts,
+                isActiveForDoc = ttsVisibleForDoc,
+                waveDocked = ttsWaveDocked,
+                contextLabel = startContextLabel,
+                candidates = candidates,
+                onStartFromPage = {
+                    dialog = null
+                    controls = false
+                    val targetId = candidates.firstOrNull()?.passage?.id ?: currentPassage?.id
+                    onStartTts(targetId)
+                },
+                onStartFromCandidate = { candidate ->
+                    dialog = null
+                    controls = false
+                    onStartTtsFromOffset(candidate.passage.id, candidate.charOffset)
+                },
+                onTogglePlayPause = {
+                    dialog = null
+                    controls = false
+                    onToggleTts()
+                },
+                onToggleWaveDock = {
+                    ttsWaveDocked = !ttsWaveDocked
+                    dialog = null
+                    controls = false
+                },
+                onStopTts = {
+                    dialog = null
+                    ttsWaveDocked = false
+                    onStopTts()
+                },
+                onOpenVoiceSettings = {
+                    dialog = null
+                    onOpenTtsSettings(pagePreviewSamples)
+                },
+                onDismiss = { dialog = null },
+            )
+        }
     }
     pendingNoteQuote?.let { quote ->
         HighlightNoteSheet(
@@ -1361,9 +1641,21 @@ private fun ReaderContent(
     modifier: Modifier,
     onTextWord: (String) -> Unit,
     onSpeakPassage: ((String) -> Unit)? = null,
+    onListenFromSelection: ((String, Int) -> Unit)? = null,
 ) {
     val document = state.selectedDocument ?: return
     val scroll = rememberScrollState(document.scrollOffset)
+    var activeWordY by remember { mutableStateOf<Float?>(null) }
+    LaunchedEffect(state.tts.active, state.tts.passageId, state.tts.activeWordStartChar, activeWordY) {
+        val targetY = activeWordY ?: return@LaunchedEffect
+        if (!state.tts.active || !state.tts.playing) return@LaunchedEffect
+        val viewportHeight = scroll.viewportSize.takeIf { it > 0 } ?: return@LaunchedEffect
+        val cur = scroll.value.toFloat()
+        if (targetY < cur + viewportHeight * 0.15f || targetY > cur + viewportHeight * 0.72f) {
+            val dest = (targetY - viewportHeight * 0.30f).roundToInt().coerceIn(0, scroll.maxValue)
+            scroll.animateScrollTo(dest)
+        }
+    }
     val positionCallback by rememberUpdatedState(onPositionChange)
     val contentReady =
         if (showPageImage && document.mediaType == "application/pdf") {
@@ -1432,6 +1724,13 @@ private fun ReaderContent(
             if (passages.isNotEmpty()) Text("Select Text above to annotate or explore the concepts on this page.")
         } else if (passages.isNotEmpty()) {
             passages.forEach { passage ->
+                val passageTtsActive = state.tts.active && state.tts.documentId == document.id && state.tts.passageId == passage.id
+                val wordRange =
+                    if (passageTtsActive && state.tts.activeWordStartChar != null && state.tts.activeWordEndChar != null) {
+                        TextRange(state.tts.activeWordStartChar, state.tts.activeWordEndChar)
+                    } else {
+                        null
+                    }
                 PassageContent(
                     passage,
                     document.pageIndex,
@@ -1443,8 +1742,11 @@ private fun ReaderContent(
                     onRelations = onPassageRelations,
                     onWord = onTextWord,
                     settings = state.readingSettings,
-                    isTtsActive = state.tts.active && state.tts.documentId == document.id && state.tts.passageId == passage.id,
+                    isTtsActive = passageTtsActive,
                     onSpeakPassage = onSpeakPassage,
+                    activeWordRange = wordRange,
+                    onListenFromSelection = onListenFromSelection,
+                    onActiveWordY = if (passageTtsActive) { y -> activeWordY = y } else null,
                 )
             }
         } else {
@@ -1463,67 +1765,717 @@ private fun ReaderContent(
     }
 }
 
+private fun normalizeMatchText(raw: String): String =
+    raw
+        .replace('\u2018', '\'')
+        .replace('\u2019', '\'')
+        .replace('\u201C', '"')
+        .replace('\u201D', '"')
+        .replace('\u2013', '-')
+        .replace('\u2014', '-')
+        .replace("\u00AD", "")
+        .replace(Regex("""\s+"""), " ")
+        .trim()
+
+private val DROP_CAP_SPACE_REGEX = Regex("""\b([b-hj-z])\s+([a-z']{2,})\b""")
+
+private fun collapseDropCapForMatch(rawLower: String): String = DROP_CAP_SPACE_REGEX.replace(rawLower, "$1$2")
+
+private fun locateAnchorWordIndex(
+    rawText: String,
+    needle: String,
+    anchorWord: String?,
+): Int {
+    if (anchorWord.isNullOrBlank()) return 0
+    val direct = rawText.indexOf(anchorWord, ignoreCase = true)
+    val baseIdx =
+        if (direct >= 0) {
+            direct
+        } else if (anchorWord.length >= 3) {
+            val splitPattern =
+                Regex(
+                    """(?i)\b${Regex.escape(anchorWord.take(1))}\s+${Regex.escape(anchorWord.drop(1))}""",
+                )
+            splitPattern.find(rawText)?.range?.first ?: 0
+        } else {
+            0
+        }
+    val startsWithQuote = needle.trimStart().firstOrNull() in setOf('"', '\'', '\u201C', '\u2018')
+    return if (startsWithQuote && baseIdx > 0 && rawText[baseIdx - 1] in setOf('"', '\'', '\u201C', '\u2018')) {
+        baseIdx - 1
+    } else {
+        baseIdx
+    }
+}
+
+internal fun findBestVisiblePassageId(
+    passages: List<SourcePassage>,
+    visibleText: String,
+    fallbackSelectedId: String?,
+): String? {
+    val clean = normalizeMatchText(visibleText)
+    if (clean.length < 8 || passages.isEmpty()) return fallbackSelectedId
+    val lines =
+        clean
+            .split('\n', '.', '!', '?')
+            .map { it.trim() }
+            .filter { it.length >= 10 }
+    val probe = (lines.firstOrNull { !it.all(Char::isDigit) } ?: clean).take(36).lowercase()
+    if (probe.length >= 8) {
+        val dropProbe = collapseDropCapForMatch(probe)
+        passages
+            .firstOrNull {
+                val pLower = normalizeMatchText(it.text).lowercase()
+                pLower.contains(probe) || collapseDropCapForMatch(pLower).contains(dropProbe)
+            }?.let { return it.id }
+    }
+    val words =
+        clean
+            .lowercase()
+            .replace(Regex("""[^a-z0-9 ]+"""), " ")
+            .split(Regex("""\s+"""))
+            .filter { it.length >= 4 }
+            .distinct()
+            .take(18)
+    if (words.size >= 3) {
+        val best =
+            passages.maxByOrNull { passage ->
+                val pLower = collapseDropCapForMatch(normalizeMatchText(passage.text).lowercase())
+                words.count { w -> pLower.contains(w) }
+            }
+        if (best != null) {
+            val bestLower = collapseDropCapForMatch(normalizeMatchText(best.text).lowercase())
+            if (words.count { bestLower.contains(it) } >= 3) {
+                return best.id
+            }
+        }
+    }
+    return fallbackSelectedId
+}
+
+internal fun findPassageOffsetForSelection(
+    passages: List<SourcePassage>,
+    selection: String,
+): Pair<String, Int>? {
+    val rawClean = normalizeMatchText(selection)
+    val needle = rawClean.take(44)
+    if (needle.length < 6) return null
+    val dropNeedle = collapseDropCapForMatch(needle.lowercase())
+    val words =
+        needle
+            .replace(Regex("""[^\p{L}\p{N}]+"""), " ")
+            .trim()
+            .split(Regex("""\s+"""))
+            .filter { it.length >= 2 }
+    val anchorWord = words.firstOrNull()
+    for (p in passages) {
+        val exactIdx = p.text.indexOf(needle, ignoreCase = true)
+        if (exactIdx >= 0) return p.id to exactIdx
+        val pNorm = normalizeMatchText(p.text)
+        val pDropLower = collapseDropCapForMatch(pNorm.lowercase())
+        if (pNorm.contains(needle, ignoreCase = true) || pDropLower.contains(dropNeedle)) {
+            return p.id to locateAnchorWordIndex(p.text, needle, anchorWord)
+        }
+    }
+    val longWords =
+        rawClean
+            .replace(Regex("""[^\p{L}\p{N}]+"""), " ")
+            .trim()
+            .split(Regex("""\s+"""))
+            .filter { it.length >= 3 }
+    if (longWords.size >= 3) {
+        val phrase = longWords.take(4)
+        for (p in passages) {
+            val pLower = collapseDropCapForMatch(normalizeMatchText(p.text).lowercase())
+            if (phrase.all { pLower.contains(it.lowercase()) }) {
+                return p.id to locateAnchorWordIndex(p.text, needle, phrase.first())
+            }
+        }
+    }
+    return null
+}
+
+private fun extractTtsHighlightWindow(
+    text: String,
+    startChar: Int?,
+): String? {
+    val clean = text.trim()
+    if (clean.isEmpty()) return null
+    val idx = (startChar ?: 0).coerceIn(0, clean.lastIndex)
+    var winStart = idx
+    while (winStart > 0 && idx - winStart < 12 && !clean[winStart - 1].isWhitespace()) winStart--
+    val winEnd = minOf(clean.length, winStart + 56)
+    return clean
+        .substring(winStart, winEnd)
+        .replace(Regex("""\s+"""), " ")
+        .trim()
+        .takeIf { it.length >= 3 }
+}
+
+private fun extractTtsAnchorWindow(
+    text: String,
+    startChar: Int?,
+): String? {
+    val clean = text.trim()
+    if (clean.isEmpty()) return null
+    val idx = (startChar ?: 0).coerceIn(0, clean.lastIndex)
+    var anchorStart = idx
+    while (anchorStart > 0 && idx - anchorStart < 110) {
+        val prev = clean[anchorStart - 1]
+        if (prev == '\n') break
+        if (anchorStart >= 2 && clean[anchorStart - 2] in charArrayOf('.', '!', '?') && prev.isWhitespace()) {
+            break
+        }
+        anchorStart--
+    }
+    if (anchorStart > 0 && !clean[anchorStart - 1].isWhitespace() && clean[anchorStart - 1] != '\n') {
+        while (anchorStart < idx && !clean[anchorStart].isWhitespace()) anchorStart++
+        while (anchorStart < clean.length && clean[anchorStart].isWhitespace()) anchorStart++
+    }
+    var anchorEnd = minOf(clean.length, anchorStart + 80)
+    val newlinePos = clean.indexOf('\n', anchorStart)
+    if (newlinePos in anchorStart until anchorEnd) {
+        anchorEnd = newlinePos
+    } else if (anchorEnd < clean.length) {
+        while (anchorEnd > anchorStart + 20 && !clean[anchorEnd].isWhitespace()) anchorEnd--
+    }
+    return clean
+        .substring(anchorStart, anchorEnd)
+        .replace(Regex("""\s+"""), " ")
+        .trim()
+        .takeIf { it.length >= 4 }
+}
+
+internal data class PageStartCandidate(
+    val passage: SourcePassage,
+    val charOffset: Int,
+    val preview: String,
+)
+
+private fun resolveEpubFallbackPassages(
+    passages: List<SourcePassage>,
+    chapterTitle: String?,
+    pageFraction: Float,
+): List<SourcePassage> {
+    if (passages.isEmpty()) return emptyList()
+    if (!chapterTitle.isNullOrBlank()) {
+        val chapterKey = normalizeMatchText(chapterTitle).lowercase()
+        val chMatches =
+            passages.filter { p ->
+                val sec = normalizeMatchText(p.section.orEmpty()).lowercase()
+                sec.isNotEmpty() && (sec == chapterKey || sec.contains(chapterKey) || chapterKey.contains(sec))
+            }
+        if (chMatches.isNotEmpty()) return chMatches.take(8)
+    }
+    val fracIdx = (pageFraction.coerceIn(0f, 1f) * passages.lastIndex).roundToInt().coerceIn(0, passages.lastIndex)
+    return passages.subList(fracIdx, minOf(passages.size, fracIdx + 6))
+}
+
+internal fun extractPageStartCandidates(
+    passages: List<SourcePassage>,
+    visibleText: String,
+    activePageIndex: Int,
+    currentPassage: SourcePassage?,
+    epubFormatted: Boolean = false,
+    chapterTitle: String? = null,
+    pageFraction: Float = 0f,
+): List<PageStartCandidate> {
+    if (passages.isEmpty()) return emptyList()
+    val out = mutableListOf<PageStartCandidate>()
+    val cleanVisible = visibleText.trim()
+    val fallbackAnchor =
+        findBestVisiblePassageId(passages, cleanVisible, null)?.let { id -> passages.firstOrNull { it.id == id } }
+            ?: resolveEpubFallbackPassages(passages, chapterTitle, pageFraction).firstOrNull()
+    if (cleanVisible.length >= 8) {
+        val blocks =
+            cleanVisible
+                .split(Regex("""\n{2,}|\n"""))
+                .map { it.replace(Regex("""\s+"""), " ").trim() }
+                .filter { it.length >= 8 && !it.all(Char::isDigit) }
+        for (block in blocks.take(12)) {
+            val hit = findPassageOffsetForSelection(passages, block.take(44))
+            val matchedPassage = hit?.first?.let { id -> passages.firstOrNull { it.id == id } }
+            val resolvedPassage = matchedPassage ?: if (epubFormatted) fallbackAnchor else null
+            val offset = if (matchedPassage != null) hit.second else 0
+            if (resolvedPassage != null &&
+                out.none {
+                    it.preview == block ||
+                        (matchedPassage != null && it.passage.id == resolvedPassage.id && kotlin.math.abs(it.charOffset - offset) < 12)
+                }
+            ) {
+                out += PageStartCandidate(resolvedPassage, offset, block)
+            }
+        }
+    }
+    if (out.isEmpty()) {
+        val pool =
+            if (epubFormatted) {
+                resolveEpubFallbackPassages(passages, chapterTitle, pageFraction)
+            } else {
+                val pageMatches =
+                    passages.filter { it.pageNumber != null && it.pageNumber - 1 == activePageIndex }
+                if (pageMatches.isNotEmpty()) {
+                    pageMatches
+                } else {
+                    val anchorIdx =
+                        currentPassage?.let { cur -> passages.indexOfFirst { it.id == cur.id } }?.takeIf { it >= 0 }
+                            ?: 0
+                    passages.subList(anchorIdx, minOf(passages.size, anchorIdx + 6))
+                }
+            }
+        pool.take(10).forEach { p ->
+            val clean = p.text.replace(Regex("""\s+"""), " ").trim()
+            if (clean.length >= 8) {
+                out += PageStartCandidate(p, 0, clean)
+            }
+        }
+    }
+    return out
+}
+
+internal fun extractPagePreviewSamples(
+    passages: List<SourcePassage>,
+    visibleText: String,
+    activePageIndex: Int,
+    currentPassage: SourcePassage?,
+    epubFormatted: Boolean = false,
+    chapterTitle: String? = null,
+    pageFraction: Float = 0f,
+): List<String> {
+    val sourceTexts =
+        buildList {
+            val clean = visibleText.trim()
+            if (clean.length >= 16) add(clean)
+            if (!epubFormatted) {
+                passages
+                    .filter { it.pageNumber != null && it.pageNumber - 1 == activePageIndex }
+                    .take(4)
+                    .forEach { add(it.text) }
+            }
+            if (isEmpty()) {
+                val pool =
+                    if (epubFormatted) {
+                        resolveEpubFallbackPassages(passages, chapterTitle, pageFraction)
+                    } else {
+                        val idx = currentPassage?.let { cur -> passages.indexOfFirst { it.id == cur.id } }?.coerceAtLeast(0) ?: 0
+                        passages.subList(idx, minOf(passages.size, idx + 4))
+                    }
+                pool.take(4).forEach { add(it.text) }
+            }
+        }
+    val sentenceSplit = Regex("""(?<=[.!?])\s+|\n+""")
+    return sourceTexts
+        .flatMap { it.split(sentenceSplit) }
+        .map { it.replace(Regex("""\s+"""), " ").trim() }
+        .filter { it.length in 22..170 && !it.all(Char::isDigit) }
+        .distinct()
+        .take(10)
+        .ifEmpty {
+            sourceTexts
+                .map { it.replace(Regex("""\s+"""), " ").trim().take(150) }
+                .filter { it.length >= 16 }
+                .distinct()
+                .take(4)
+        }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TtsStartOptionsSheet(
+    tts: TtsState,
+    isActiveForDoc: Boolean,
+    waveDocked: Boolean,
+    contextLabel: String,
+    candidates: List<PageStartCandidate>,
+    onStartFromPage: () -> Unit,
+    onStartFromCandidate: (PageStartCandidate) -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onToggleWaveDock: () -> Unit,
+    onStopTts: () -> Unit,
+    onOpenVoiceSettings: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(max = 580.dp)
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Read aloud", style = MaterialTheme.typography.titleLarge)
+                    if (contextLabel.isNotBlank()) {
+                        Text(
+                            contextLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                TextButton(onClick = onDismiss) { Text("Close") }
+            }
+            if (isActiveForDoc) {
+                Text(
+                    listOfNotNull(
+                        tts.activeEngineLabel.takeIf { it.isNotBlank() },
+                        tts.activeVoiceLabel.takeIf { it.isNotBlank() },
+                        if (tts.playing) "Playing passage ${tts.passageOrdinal + 1}" else "Paused",
+                    ).joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = onTogglePlayPause, modifier = Modifier.weight(1f)) {
+                        Text(if (tts.playing) "Pause" else "Resume", maxLines = 1)
+                    }
+                    OutlinedButton(onClick = onToggleWaveDock, modifier = Modifier.weight(1f)) {
+                        Text(if (waveDocked) "Show controls" else "Dock wave", maxLines = 1)
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = onOpenVoiceSettings, modifier = Modifier.weight(1f)) {
+                        Text("Voices", maxLines = 1)
+                    }
+                    TextButton(onClick = onStopTts, modifier = Modifier.weight(1f)) {
+                        Text("Stop", color = MaterialTheme.colorScheme.error, maxLines = 1)
+                    }
+                }
+                HorizontalDivider()
+            } else {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = onStartFromPage,
+                        modifier = Modifier.weight(1f).testTag("ttsStartFromPageButton"),
+                    ) {
+                        Text("Read this page", maxLines = 1)
+                    }
+                    OutlinedButton(onClick = onOpenVoiceSettings, modifier = Modifier.weight(1f)) {
+                        Text("Voices", maxLines = 1)
+                    }
+                }
+            }
+            if (candidates.isNotEmpty()) {
+                Text(
+                    "Start from a paragraph on this page",
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                LazyColumn(
+                    Modifier.fillMaxWidth().heightIn(max = 260.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(candidates) { candidate ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { onStartFromCandidate(candidate) },
+                        ) {
+                            Text(
+                                text = candidate.preview,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TtsWaveBars(
+    playing: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val tint = if (playing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    val phase =
+        if (playing) {
+            val transition = rememberInfiniteTransition(label = "ttsWave")
+            val animated by transition.animateFloat(
+                initialValue = 0f,
+                targetValue = (2.0 * Math.PI).toFloat(),
+                animationSpec =
+                    infiniteRepeatable(
+                        animation = tween(durationMillis = 1050, easing = LinearEasing),
+                        repeatMode = RepeatMode.Restart,
+                    ),
+                label = "ttsWavePhase",
+            )
+            animated
+        } else {
+            0f
+        }
+    Canvas(modifier.size(width = 24.dp, height = 18.dp)) {
+        val barCount = 5
+        val gap = size.width / (barCount * 2f)
+        val barW = gap * 1.1f
+        for (i in 0 until barCount) {
+            val frac =
+                if (playing) {
+                    val v = kotlin.math.sin(phase.toDouble() + i * 0.9) * 0.38 + 0.58
+                    v.toFloat().coerceIn(0.24f, 1.0f)
+                } else {
+                    if (i % 2 == 0) 0.28f else 0.44f
+                }
+            val barH = size.height * frac
+            val left = i * (barW + gap * 0.9f)
+            val top = (size.height - barH) / 2f
+            drawRoundRect(
+                color = tint,
+                topLeft = Offset(left, top),
+                size =
+                    androidx.compose.ui.geometry
+                        .Size(barW, barH),
+                cornerRadius =
+                    androidx.compose.ui.geometry
+                        .CornerRadius(barW, barW),
+            )
+        }
+    }
+}
+
 @Composable
 private fun TtsMiniPanel(
     tts: TtsState,
+    waveDocked: Boolean,
+    onToggleWaveDock: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onPrev: () -> Unit,
     onNext: () -> Unit,
     onCycleSpeed: () -> Unit,
+    onToggleProfile: () -> Unit,
+    onOpenSettings: () -> Unit,
     onClose: () -> Unit,
 ) {
+    val profile = NarrationProfile.fromId(tts.narrationProfileId)
+    val voicePart =
+        tts.activeVoiceLabel
+            .takeIf { it.isNotBlank() }
+            ?: tts.activeVoiceId
+                ?.substringAfter('_')
+                ?.replaceFirstChar { it.uppercase() }
+    val headline =
+        listOfNotNull(
+            tts.activeEngineLabel.takeIf { it.isNotBlank() },
+            voicePart,
+        ).joinToString(" · ").ifBlank { "Natural Narration" }
+    val statusLine =
+        tts.error
+            ?: tts.thermalNotice
+            ?: tts.fallbackNotice
+            ?: if (tts.preparing) {
+                "Loading ${tts.activeEngineLabel}…"
+            } else {
+                val stateLabel = if (tts.playing) "Reading" else "Paused"
+                "$stateLabel · Passage ${tts.passageOrdinal + 1} of ${tts.totalPassages.coerceAtLeast(1)}"
+            }
+    val progress =
+        if (tts.totalPassages > 0) {
+            ((tts.passageOrdinal + 1).toFloat() / tts.totalPassages.toFloat()).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+
+    if (waveDocked) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            tonalElevation = 3.dp,
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .testTag("ttsWaveDock"),
+        ) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggleWaveDock)
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TtsWaveBars(playing = tts.playing)
+                Spacer(Modifier.width(2.dp))
+                Text(
+                    text =
+                        listOfNotNull(
+                            voicePart ?: tts.activeEngineLabel.takeIf { it.isNotBlank() },
+                            "P${tts.passageOrdinal + 1}/${tts.totalPassages.coerceAtLeast(1)}",
+                            formatSpeedLabel(tts.speed),
+                        ).joinToString(" · "),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                FilledTonalIconButton(
+                    onClick = onTogglePlayPause,
+                    modifier = Modifier.size(34.dp).testTag("ttsPlayPause"),
+                ) {
+                    if (tts.playing) {
+                        PauseIcon()
+                    } else {
+                        Icon(Icons.Default.PlayArrow, "Play", modifier = Modifier.size(18.dp))
+                    }
+                }
+                IconButton(onClick = onToggleWaveDock, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Default.KeyboardArrowUp, "Expand controls", modifier = Modifier.size(18.dp))
+                }
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.size(32.dp).testTag("ttsClose"),
+                ) {
+                    Icon(Icons.Default.Close, "Stop speech", modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+        return
+    }
+
     Surface(
-        shape = RoundedCornerShape(16.dp),
-        tonalElevation = 4.dp,
-        shadowElevation = 4.dp,
+        shape = RoundedCornerShape(18.dp),
+        tonalElevation = 3.dp,
         color = MaterialTheme.colorScheme.surfaceContainer,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).testTag("ttsMiniPanel"),
     ) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            IconButton(onClick = onPrev, enabled = tts.passageOrdinal > 0) {
-                Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Previous spoken passage")
-            }
-            IconButton(onClick = onTogglePlayPause, modifier = Modifier.testTag("ttsPlayPause")) {
-                if (tts.playing) {
-                    PauseIcon()
-                } else {
-                    Icon(Icons.Default.PlayArrow, "Play")
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                TtsWaveBars(playing = tts.playing)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(
+                        text = headline,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = statusLine,
+                        style = MaterialTheme.typography.bodySmall,
+                        color =
+                            if (tts.error != null) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                IconButton(
+                    onClick = onToggleWaveDock,
+                    modifier = Modifier.size(34.dp).testTag("ttsMinimizeWave"),
+                ) {
+                    Icon(Icons.Default.KeyboardArrowDown, "Minimize to audio wave", modifier = Modifier.size(20.dp))
+                }
+                IconButton(
+                    onClick = onOpenSettings,
+                    modifier = Modifier.size(34.dp).testTag("ttsSettingsButton"),
+                ) {
+                    Icon(Icons.Default.Settings, "Voice settings", modifier = Modifier.size(19.dp))
+                }
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.size(34.dp).testTag("ttsClose"),
+                ) {
+                    Icon(Icons.Default.Close, "Stop speech", modifier = Modifier.size(19.dp))
                 }
             }
-            IconButton(onClick = onNext, enabled = tts.passageOrdinal + 1 < tts.totalPassages) {
-                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Next spoken passage")
-            }
-            Column(Modifier.weight(1f)) {
-                Text(
-                    if (tts.playing) "Reading aloud" else "Paused",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Text(
-                    tts.error ?: "Passage ${tts.passageOrdinal + 1} of ${tts.totalPassages.coerceAtLeast(1)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (tts.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+
+            if (tts.preparing) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(3.dp).clip(CircleShape))
+            } else {
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier.fillMaxWidth().height(3.dp).clip(CircleShape),
                 )
             }
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClick = onCycleSpeed),
+
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(
-                    "${"%.2g".format(tts.speed)}x",
-                    Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
-            }
-            IconButton(onClick = onClose, modifier = Modifier.testTag("ttsClose")) {
-                Icon(Icons.Default.Close, "Stop speech")
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.clip(CircleShape).clickable(onClick = onCycleSpeed),
+                ) {
+                    Text(
+                        formatSpeedLabel(tts.speed),
+                        Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    IconButton(
+                        onClick = onPrev,
+                        enabled = tts.passageOrdinal > 0,
+                        modifier = Modifier.size(38.dp),
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Previous spoken passage")
+                    }
+                    FilledTonalIconButton(
+                        onClick = onTogglePlayPause,
+                        modifier = Modifier.size(width = 54.dp, height = 36.dp).testTag("ttsPlayPause"),
+                    ) {
+                        if (tts.playing) {
+                            PauseIcon()
+                        } else {
+                            Icon(Icons.Default.PlayArrow, "Play")
+                        }
+                    }
+                    IconButton(
+                        onClick = onNext,
+                        enabled = tts.passageOrdinal + 1 < tts.totalPassages,
+                        modifier = Modifier.size(38.dp),
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Next spoken passage")
+                    }
+                }
+
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier.clip(CircleShape).clickable(onClick = onToggleProfile).testTag("ttsProfileQuickToggle"),
+                ) {
+                    Text(
+                        if (profile == NarrationProfile.NATURAL_READING) "Natural" else "Audiobook",
+                        Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        maxLines = 1,
+                    )
+                }
             }
         }
     }
@@ -1549,46 +2501,6 @@ private fun PauseIcon() {
             size =
                 androidx.compose.ui.geometry
                     .Size(barWidth, barHeight),
-        )
-    }
-}
-
-@Composable
-private fun HeadphonesIcon(active: Boolean) {
-    val tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-    Canvas(Modifier.size(20.dp)) {
-        val w = size.width
-        val h = size.height
-        drawArc(
-            color = tint,
-            startAngle = 180f,
-            sweepAngle = 180f,
-            useCenter = false,
-            topLeft = Offset(w * 0.15f, h * 0.16f),
-            size =
-                androidx.compose.ui.geometry
-                    .Size(w * 0.70f, h * 0.68f),
-            style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round),
-        )
-        drawRoundRect(
-            color = tint,
-            topLeft = Offset(w * 0.10f, h * 0.48f),
-            size =
-                androidx.compose.ui.geometry
-                    .Size(w * 0.18f, h * 0.34f),
-            cornerRadius =
-                androidx.compose.ui.geometry
-                    .CornerRadius(3.dp.toPx(), 3.dp.toPx()),
-        )
-        drawRoundRect(
-            color = tint,
-            topLeft = Offset(w * 0.72f, h * 0.48f),
-            size =
-                androidx.compose.ui.geometry
-                    .Size(w * 0.18f, h * 0.34f),
-            cornerRadius =
-                androidx.compose.ui.geometry
-                    .CornerRadius(3.dp.toPx(), 3.dp.toPx()),
         )
     }
 }

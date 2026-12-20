@@ -91,7 +91,7 @@ android {
     ndkVersion = "28.2.13676358"
     defaultConfig {
         applicationId = "dev.entangle.app"
-        minSdk = 26
+        minSdk = 28
         targetSdk = 36
         versionCode = resolvedVersionCode
         versionName = resolvedVersionName
@@ -145,6 +145,9 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+    androidResources {
+        noCompress += listOf("litertlm")
     }
     testOptions { unitTests.isReturnDefaultValues = true }
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
@@ -216,6 +219,11 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("net.java.dev.jna:jna:5.17.0@aar")
     implementation("com.posthog:posthog-android:4.3.4")
+    implementation("com.google.mediapipe:tasks-audio:1.5.0") {
+        exclude(group = "com.google.android.datatransport")
+    }
+    implementation("androidx.media3:media3-common:1.11.1")
+    implementation("androidx.media3:media3-session:1.11.1")
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation(composeBom)

@@ -1,6 +1,7 @@
 //! Stable Kotlin DTOs; core SQLite and parser internals never cross the boundary.
 mod inference;
 mod semantic;
+mod speech;
 use entangle_core::{self as core, Store};
 use std::path::PathBuf;
 use std::sync::{atomic::AtomicBool, Arc, Mutex, MutexGuard};

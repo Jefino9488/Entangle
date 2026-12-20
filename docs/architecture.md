@@ -85,3 +85,9 @@ The bottom dock resolves the cited document from Rust by ID and opens at its rec
 ## Recovery files
 
 The user can explicitly export a portable `.etg2` through the Android Storage Access Framework. The Rust engine snapshots committed SQLite data and records originals as uncached. Recovery verifies the authenticated chunks, manifest, SQLite integrity and foreign keys before installing the snapshot into an empty library. Drive hosts original documents selected or uploaded by the user. Recovery files travel through the system file picker.
+
+## Natural narration
+
+Read-aloud narration runs 100% offline after optional neural voice installation without LLM rewriting. Original document prose remains immutable; `EntangleTtsController` coordinates deterministic normalization (`NaturalTextNormalizer`), contextual pronunciation resolution and compact verified exception overrides (`ContextualPronunciationResolver`, `ExceptionStore`, capability-aware `EnginePronunciationAdapter`), and prosody chunking (`ProsodyPlanner`) with exact span alignment (`TextAlignmentMapper`).
+
+On-device neural synthesis uses `com.google.mediapipe:tasks-audio` streaming 24 kHz mono PCM to `AudioTrack` (`MODE_STREAM`) with Media3 foreground service controls (`EntanglePlaybackService`) and Android System TTS fallback. Model weights (`Phonon-31M` CPU default ~87 MB, optional `Kokoro-82M` GPU ~295 MB) are never bundled in the APK and are installed atomically under `noBackupFilesDir/tts_models/` after SHA-256 verification and a five-step runtime compatibility probe.

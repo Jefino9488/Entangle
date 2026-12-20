@@ -377,21 +377,34 @@ fn is_non_visible_html_tag(name: &str) -> bool {
 }
 
 fn visible_text(element: scraper::ElementRef<'_>) -> String {
-    element
-        .descendants()
-        .filter_map(|node| {
-            let scraper::Node::Text(text) = node.value() else {
-                return None;
-            };
-            let hidden = node
-                .ancestors()
-                .skip(1)
-                .filter_map(scraper::ElementRef::wrap)
-                .any(|parent| is_non_visible_html_tag(parent.value().name()));
-            (!hidden).then(|| text.as_ref())
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+    let mut out = String::new();
+    for node in element.descendants() {
+        match node.value() {
+            scraper::Node::Element(el) => {
+                let tag = el.name();
+                if (tag.eq_ignore_ascii_case("br")
+                    || tag.eq_ignore_ascii_case("li")
+                    || tag.eq_ignore_ascii_case("tr"))
+                    && !out.ends_with(char::is_whitespace)
+                    && !out.is_empty()
+                {
+                    out.push(' ');
+                }
+            }
+            scraper::Node::Text(text) => {
+                let hidden = node
+                    .ancestors()
+                    .skip(1)
+                    .filter_map(scraper::ElementRef::wrap)
+                    .any(|parent| is_non_visible_html_tag(parent.value().name()));
+                if !hidden {
+                    out.push_str(text.as_ref());
+                }
+            }
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn html_text(input: &str) -> (Option<String>, String) {

@@ -82,6 +82,11 @@ import dev.entangle.app.features.reader.clearBottomReaderPageCache
 import dev.entangle.app.telemetry.EntangleTelemetry
 import dev.entangle.app.telemetry.TelemetryRedactor
 import dev.entangle.app.telemetry.TelemetryStatusSnapshot
+import dev.entangle.app.tts.NarrationProfile
+import dev.entangle.app.tts.SpeechEngineKind
+import dev.entangle.app.tts.TtsModelManager
+import dev.entangle.app.tts.TtsModelManagerState
+import dev.entangle.app.tts.TtsModelVariant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -180,6 +185,7 @@ data class AppState(
     val cloudNotice: String? = null,
     val bottomReader: BottomReaderState? = null,
     val tts: TtsState = TtsState(),
+    val ttsModels: TtsModelManagerState = TtsModelManagerState(),
     val telemetryStatus: TelemetryStatusSnapshot? = null,
     val userProfile: UserProfile = UserProfile(),
     val readingStats: ReadingStatsSummary = ReadingStatsSummary(),
@@ -202,7 +208,9 @@ class EntangleViewModel(
     private val preferences = ReadingPreferences(application)
     private val catalogCache = BookCatalogCache(application)
     private val profileStatsStore = UserProfileStatsStore.create(application)
-    private val ttsController = EntangleTtsController(application)
+    private val ttsModelManager = TtsModelManager(application)
+    private val ttsController = EntangleTtsController(application, ttsModelManager)
+    private var activeTtsPassages: List<SourcePassage> = emptyList()
     private val dictionary = WordDictionary(application.assets)
     private val openRouterPreferences = OpenRouterPreferences(application)
     private val openRouterConnector = OpenRouterConnector(application, openRouterPreferences)
@@ -354,6 +362,12 @@ class EntangleViewModel(
                 .distinctUntilChanged()
                 .collect(repository::protectReaderOriginals)
         }
+        ttsController.updateSettings(preferences.read())
+        viewModelScope.launch {
+            ttsModelManager.state.collect { modelState ->
+                mutableState.update { it.copy(ttsModels = modelState) }
+            }
+        }
         viewModelScope.launch {
             ttsController.state.collect { ttsState ->
                 mutableState.update { it.copy(tts = ttsState) }
@@ -361,11 +375,10 @@ class EntangleViewModel(
                 if (ttsState.playing && selected != null && selected.id == ttsState.documentId) {
                     val targetPage =
                         if (selected.mediaType == "application/pdf") {
-                            (
-                                mutableState.value.passages
-                                    .find { it.id == ttsState.passageId }
-                                    ?.pageNumber ?: (selected.pageIndex + 1)
-                            ) - 1
+                            val match =
+                                activeTtsPassages.find { it.id == ttsState.passageId }
+                                    ?: mutableState.value.passages.find { it.id == ttsState.passageId }
+                            (match?.pageNumber?.minus(1)) ?: selected.pageIndex
                         } else {
                             ttsState.passageOrdinal
                         }
@@ -656,6 +669,7 @@ class EntangleViewModel(
         val previousMode = mutableState.value.readingSettings.semanticRetrievalMode
         preferences.save(settings)
         mutableState.update { it.copy(readingSettings = settings) }
+        ttsController.updateSettings(settings)
         if (settings.semanticRetrievalMode != previousMode) {
             setSemanticRetrievalMode(settings.semanticRetrievalMode)
         }
@@ -2583,44 +2597,181 @@ class EntangleViewModel(
     }
 
     fun startTtsFromPassage(passageId: String? = null) {
+        startTtsInternal(passageId, charOffset = 0)
+    }
+
+    fun startTtsFromOffset(
+        passageId: String,
+        charOffset: Int,
+    ) {
+        startTtsInternal(passageId, charOffset)
+    }
+
+    fun seekTtsPassage(
+        passageId: String,
+        charOffset: Int = 0,
+    ) {
+        if (!ttsController.seekToPassage(passageId, charOffset)) {
+            startTtsInternal(passageId, charOffset)
+        }
+    }
+
+    private fun startTtsInternal(
+        passageId: String?,
+        charOffset: Int,
+    ) {
+        val selected = mutableState.value.selectedDocument
+        if (selected != null && selected.mediaType == "application/pdf") {
+            viewModelScope.launch {
+                val allPassages = repository.passages(selected.id)
+                if (allPassages.isEmpty()) return@launch
+                activeTtsPassages = allPassages
+                val idx =
+                    passageId
+                        ?.let { id -> allPassages.indexOfFirst { it.id == id }.takeIf { it >= 0 } }
+                        ?: allPassages.indexOfFirst { it.pageNumber == selected.pageIndex + 1 }.takeIf { it >= 0 }
+                        ?: allPassages.indexOfFirst { (it.pageNumber ?: 1) >= selected.pageIndex + 1 }.takeIf { it >= 0 }
+                        ?: allPassages.lastIndex.coerceAtLeast(0)
+                ttsController.start(allPassages, idx, charOffset, selected.title)
+            }
+            return
+        }
         val passages = mutableState.value.passages
         if (passages.isEmpty()) return
+        activeTtsPassages = passages
         val idx =
             passageId
                 ?.let { id -> passages.indexOfFirst { it.id == id }.takeIf { it >= 0 } }
-                ?: mutableState.value.selectedDocument?.let { doc ->
+                ?: selected?.let { doc ->
                     passages
                         .indexOfFirst {
                             if (doc.mediaType == "application/pdf") it.pageNumber == doc.pageIndex + 1 else it.ordinal == doc.pageIndex
                         }.takeIf { it >= 0 }
                 }
                 ?: 0
-        ttsController.start(passages, idx)
+        ttsController.start(passages, idx, charOffset, selected?.title.orEmpty())
     }
 
     fun speakSelectedText(text: String) {
         val doc = mutableState.value.selectedDocument ?: return
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
-        ttsController.start(
-            listOf(
-                SourcePassage(
-                    id = "sel:${UUID.randomUUID()}",
-                    documentId = doc.id,
-                    documentTitle = doc.title,
-                    editionId = "",
-                    section = null,
-                    pageNumber = doc.pageIndex + 1,
-                    ordinal = 0,
-                    text = trimmed,
-                    startOffset = null,
-                    endOffset = null,
-                    extractionMethod = "selection",
-                    processingVersion = "1",
-                ),
-            ),
-            0,
+        ttsController.speakSnippet(
+            text = trimmed,
+            passageId = "sel:${UUID.randomUUID()}",
+            documentId = doc.id,
+            documentTitle = doc.title,
         )
+    }
+
+    fun previewTtsVoice(sampleText: String? = null) {
+        val chosen = sampleText?.trim()?.takeIf { it.length >= 12 }
+        if (chosen != null) {
+            ttsController.previewVoice(chosen)
+        } else {
+            ttsController.previewVoice()
+        }
+    }
+
+    fun setTtsEnginePreference(preference: String) {
+        updateReadingSettings(mutableState.value.readingSettings.copy(ttsEnginePreference = preference))
+    }
+
+    fun setTtsNarrationProfile(profile: NarrationProfile) {
+        updateReadingSettings(mutableState.value.readingSettings.copy(ttsNarrationProfile = profile.id))
+    }
+
+    fun toggleTtsNarrationProfile() {
+        val current = NarrationProfile.fromId(mutableState.value.readingSettings.ttsNarrationProfile)
+        val next =
+            if (current == NarrationProfile.NATURAL_READING) {
+                NarrationProfile.AUDIOBOOK_READING
+            } else {
+                NarrationProfile.NATURAL_READING
+            }
+        setTtsNarrationProfile(next)
+    }
+
+    fun setTtsVoice(
+        engineKind: SpeechEngineKind,
+        voiceId: String,
+    ) {
+        val current = mutableState.value.readingSettings
+        val modelState = mutableState.value.ttsModels
+        val engineInstalled = modelState.installedForKind(engineKind, current.ttsAllowKokoroCpuAdvanced) != null
+        val updated =
+            when (engineKind) {
+                SpeechEngineKind.PHONON_31M ->
+                    current.copy(
+                        ttsPhononVoiceId = voiceId,
+                        ttsEnginePreference =
+                            if (engineInstalled) {
+                                SpeechEngineKind.PHONON_31M.id
+                            } else {
+                                current.ttsEnginePreference
+                            },
+                    )
+                SpeechEngineKind.KOKORO_82M ->
+                    current.copy(
+                        ttsKokoroVoiceId = voiceId,
+                        ttsEnginePreference =
+                            if (engineInstalled) {
+                                SpeechEngineKind.KOKORO_82M.id
+                            } else {
+                                current.ttsEnginePreference
+                            },
+                    )
+                SpeechEngineKind.SYSTEM -> current
+            }
+        updateReadingSettings(updated)
+    }
+
+    fun setTtsSpeed(speed: Float) {
+        updateReadingSettings(mutableState.value.readingSettings.copy(ttsSpeed = speed.coerceIn(0.65f, 2.0f)))
+    }
+
+    fun setAllowKokoroCpuAdvanced(enabled: Boolean) {
+        updateReadingSettings(mutableState.value.readingSettings.copy(ttsAllowKokoroCpuAdvanced = enabled))
+    }
+
+    fun downloadTtsModel(variant: TtsModelVariant) {
+        viewModelScope.launch {
+            val res = ttsModelManager.downloadAndInstall(variant)
+            if (res.isSuccess) {
+                val cur = mutableState.value.readingSettings
+                val prefKind =
+                    when (cur.ttsEnginePreference) {
+                        SpeechEngineKind.PHONON_31M.id -> SpeechEngineKind.PHONON_31M
+                        SpeechEngineKind.KOKORO_82M.id -> SpeechEngineKind.KOKORO_82M
+                        else -> null
+                    }
+                val prefMissing =
+                    prefKind != null &&
+                        ttsModelManager.state.value.installedForKind(prefKind, cur.ttsAllowKokoroCpuAdvanced) == null
+                if (prefMissing || variant == TtsModelVariant.KOKORO_82M_GPU) {
+                    updateReadingSettings(cur.copy(ttsEnginePreference = variant.engineKind.id))
+                }
+            }
+            mutableState.update { it.copy(optionalModelBytes = repository.optionalModelBytes()) }
+        }
+    }
+
+    fun cancelTtsDownload() = ttsModelManager.cancelDownload()
+
+    fun verifyTtsModel(variant: TtsModelVariant) {
+        viewModelScope.launch {
+            ttsModelManager.verifyInstalled(variant)
+        }
+    }
+
+    fun removeTtsModel(variant: TtsModelVariant) {
+        if (mutableState.value.tts.active && mutableState.value.tts.activeEngineId == variant.engineKind.id) {
+            ttsController.stop()
+        }
+        viewModelScope.launch {
+            ttsModelManager.removeModel(variant)
+            mutableState.update { it.copy(optionalModelBytes = repository.optionalModelBytes()) }
+        }
     }
 
     fun toggleTtsPlayPause() = ttsController.togglePlayPause()
@@ -2629,7 +2780,12 @@ class EntangleViewModel(
 
     fun previousTtsPassage() = ttsController.previousPassage()
 
-    fun cycleTtsSpeed() = ttsController.cycleSpeed()
+    fun cycleTtsSpeed() {
+        val next = ttsController.cycleSpeed()
+        val updated = mutableState.value.readingSettings.copy(ttsSpeed = next)
+        preferences.save(updated)
+        mutableState.update { it.copy(readingSettings = updated) }
+    }
 
     fun stopTts() = ttsController.stop()
 
@@ -3051,10 +3207,15 @@ class EntangleViewModel(
         mutableState.update { it.copy(preview = null, windowNeighbors = emptyMap(), previewLoading = false) }
     }
 
+    fun releaseIdleGpuTts() {
+        ttsController.onMemoryPressure(gpuOnly = true)
+    }
+
     fun handleMemoryPressure() {
         clearBottomReaderPageCache()
         cancelAnswer()
         releasePreview()
+        ttsController.onMemoryPressure()
     }
 
     fun resumePreview() {

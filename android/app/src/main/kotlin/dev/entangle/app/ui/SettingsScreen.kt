@@ -650,6 +650,13 @@ internal fun SettingsScreen(
                 onDismiss = { activeSheet = null },
             )
         }
+        "tts" -> {
+            EntangleTtsSettingsSheetHost(
+                state = state,
+                viewModel = viewModel,
+                onDismiss = { activeSheet = null },
+            )
+        }
     }
 
     val bottomBarClearance = LocalEntangleBottomBarPadding.current
@@ -683,6 +690,34 @@ internal fun SettingsScreen(
         }
 
         item {
+            SettingsGroup("READ ALOUD") {
+                val phononReady = state.ttsModels.isInstalled(dev.entangle.app.tts.TtsModelVariant.PHONON_31M_CPU)
+                val kokoroReady =
+                    state.ttsModels.installedForKind(
+                        dev.entangle.app.tts.SpeechEngineKind.KOKORO_82M,
+                        settings.ttsAllowKokoroCpuAdvanced,
+                    ) != null
+                val activeVoiceLabel =
+                    when {
+                        settings.ttsEnginePreference == "system" -> "System voice"
+                        kokoroReady && settings.ttsEnginePreference != "phonon_31m" ->
+                            "Kokoro · ${settings.ttsKokoroVoiceId}"
+                        phononReady ->
+                            "Phonon · ${settings.ttsPhononVoiceId.replaceFirstChar { it.uppercase() }}"
+                        else -> "Freya voice pack (~87 MB)"
+                    }
+                SettingsRow(
+                    icon = Icons.Default.Info,
+                    title = "Read aloud voices",
+                    subtitle = "$activeVoiceLabel · ${dev.entangle.app.tts.NarrationProfile.fromId(settings.ttsNarrationProfile).label}",
+                    onClick = {
+                        haptics.tap()
+                        activeSheet = "tts"
+                    },
+                    tag = "settingsTts",
+                )
+            }
+
             SettingsGroup("AESTHETICS & LAYOUT") {
                 SettingsRow(
                     icon = Icons.Default.Settings,
