@@ -43,8 +43,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import dev.entangle.app.R
 import dev.entangle.app.data.CbzMangaArchive
 import dev.entangle.app.ui.rememberEntangleHaptics
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -85,7 +87,7 @@ internal fun MangaReader(
 
     if (entries.isEmpty()) {
         Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("No comic/manga image pages found in this archive.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(stringResource(R.string.manga_no_pages), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         return
     }
@@ -223,7 +225,7 @@ private fun MangaPageImage(
             )
         failed ->
             Box(modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                Text("Could not decode page $entryName", color = Color.LightGray)
+                Text(stringResource(R.string.manga_decode_failed, entryName), color = Color.LightGray)
             }
         else ->
             Box(

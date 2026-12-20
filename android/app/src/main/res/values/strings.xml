@@ -160,6 +160,9 @@
     <string name="common_off">off</string>
 
     <!-- Remaining reader and browser surfaces -->
+    <string name="manga_no_pages">No comic/manga image pages found in this archive.</string>
+    <string name="manga_decode_failed">Could not decode page %1$s</string>
+    <string name="paper_zoom_reset">%1$s× · Reset</string>
     <string name="bottom_connections">Connections</string>
     <string name="bottom_page_range">1 to %1$d</string>
     <string name="bottom_reset_zoom">Reset zoom</string>

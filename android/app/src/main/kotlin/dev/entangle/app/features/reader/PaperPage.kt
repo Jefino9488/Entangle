@@ -55,12 +55,14 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import dev.entangle.app.R
 import dev.entangle.app.data.PdfPassageBounds
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -435,7 +437,7 @@ internal fun PaperPage(
                     },
                     modifier = Modifier.testTag("resetPdfZoom"),
                 ) {
-                    Text("${"%.1f".format(zoom)}× · Reset")
+                    Text(stringResource(R.string.paper_zoom_reset, "%.1f".format(zoom)))
                 }
             }
         }

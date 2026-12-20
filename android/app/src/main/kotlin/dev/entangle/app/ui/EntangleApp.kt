@@ -555,7 +555,7 @@ fun EntangleApp(
                     }
                     state.error?.let { error ->
                         Snackbar(
-                            action = { TextButton(onClick = viewModel::dismissError) { Text("Dismiss") } },
+                            action = { TextButton(onClick = viewModel::dismissError) { Text(stringResource(R.string.action_dismiss)) } },
                             modifier =
                                 Modifier
                                     .align(Alignment.BottomCenter)

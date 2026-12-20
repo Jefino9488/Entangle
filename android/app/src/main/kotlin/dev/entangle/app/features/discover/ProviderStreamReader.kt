@@ -49,9 +49,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import dev.entangle.app.R
 import dev.entangle.app.data.CbzMangaArchive
 import dev.entangle.app.data.DocumentPreview
 import dev.entangle.app.data.EpubHtml
@@ -132,7 +134,7 @@ internal fun ProviderWebStreamReader(
                     )
                 }
                 if (onSaveDownload != null) {
-                    TextButton(onClick = onSaveDownload) { Text("Save") }
+                    TextButton(onClick = onSaveDownload) { Text(stringResource(R.string.action_save)) }
                 }
                 IconButton(onClick = {
                     loadError = null
@@ -218,7 +220,7 @@ internal fun ProviderWebStreamReader(
                             OutlinedButton(onClick = {
                                 loadError = null
                                 webView?.reload()
-                            }) { Text("Retry") }
+                            }) { Text(stringResource(R.string.novel_reader_retry)) }
                         }
                     }
                 }
@@ -454,7 +456,10 @@ internal fun NativeStreamBookReader(
                                 }
                             },
                         ) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Previous") }
-                        Text("${cur + 1} / $total", style = MaterialTheme.typography.labelMedium)
+                        Text(
+                            stringResource(R.string.novel_reader_chapter_position, cur + 1, total),
+                            style = MaterialTheme.typography.labelMedium,
+                        )
                         IconButton(
                             enabled = cur + 1 < total,
                             onClick = {

@@ -35,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -147,7 +148,7 @@ internal fun ReferenceReadingPane(
             }
             if (pdf) TextButton(onClick = { originalPage = !originalPage }) { Text(if (originalPage) "Passage" else "Original page") }
             TextButton(onClick = { onConnections(current) }, enabled = index >= 0, modifier = Modifier.testTag("sheetConnections")) {
-                Text("Connections")
+                Text(stringResource(R.string.bottom_connections))
             }
             IconButton(onClick = { next?.let(onRead) }, enabled = next != null, modifier = Modifier.testTag("sheetNextPassage")) {
                 Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Next passage")
