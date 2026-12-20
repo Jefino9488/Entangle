@@ -3,6 +3,7 @@ package dev.entangle.app.tts
 import com.google.mediapipe.tasks.audio.texttospeech.WordTimestamp
 import dev.entangle.app.domain.SourcePassage
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -248,10 +249,11 @@ class TextAlignmentMapperAndProsodyPlannerTest {
                 profile = NarrationProfile.NATURAL_READING,
                 userSpeed = 1.0f,
             )
-        assertEquals(2, chunks.size)
+        assertTrue(chunks.size >= 3)
         assertTrue(chunks.all { it.spokenText.length <= 220 })
-        assertTrue(chunks[0].spokenText.endsWith("point"))
-        assertTrue(chunks[1].spokenText.startsWith("where the attending doctors"))
+        // Breaks cleanly at syntactic clause boundary before subordinator "where" instead of mid-noun-phrase.
+        assertTrue(chunks.any { it.spokenText.endsWith("point") })
+        assertTrue(chunks.any { it.spokenText.startsWith("where the attending doctors") })
 
         val p1 =
             passage(
@@ -508,5 +510,87 @@ class TextAlignmentMapperAndProsodyPlannerTest {
             assertEquals(1.0f / speed, scaled.startSec, 0.002f)
             assertEquals(1.5f / speed, scaled.endSec, 0.002f)
         }
+    }
+
+    @Test
+    fun kokoroPlannerPrioritizesSyntacticHierarchyAndPreservesSingleClauseConjunctions() {
+        val planner = ProsodyPlanner()
+
+        // Short/single-window sentences must NOT split at coordinating "and".
+        val shortAndSentence = "The system identifies the relevant concepts and connects them to the evidence."
+        val shortChunks =
+            planner.planPassage(
+                passage = passage(shortAndSentence, id = "c1"),
+                previousPassageSection = "Ch",
+                engineKind = SpeechEngineKind.KOKORO_82M,
+                profile = NarrationProfile.NATURAL_READING,
+                userSpeed = 1.0f,
+            )
+        assertEquals(1, shortChunks.size)
+        assertEquals(shortAndSentence, shortChunks.single().spokenText)
+
+        // Semicolon precedes comma in syntactic priority, keeping "; specifically, when..." attached properly.
+        val longTech =
+            "The architectural bottleneck stems from the interplay between memory bandwidth limitations and " +
+                "sparse attention masks across multi-layer transformer blocks; specifically, when sequence lengths " +
+                "exceed cache line boundaries on embedded accelerators, latency increases disproportionately " +
+                "unless intermediate activations remain quantized within fast on-chip SRAM."
+        val techChunks =
+            planner.planPassage(
+                passage = passage(longTech, id = "c2"),
+                previousPassageSection = "Ch",
+                engineKind = SpeechEngineKind.KOKORO_82M,
+                profile = NarrationProfile.NATURAL_READING,
+                userSpeed = 1.0f,
+            )
+        assertFalse(
+            "Should not strand 'specifically,' at the end of an earlier chunk: ${techChunks.map { it.spokenText }}",
+            techChunks.any { it.spokenText.trimEnd().endsWith("specifically,") },
+        )
+        assertFalse(
+            "Should not split noun-complement 'interplay between': ${techChunks.map { it.spokenText }}",
+            techChunks.any { it.spokenText.trimEnd().endsWith("interplay") },
+        )
+        assertFalse(
+            "Should not split inside compound 'memory bandwidth limitations': ${techChunks.map { it.spokenText }}",
+            techChunks.any { it.spokenText.trimEnd().endsWith("bandwidth") },
+        )
+        assertTrue(techChunks.any { it.spokenText.startsWith("specifically,") })
+        assertTrue(techChunks.any { it.spokenText.startsWith("unless intermediate activations") })
+
+        // Do not split after ", for example," — keep connector attached to its following phrase.
+        val sciAbbrev =
+            "Dr. Chen administered 5 mg of H₂O at 3.5 m/s; see Eq. 4 and Fig. 2 in the U.S. clinical report, for example, at 10⁻⁶ M concentration."
+        val sciChunks =
+            planner.planPassage(
+                passage = passage(sciAbbrev, id = "c3"),
+                previousPassageSection = "Ch",
+                engineKind = SpeechEngineKind.KOKORO_82M,
+                profile = NarrationProfile.NATURAL_READING,
+                userSpeed = 1.0f,
+            )
+        assertFalse(
+            "Should not leave 'for example,' dangling: ${sciChunks.map { it.spokenText }}",
+            sciChunks.any { it.spokenText.trimEnd().endsWith("for example,") },
+        )
+
+        // Overlong unpunctuated prose splits cleanly before clause boundaries rather than "defining | moment" or "earth-shattering | improvement".
+        val atomicClause =
+            "It is so easy to overestimate the importance of one defining moment and underestimate " +
+                "the value of making small improvements on a daily basis. Whether it is losing weight, " +
+                "building a business, writing a book, winning a championship, or achieving any other goal, " +
+                "we put pressure on ourselves to make some earth-shattering improvement that everyone will talk about."
+        val atomicChunks =
+            planner.planPassage(
+                passage = passage(atomicClause, id = "c4"),
+                previousPassageSection = "Ch",
+                engineKind = SpeechEngineKind.KOKORO_82M,
+                profile = NarrationProfile.NATURAL_READING,
+                userSpeed = 1.0f,
+            )
+        assertTrue(atomicChunks.any { it.spokenText.endsWith("defining moment") })
+        assertTrue(atomicChunks.any { it.spokenText.startsWith("and underestimate") })
+        assertTrue(atomicChunks.any { it.spokenText.endsWith("earth-shattering improvement") })
+        assertTrue(atomicChunks.any { it.spokenText.startsWith("that everyone will talk about.") })
     }
 }

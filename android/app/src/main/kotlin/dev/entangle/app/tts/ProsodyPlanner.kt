@@ -82,6 +82,7 @@ internal class ProsodyPlanner(
         }
 
         val bridgeCap = if (engineKind == SpeechEngineKind.KOKORO_82M) 220 else 240
+        val bridgeUnpunctuatedCap = if (engineKind == SpeechEngineKind.KOKORO_82M) KOKORO_UNPUNCTUATED_CLAUSE_CAP else bridgeCap
         val remainingRoom = (bridgeCap - last.spokenText.length - 1).coerceAtLeast(0)
         if (remainingRoom < 12) {
             return PlannedPassageBatch(base, 0)
@@ -90,11 +91,18 @@ internal class ProsodyPlanner(
         val sentences = splitSentenceBoundaries(nextSpoken, firstBlockRange.first, firstBlockRange.last + 1)
         val firstSentence = sentences.firstOrNull() ?: return PlannedPassageBatch(base, 0)
         val pullRange =
-            if ((firstSentence.last - firstSentence.first + 1) <= remainingRoom) {
+            if ((firstSentence.last - firstSentence.first + 1) <= remainingRoom &&
+                !hasOverlongUnpunctuatedSpan(nextSpoken, firstSentence.first, firstSentence.last + 1, bridgeUnpunctuatedCap)
+            ) {
                 firstSentence
             } else {
-                splitLongSentenceAtClauses(nextSpoken, firstSentence.first, firstSentence.last + 1, remainingRoom)
-                    .firstOrNull() ?: return PlannedPassageBatch(base, 0)
+                splitLongSentenceAtClauses(
+                    nextSpoken,
+                    firstSentence.first,
+                    firstSentence.last + 1,
+                    remainingRoom,
+                    minOf(remainingRoom, bridgeUnpunctuatedCap),
+                ).firstOrNull() ?: return PlannedPassageBatch(base, 0)
             }
         var leadWs = pullRange.first
         while (leadWs <= pullRange.last && nextSpoken[leadWs].isWhitespace()) leadWs++
@@ -181,7 +189,15 @@ internal class ProsodyPlanner(
                 )
             val (blockLeadMs, blockTrailMs) = pauseEnvelope(blockKind, profile)
 
-            val subRanges = chunkBlockPreservingContext(spoken, blockRange.first, blockRange.last + 1, maxChunkChars)
+            val subRanges =
+                chunkBlockPreservingContext(
+                    text = spoken,
+                    start = blockRange.first,
+                    end = blockRange.last + 1,
+                    maxChars = maxChunkChars,
+                    unpunctuatedClauseCap =
+                        if (engineKind == SpeechEngineKind.KOKORO_82M) KOKORO_UNPUNCTUATED_CLAUSE_CAP else maxChunkChars,
+                )
             for ((subIdx, subRange) in subRanges.withIndex()) {
                 // Skip leading trimmed whitespace when aligning local offsets back to passage spokenText.
                 var leadingWs = subRange.first
@@ -355,9 +371,15 @@ internal class ProsodyPlanner(
         start: Int,
         end: Int,
         maxChars: Int,
+        unpunctuatedClauseCap: Int = maxChars,
     ): List<IntRange> {
         val sentences = splitSentenceBoundaries(text, start, end)
-        if (sentences.size <= 1 && end - start <= maxChars) return listOf(start until end)
+        if (sentences.size <= 1 &&
+            end - start <= maxChars &&
+            !hasOverlongUnpunctuatedSpan(text, start, end, unpunctuatedClauseCap)
+        ) {
+            return listOf(start until end)
+        }
         val mergeOnlyShortSentences = maxChars < 400
         val shortSentenceMaxChars = if (mergeOnlyShortSentences) 55 else maxChars
         val groupCap = if (mergeOnlyShortSentences) 120 else maxChars
@@ -367,13 +389,24 @@ internal class ProsodyPlanner(
 
         for (sent in sentences) {
             val sentLen = sent.last - sent.first + 1
-            if (sentLen > maxChars) {
+            val needsClauseSplit =
+                sentLen > maxChars ||
+                    hasOverlongUnpunctuatedSpan(text, sent.first, sent.last + 1, unpunctuatedClauseCap)
+            if (needsClauseSplit) {
                 if (curStart >= 0) {
                     grouped += curStart..curEnd
                     curStart = -1
                     curEnd = -1
                 }
-                grouped.addAll(splitLongSentenceAtClauses(text, sent.first, sent.last + 1, maxChars))
+                grouped.addAll(
+                    splitLongSentenceAtClauses(
+                        text = text,
+                        start = sent.first,
+                        end = sent.last + 1,
+                        maxChars = maxChars,
+                        unpunctuatedClauseCap = unpunctuatedClauseCap,
+                    ),
+                )
                 continue
             }
             if (curStart < 0) {
@@ -444,51 +477,203 @@ internal class ProsodyPlanner(
         return token in BOUNDARY_SAFE_ABBREVS || (token.length == 2 && token[0].isLetter() && token[1] == '.')
     }
 
+    private fun hasOverlongUnpunctuatedSpan(
+        text: String,
+        start: Int,
+        end: Int,
+        maxSpanChars: Int,
+    ): Boolean {
+        if (end - start <= maxSpanChars) return false
+        var spanStart = start
+        while (spanStart < end && text[spanStart].isWhitespace()) spanStart++
+        var i = start
+        while (i < end) {
+            val ch = text[i]
+            if (ch == ',' || ch == ';' || ch == ':' || ch == '\u2014' || ch == '\u2013') {
+                var spanEnd = i
+                while (spanEnd > spanStart && text[spanEnd - 1].isWhitespace()) spanEnd--
+                if (spanEnd - spanStart > maxSpanChars) return true
+                spanStart = i + 1
+                while (spanStart < end && text[spanStart].isWhitespace()) spanStart++
+            }
+            i++
+        }
+        var tailEnd = end
+        while (tailEnd > spanStart && text[tailEnd - 1].isWhitespace()) tailEnd--
+        return tailEnd - spanStart > maxSpanChars
+    }
+
     private fun splitLongSentenceAtClauses(
         text: String,
         start: Int,
         end: Int,
         maxChars: Int,
+        unpunctuatedClauseCap: Int = maxChars,
     ): List<IntRange> {
-        val out = mutableListOf<IntRange>()
-        var cursor = start
-        while (cursor < end) {
-            if (end - cursor <= maxChars) {
-                out += cursor until end
-                break
-            }
-            val windowEnd = minOf(end, cursor + maxChars)
-            val minSplit = cursor + maxChars / 3
-            var splitAt = -1
+        var s = start
+        while (s < end && text[s].isWhitespace()) s++
+        var e = end
+        while (e > s && text[e - 1].isWhitespace()) e--
+        if (e <= s) return emptyList()
+
+        val len = e - s
+        if (len <= maxChars && !hasOverlongUnpunctuatedSpan(text, s, e, unpunctuatedClauseCap)) {
+            return listOf(s until e)
+        }
+
+        // Priority 1: Strong punctuation (;, —, :) when it creates two viable spans.
+        findStrongPunctuationSplit(text, s, e, maxChars, unpunctuatedClauseCap)?.let { splitAt ->
+            return splitAndRecurse(text, s, splitAt, e, maxChars, unpunctuatedClauseCap)
+        }
+
+        // Priority 2: Semantically safe comma split (either span > maxChars, or separating an overlong
+        // unpunctuated clause from an already punctuation-bounded neighbour), never stranding connectors.
+        findSafeCommaSplit(text, s, e, maxChars, unpunctuatedClauseCap)?.let { splitAt ->
+            return splitAndRecurse(text, s, splitAt, e, maxChars, unpunctuatedClauseCap)
+        }
+
+        // Priority 3: Overlong unpunctuated span -> break at syntactically safe clause/phrase boundary
+        // so MediaPipe keeps each half inside one synthesis window instead of slicing mid-phrase.
+        val targetCap = if (len <= maxChars) unpunctuatedClauseCap else minOf(maxChars, unpunctuatedClauseCap)
+        val windowEnd = minOf(e, s + targetCap)
+        val minSplit = s + maxOf(22, targetCap / 3)
+        var splitAt = findClauseWordSplit(text, s, e, minSplit, windowEnd, targetCap)
+        if (splitAt < 0) {
+            var fallbackSpace = -1
             for (i in windowEnd - 1 downTo minSplit) {
-                val ch = text[i]
-                if (ch == ',' || ch == ';' || ch == ':' || ch == '\u2014') {
-                    splitAt = i + 1
-                    break
-                }
-            }
-            if (splitAt < 0) {
-                splitAt = findClauseWordSplit(text, cursor, minSplit, windowEnd)
-            }
-            if (splitAt < 0) {
-                var fallbackSpace = -1
-                for (i in windowEnd - 1 downTo minSplit) {
-                    if (text[i].isWhitespace()) {
-                        if (fallbackSpace < 0) fallbackSpace = i
-                        if (!endsWithWeakTrailingWord(text, cursor, i)) {
-                            splitAt = i
-                            break
-                        }
+                if (text[i].isWhitespace()) {
+                    if (fallbackSpace < 0) fallbackSpace = i
+                    if (!endsWithWeakTrailingWord(text, s, i)) {
+                        splitAt = i
+                        break
                     }
                 }
-                if (splitAt < 0) splitAt = fallbackSpace
             }
-            if (splitAt <= cursor) splitAt = windowEnd
-            out += cursor until splitAt
-            cursor = splitAt
-            while (cursor < end && text[cursor].isWhitespace()) cursor++
+            if (splitAt < 0) splitAt = fallbackSpace
         }
-        return out
+        if (splitAt <= s) splitAt = windowEnd
+        return splitAndRecurse(text, s, splitAt, e, maxChars, unpunctuatedClauseCap)
+    }
+
+    private fun splitAndRecurse(
+        text: String,
+        start: Int,
+        splitAt: Int,
+        end: Int,
+        maxChars: Int,
+        unpunctuatedClauseCap: Int,
+    ): List<IntRange> {
+        val left = splitLongSentenceAtClauses(text, start, splitAt, maxChars, unpunctuatedClauseCap)
+        var rightStart = splitAt
+        while (rightStart < end && text[rightStart].isWhitespace()) rightStart++
+        val right =
+            if (rightStart < end) {
+                splitLongSentenceAtClauses(text, rightStart, end, maxChars, unpunctuatedClauseCap)
+            } else {
+                emptyList()
+            }
+        return left + right
+    }
+
+    private fun findStrongPunctuationSplit(
+        text: String,
+        start: Int,
+        end: Int,
+        maxChars: Int,
+        unpunctuatedClauseCap: Int,
+    ): Int? {
+        val len = end - start
+        val mid = start + len / 2
+        var bestIdx = -1
+        var bestScore = Int.MAX_VALUE
+        for (i in (start + 18) until (end - 18)) {
+            val ch = text[i]
+            if (ch != ';' && ch != ':' && ch != '\u2014' && ch != '\u2013') continue
+            val leftLen = i + 1 - start
+            if (len <= maxChars && leftLen < 20) continue
+            // Prefer splits where left side avoids overflow and balance is clean.
+            val overflowPenalty = if (leftLen > maxChars) (leftLen - maxChars) * 10 else 0
+            val clausePenalty = if (leftLen > unpunctuatedClauseCap && !hasInternalPunct(text, start, i + 1)) 200 else 0
+            val score = kotlin.math.abs((i + 1) - mid) + overflowPenalty + clausePenalty
+            if (score < bestScore) {
+                bestScore = score
+                bestIdx = i + 1
+            }
+        }
+        return bestIdx.takeIf { it > start }
+    }
+
+    private fun findSafeCommaSplit(
+        text: String,
+        start: Int,
+        end: Int,
+        maxChars: Int,
+        unpunctuatedClauseCap: Int,
+    ): Int? {
+        val len = end - start
+        val mid = start + len / 2
+        var bestIdx = -1
+        var bestScore = Int.MAX_VALUE
+        for (i in (start + 22) until (end - 20)) {
+            if (text[i] != ',') continue
+            val splitAt = i + 1
+            val leftLen = splitAt - start
+            if (leftLen > maxChars) continue
+            if (endsWithIntroductoryConnector(text, start, i)) continue
+
+            // Only split at a comma if total > maxChars OR splitting isolates an overlong unpunctuated
+            // neighbor while leaving clean <= maxChars pieces.
+            val leftNeedsWork = leftLen > unpunctuatedClauseCap && hasOverlongUnpunctuatedSpan(text, start, splitAt, unpunctuatedClauseCap)
+            var rightStart = splitAt
+            while (rightStart < end && text[rightStart].isWhitespace()) rightStart++
+            val rightNeedsWork = hasOverlongUnpunctuatedSpan(text, rightStart, end, unpunctuatedClauseCap)
+            if (len <= maxChars && leftNeedsWork == rightNeedsWork) {
+                // Both sides already fit or both need internal splits; only split comma if one side is > maxChars.
+                if (leftLen <= unpunctuatedClauseCap && (end - rightStart) <= unpunctuatedClauseCap) continue
+            }
+
+            val splitBeforeParenthetical = startsWithIntroductoryConnector(text, rightStart, end)
+            val parentheticalBonus = if (splitBeforeParenthetical) -80 else 0
+            val oneCleanSideBonus = if (!hasOverlongUnpunctuatedSpan(text, start, splitAt, unpunctuatedClauseCap)) -120 else 0
+            val score = kotlin.math.abs(splitAt - mid) + parentheticalBonus + oneCleanSideBonus
+            if (score < bestScore) {
+                bestScore = score
+                bestIdx = splitAt
+            }
+        }
+        return bestIdx.takeIf { it > start }
+    }
+
+    private fun hasInternalPunct(
+        text: String,
+        start: Int,
+        end: Int,
+    ): Boolean {
+        for (i in start until (end - 1)) {
+            val ch = text[i]
+            if (ch == ',' || ch == ';' || ch == ':' || ch == '\u2014' || ch == '\u2013') return true
+        }
+        return false
+    }
+
+    private fun endsWithIntroductoryConnector(
+        text: String,
+        start: Int,
+        commaIdx: Int,
+    ): Boolean {
+        val window = text.substring(maxOf(start, commaIdx - 24), commaIdx).lowercase().trimEnd()
+        return INTRODUCTORY_CONNECTORS.any { conn ->
+            window == conn || window.endsWith(" $conn") || window.endsWith(",$conn") || window.endsWith(", $conn")
+        }
+    }
+
+    private fun startsWithIntroductoryConnector(
+        text: String,
+        start: Int,
+        end: Int,
+    ): Boolean {
+        val sub = text.substring(start, minOf(end, start + 28)).lowercase().trimStart()
+        return INTRODUCTORY_CONNECTORS.any { conn -> sub.startsWith("$conn,") }
     }
 
     private fun endsWithWeakTrailingWord(
@@ -507,24 +692,189 @@ internal class ProsodyPlanner(
 
     private fun findClauseWordSplit(
         text: String,
-        cursor: Int,
+        start: Int,
+        end: Int,
         minSplit: Int,
         windowEnd: Int,
+        targetCap: Int,
     ): Int {
-        for (i in windowEnd - 1 downTo minSplit) {
+        // Tier A: Subordinators / relative clauses (highest syntactic safety).
+        findBestWordSplitInSet(
+            text = text,
+            start = start,
+            end = end,
+            minSplit = minSplit,
+            windowEnd = windowEnd,
+            targetCap = targetCap,
+            words = SUBORDINATOR_BREAK_WORDS,
+            minLeftChars = 22,
+            minLeftWords = 3,
+            minRightChars = 18,
+            minRightWords = 3,
+            disallowPreceding = emptySet(),
+        )?.let { return it }
+
+        // Check relative/complementizer "that" only when both left and right clauses are substantial
+        // and not breaking fixed multi-word subordinators ("so that", "in that", "such that", "given that").
+        findBestWordSplitInSet(
+            text = text,
+            start = start,
+            end = end,
+            minSplit = minSplit,
+            windowEnd = windowEnd,
+            targetCap = targetCap,
+            words = RELATIVE_THAT_WORD,
+            minLeftChars = 34,
+            minLeftWords = 4,
+            minRightChars = 22,
+            minRightWords = 3,
+            disallowPreceding = THAT_MULTIWORD_PREFIXES,
+        )?.let { return it }
+
+        // Tier B: Coordinating conjunctions (and, but, or, so, yet) only for substantial independent/verbal clauses,
+        // avoiding coordinate noun pairs ("between X and Y", "both X and Y", etc.).
+        findBestWordSplitInSet(
+            text = text,
+            start = start,
+            end = end,
+            minSplit = minSplit,
+            windowEnd = windowEnd,
+            targetCap = targetCap,
+            words = COORDINATOR_BREAK_WORDS,
+            minLeftChars = 28,
+            minLeftWords = 4,
+            minRightChars = 28,
+            minRightWords = 4,
+            disallowPreceding = WEAK_TRAILING_WORDS,
+            rejectPairedRange = true,
+        )?.let { return it }
+
+        // Tier C: Multi-syllable prepositional phrase boundaries (never tiny "at"/"of"/"in" unless fallback).
+        findBestWordSplitInSet(
+            text = text,
+            start = start,
+            end = end,
+            minSplit = minSplit,
+            windowEnd = windowEnd,
+            targetCap = targetCap,
+            words = STRONG_PREP_BREAK_WORDS,
+            minLeftChars = 26,
+            minLeftWords = 3,
+            minRightChars = 22,
+            minRightWords = 3,
+            disallowPreceding = emptySet(),
+        )?.let { return it }
+
+        // Tier D: Adverbial prepositional phrases ("at ...", "for ...", "with ...", "into ...", "from ...")
+        // only when right side is a substantial phrase (>= 24 chars, >= 4 words) and left side >= 32 chars.
+        findBestWordSplitInSet(
+            text = text,
+            start = start,
+            end = end,
+            minSplit = minSplit,
+            windowEnd = windowEnd,
+            targetCap = targetCap,
+            words = FALLBACK_PREP_BREAK_WORDS,
+            minLeftChars = 32,
+            minLeftWords = 4,
+            minRightChars = 24,
+            minRightWords = 4,
+            disallowPreceding = WEAK_TRAILING_WORDS,
+        )?.let { return it }
+
+        return -1
+    }
+
+    private fun findBestWordSplitInSet(
+        text: String,
+        start: Int,
+        end: Int,
+        minSplit: Int,
+        windowEnd: Int,
+        targetCap: Int,
+        words: Set<String>,
+        minLeftChars: Int,
+        minLeftWords: Int,
+        minRightChars: Int,
+        minRightWords: Int,
+        disallowPreceding: Set<String>,
+        rejectPairedRange: Boolean = false,
+    ): Int? {
+        val searchEnd = minOf(windowEnd, end)
+        val searchStart = maxOf(minSplit, start + minLeftChars)
+        if (searchEnd <= searchStart) return null
+
+        val idealPoint = minOf(searchEnd, start + (targetCap * 3) / 4)
+        var bestSpace = -1
+        var bestScore = Int.MAX_VALUE
+
+        for (i in searchEnd - 1 downTo searchStart) {
             if (!text[i].isWhitespace()) continue
             var wStart = i + 1
-            while (wStart < windowEnd && text[wStart].isWhitespace()) wStart++
-            if (wStart >= windowEnd) continue
+            while (wStart < end && text[wStart].isWhitespace()) wStart++
+            if (wStart >= end) continue
             var wEnd = wStart
-            while (wEnd < text.length && text[wEnd].isLetter()) wEnd++
+            while (wEnd < end && text[wEnd].isLetter()) wEnd++
             if (wEnd <= wStart) continue
             val word = text.substring(wStart, wEnd).lowercase()
-            if (word in CLAUSE_BREAK_WORDS && i > cursor) {
-                return i
+            if (word !in words) continue
+
+            val leftText = text.substring(start, i)
+            val rightText = text.substring(wStart, end)
+            if (leftText.length < minLeftChars || rightText.length < minRightChars) continue
+            if (countWordTokens(leftText) < minLeftWords || countWordTokens(rightText) < minRightWords) continue
+
+            val prevWord = trailingWordBefore(text, start, i)
+            if (prevWord in disallowPreceding) continue
+            if (rejectPairedRange && hasPairedCoordinatorContext(leftText)) continue
+
+            // Also prefer splits that avoid needing multiple tiny extra chops downstream.
+            val dist = kotlin.math.abs(i - idealPoint)
+            if (dist < bestScore) {
+                bestScore = dist
+                bestSpace = i
             }
         }
-        return -1
+        return bestSpace.takeIf { it > start }
+    }
+
+    private fun trailingWordBefore(
+        text: String,
+        start: Int,
+        spaceIndex: Int,
+    ): String {
+        var j = spaceIndex - 1
+        while (j >= start && text[j].isWhitespace()) j--
+        if (j < start) return ""
+        var wStart = j
+        while (wStart >= start && text[wStart].isLetter()) wStart--
+        return text.substring(wStart + 1, j + 1).lowercase()
+    }
+
+    private fun countWordTokens(segment: String): Int {
+        var count = 0
+        var inWord = false
+        for (ch in segment) {
+            if (ch.isLetterOrDigit()) {
+                if (!inWord) {
+                    count++
+                    inWord = true
+                }
+            } else {
+                inWord = false
+            }
+        }
+        return count
+    }
+
+    private fun hasPairedCoordinatorContext(leftText: String): Boolean {
+        val tailWords =
+            leftText
+                .lowercase()
+                .split(Regex("[^a-z]+"))
+                .filter { it.isNotEmpty() }
+                .takeLast(5)
+        return tailWords.any { it == "between" || it == "both" || it == "either" || it == "neither" }
     }
 
     companion object {
@@ -621,8 +971,10 @@ internal class ProsodyPlanner(
                 "summary",
                 "contents",
             )
+        private const val KOKORO_UNPUNCTUATED_CLAUSE_CAP = 88
+
         private val CLOSING_PUNCT_SET = charArrayOf('"', '\'', '\u201D', '\u2019', ')', ']')
-        private val CLAUSE_BREAK_WORDS =
+        private val SUBORDINATOR_BREAK_WORDS =
             setOf(
                 "where",
                 "when",
@@ -636,12 +988,42 @@ internal class ProsodyPlanner(
                 "before",
                 "after",
                 "which",
-                "that",
-                "and",
-                "but",
-                "or",
-                "so",
-                "yet",
+                "whereas",
+            )
+        private val RELATIVE_THAT_WORD = setOf("that")
+        private val THAT_MULTIWORD_PREFIXES = setOf("so", "in", "such", "given", "now", "provided")
+        private val COORDINATOR_BREAK_WORDS = setOf("and", "but", "or", "so", "yet")
+        private val STRONG_PREP_BREAK_WORDS =
+            setOf(
+                "across",
+                "within",
+                "without",
+                "through",
+                "despite",
+                "unlike",
+                "beyond",
+                "against",
+                "during",
+                "including",
+            )
+        private val FALLBACK_PREP_BREAK_WORDS = setOf("at", "for", "with", "from", "into")
+        private val INTRODUCTORY_CONNECTORS =
+            setOf(
+                "for example",
+                "for instance",
+                "e.g.",
+                "i.e.",
+                "specifically",
+                "however",
+                "therefore",
+                "meanwhile",
+                "consequently",
+                "nevertheless",
+                "furthermore",
+                "moreover",
+                "rather",
+                "instead",
+                "too often",
             )
         private val PRESERVED_HEADING_UPPER_TOKENS =
             setOf(
