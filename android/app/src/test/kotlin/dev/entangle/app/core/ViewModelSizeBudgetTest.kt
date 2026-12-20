@@ -25,6 +25,6 @@ class ViewModelSizeBudgetTest {
 
     private companion object {
         // Lower this as slices move out. Raising it needs a justification in the commit.
-        const val BUDGET = 3960
+        const val BUDGET = 3910
     }
 }

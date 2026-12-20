@@ -242,7 +242,32 @@ class EntangleViewModel(
     private var referenceJob: Job? = null
     private var wordJob: Job? = null
     private var conceptJob: Job? = null
-    private var searchJob: Job? = null
+    private val searchController =
+        LibrarySearchController(
+            scope = viewModelScope,
+            source =
+                object : PassageSearchSource {
+                    override suspend fun search(query: String) = repository.search(query)
+
+                    override suspend fun searchWithin(
+                        query: String,
+                        documentId: String,
+                    ) = repository.search(query, documentId)
+
+                    override suspend fun searchWithLens(
+                        query: String,
+                        lens: dev.entangle.app.domain.SearchLens,
+                        scopeId: String?,
+                    ) = repository.searchWithLens(query, lens, scopeId)
+                },
+            onDocumentLoading = { loading -> mutableState.update { it.copy(readerSearchLoading = loading) } },
+            onDocumentResults = { results -> mutableState.update { it.copy(readerSearchResults = results) } },
+            onLibraryResults = { results -> mutableState.update { it.copy(librarySearchResults = results) } },
+            onLensSelected = { lens -> mutableState.update { it.copy(searchLens = lens) } },
+            onLensLoading = { loading -> mutableState.update { it.copy(multiLensLoading = loading) } },
+            onLensResults = { result -> mutableState.update { it.copy(multiLensResult = result) } },
+            onError = { error -> handleErrors { throw error } },
+        )
     private var organizeJob: Job? = null
     private var assistantJob: Job? = null
     private var linksJob: Job? = null
@@ -1956,7 +1981,7 @@ class EntangleViewModel(
         val previousDoc = mutableState.value.selectedDocument
         referenceJob?.cancel()
         dismissWordLookup()
-        searchJob?.cancel()
+        searchController.cancel()
         conceptJob?.cancel()
         linksJob?.cancel()
         boundsJob?.cancel()
@@ -2125,28 +2150,11 @@ class EntangleViewModel(
     }
 
     fun searchDocument(query: String) {
-        val id = mutableState.value.selectedDocument?.id ?: return
-        searchJob?.cancel()
-        mutableState.update { it.copy(readerSearchLoading = query.isNotBlank()) }
-        searchJob =
-            viewModelScope.launch {
-                handleErrors {
-                    val results = if (query.isBlank()) emptyList() else repository.search(query, id)
-                    mutableState.update { it.copy(readerSearchResults = results) }
-                }
-                mutableState.update { it.copy(readerSearchLoading = false) }
-            }
+        searchController.searchDocument(query, mutableState.value.selectedDocument?.id)
     }
 
     fun searchLibrary(query: String) {
-        searchJob?.cancel()
-        searchJob =
-            viewModelScope.launch {
-                handleErrors {
-                    val results = if (query.isBlank()) emptyList() else repository.search(query)
-                    mutableState.update { it.copy(librarySearchResults = results) }
-                }
-            }
+        searchController.searchLibrary(query)
     }
 
     fun findReferences(concept: KnowledgeConcept) {
@@ -3567,21 +3575,7 @@ class EntangleViewModel(
         query: String,
         lens: dev.entangle.app.domain.SearchLens = mutableState.value.searchLens,
     ) {
-        val trimmed = query.trim()
-        if (trimmed.isBlank()) {
-            mutableState.update { it.copy(multiLensResult = null, multiLensLoading = false) }
-            return
-        }
-        searchJob?.cancel()
-        mutableState.update { it.copy(multiLensLoading = true, searchLens = lens) }
-        searchJob =
-            viewModelScope.launch {
-                handleErrors {
-                    val res = repository.searchWithLens(trimmed, lens, mutableState.value.activeScopeId)
-                    mutableState.update { it.copy(multiLensResult = res) }
-                }
-                mutableState.update { it.copy(multiLensLoading = false) }
-            }
+        searchController.searchWithLens(query, lens, mutableState.value.activeScopeId)
     }
 
     fun reviewAssertion(
