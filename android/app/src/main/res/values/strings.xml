@@ -159,6 +159,35 @@
     <string name="common_on">on</string>
     <string name="common_off">off</string>
 
+    <!-- TTS settings -->
+    <string name="tts_settings_title">Read aloud settings</string>
+    <string name="tts_reading_style">Reading style</string>
+    <string name="tts_speaking_speed">Speaking speed · %1$s</string>
+    <string name="tts_voice_pack">Voice pack</string>
+    <string name="tts_voices">Voices</string>
+    <string name="tts_voices_count">Voices (%1$d)</string>
+    <string name="tts_cpu_compat">CPU compatibility option</string>
+    <string name="tts_device_voice">Device voice</string>
+    <string name="tts_another_sample">Another sample</string>
+    <string name="tts_pause">Pause</string>
+    <string name="tts_download">Download</string>
+    <string name="tts_verify">Verify</string>
+
+    <!-- OpenRouter settings -->
+    <string name="openrouter_choose_model">Choose OpenRouter model</string>
+    <string name="openrouter_search_models">Search models</string>
+    <string name="openrouter_no_models">No matching models. Refresh the model list or change the filter.</string>
+    <string name="openrouter_title">OpenRouter</string>
+    <string name="openrouter_explanation">Use your own API key for passage meaning checks and short, cited explanations.</string>
+    <string name="openrouter_save_key">Save key</string>
+    <string name="openrouter_remove_key">Remove key</string>
+    <string name="openrouter_free_only">Only free models</string>
+    <string name="openrouter_free_only_desc">Models with zero input, output and request pricing.</string>
+    <string name="openrouter_refresh_models">Refresh models</string>
+    <string name="openrouter_choose_model_action">Choose model</string>
+    <string name="openrouter_review_connections">Review passage connections</string>
+    <string name="openrouter_test_connection">Test connection</string>
+
     <!-- Reader overlays -->
     <string name="reader_selection_copy">Copy</string>
     <string name="reader_selection_quote">Quote</string>

@@ -33,8 +33,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.entangle.app.R
 import dev.entangle.app.core.AppState
 import dev.entangle.app.core.EntangleViewModel
 import dev.entangle.app.domain.ReadingSettings
@@ -141,14 +143,14 @@ internal fun TtsSettingsSheet(
                 .testTag("ttsSettingsSheet"),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Text("Read aloud settings", style = MaterialTheme.typography.titleLarge)
+            Text(stringResource(R.string.tts_settings_title), style = MaterialTheme.typography.titleLarge)
             Text(
                 "Choose a voice pack, reading style, and pace.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            Text("Reading style", style = MaterialTheme.typography.titleSmall)
+            Text(stringResource(R.string.tts_reading_style), style = MaterialTheme.typography.titleSmall)
             EntangleConnectedToggleGroup(
                 items = listOf(NarrationProfile.NATURAL_READING, NarrationProfile.AUDIOBOOK_READING),
                 selected = { it == activeProfile },
@@ -167,7 +169,10 @@ internal fun TtsSettingsSheet(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            Text("Speaking speed · ${formatSpeedLabel(settings.ttsSpeed)}", style = MaterialTheme.typography.titleSmall)
+            Text(
+                stringResource(R.string.tts_speaking_speed, formatSpeedLabel(settings.ttsSpeed)),
+                style = MaterialTheme.typography.titleSmall,
+            )
             Slider(
                 value = settings.ttsSpeed.coerceIn(ReadingSettings.TTS_SPEED_RANGE),
                 onValueChange = onChangeSpeed,
@@ -177,7 +182,7 @@ internal fun TtsSettingsSheet(
 
             HorizontalDivider()
 
-            Text("Voice pack", style = MaterialTheme.typography.titleSmall)
+            Text(stringResource(R.string.tts_voice_pack), style = MaterialTheme.typography.titleSmall)
             EntangleConnectedToggleGroup(
                 items =
                     listOf(
@@ -235,7 +240,7 @@ internal fun TtsSettingsSheet(
                     )
                     val phononVoices =
                         phononInstalled?.availableVoices?.takeIf { it.isNotEmpty() } ?: PHONON_VOICES
-                    Text("Voices", style = MaterialTheme.typography.labelLarge)
+                    Text(stringResource(R.string.tts_voices), style = MaterialTheme.typography.labelLarge)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         phononVoices.forEach { voice ->
                             EntangleExpressiveFilterPill(
@@ -294,7 +299,7 @@ internal fun TtsSettingsSheet(
                                 compareBy<SpeechVoice> { featuredKokoroVoiceOrder[it.id] ?: Int.MAX_VALUE }
                                     .thenBy { it.displayName },
                             )
-                        Text("Voices (${kokoroVoices.size})", style = MaterialTheme.typography.labelLarge)
+                        Text(stringResource(R.string.tts_voices_count, kokoroVoices.size), style = MaterialTheme.typography.labelLarge)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             kokoroVoices.take(16).forEach { voice ->
                                 EntangleExpressiveFilterPill(
@@ -327,7 +332,7 @@ internal fun TtsSettingsSheet(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text("CPU compatibility option", style = MaterialTheme.typography.titleSmall)
+                            Text(stringResource(R.string.tts_cpu_compat), style = MaterialTheme.typography.titleSmall)
                             Text(
                                 "Uses more memory and may play slower on devices without hardware acceleration.",
                                 style = MaterialTheme.typography.bodySmall,
@@ -363,7 +368,7 @@ internal fun TtsSettingsSheet(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("Device voice", style = MaterialTheme.typography.titleSmall)
+                            Text(stringResource(R.string.tts_device_voice), style = MaterialTheme.typography.titleSmall)
                             Text(
                                 "Uses your phone's built-in text-to-speech voice with no extra download.",
                                 style = MaterialTheme.typography.bodySmall,
@@ -397,7 +402,7 @@ internal fun TtsSettingsSheet(
                                             (sampleIdx + 1 + (0 until validSamples.size - 1).random()) % validSamples.size
                                     },
                                 ) {
-                                    Text("Another sample")
+                                    Text(stringResource(R.string.tts_another_sample))
                                 }
                             }
                         }
@@ -462,7 +467,7 @@ internal fun TtsSettingsSheet(
                     Text(if (ttsState.active && ttsState.playing) "Stop preview" else "Preview voice")
                 }
                 Button(onClick = onDismiss, modifier = Modifier.weight(1f)) {
-                    Text("Done")
+                    Text(stringResource(R.string.action_done))
                 }
             }
         }
@@ -503,7 +508,7 @@ private fun TtsPackCard(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (downloadProgress != null) {
                     OutlinedButton(onClick = onCancel, modifier = Modifier.testTag("${tagPrefix}CancelButton")) {
-                        Text("Pause")
+                        Text(stringResource(R.string.tts_pause))
                     }
                 } else if (!installed) {
                     Button(
@@ -511,7 +516,7 @@ private fun TtsPackCard(
                         enabled = !busy,
                         modifier = Modifier.testTag("${tagPrefix}DownloadButton"),
                     ) {
-                        Text("Download")
+                        Text(stringResource(R.string.tts_download))
                     }
                 } else {
                     OutlinedButton(
@@ -519,14 +524,14 @@ private fun TtsPackCard(
                         enabled = !busy,
                         modifier = Modifier.testTag("${tagPrefix}VerifyButton"),
                     ) {
-                        Text("Verify")
+                        Text(stringResource(R.string.tts_verify))
                     }
                     TextButton(
                         onClick = onRemove,
                         enabled = !busy,
                         modifier = Modifier.testTag("${tagPrefix}RemoveButton"),
                     ) {
-                        Text("Remove")
+                        Text(stringResource(R.string.action_remove))
                     }
                 }
             }

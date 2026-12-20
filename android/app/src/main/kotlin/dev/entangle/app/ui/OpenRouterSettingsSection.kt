@@ -27,8 +27,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import dev.entangle.app.R
 import dev.entangle.app.core.AppState
 import dev.entangle.app.core.EntangleViewModel
 import dev.entangle.app.data.OpenRouterProtocol
@@ -62,18 +64,18 @@ internal fun OpenRouterSettingsSection(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Choose OpenRouter model", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                    TextButton(onClick = { showModels = false }) { Text("Close") }
+                    Text(stringResource(R.string.openrouter_choose_model), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    TextButton(onClick = { showModels = false }) { Text(stringResource(R.string.action_close)) }
                 }
                 OutlinedTextField(
                     query,
                     { query = it },
-                    placeholder = { Text("Search models") },
+                    placeholder = { Text(stringResource(R.string.openrouter_search_models)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("modelQuery"),
                 )
                 LazyColumn(Modifier.heightIn(max = 380.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (filtered.isEmpty()) item { Text("No matching models. Refresh the model list or change the filter.") }
+                    if (filtered.isEmpty()) item { Text(stringResource(R.string.openrouter_no_models)) }
                     items(filtered, key = { it.id }) { model ->
                         TextButton(
                             onClick = {
@@ -93,8 +95,8 @@ internal fun OpenRouterSettingsSection(
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.testTag("openRouterSettings")) {
-        Text("OpenRouter", style = MaterialTheme.typography.titleLarge)
-        Text("Use your own API key for passage meaning checks and short, cited explanations.", style = MaterialTheme.typography.bodyMedium)
+        Text(stringResource(R.string.openrouter_title), style = MaterialTheme.typography.titleLarge)
+        Text(stringResource(R.string.openrouter_explanation), style = MaterialTheme.typography.bodyMedium)
         OutlinedTextField(
             keyInput,
             { keyInput = it },
@@ -117,20 +119,20 @@ internal fun OpenRouterSettingsSection(
                 enabled =
                     keyInput.isNotBlank() && !state.openRouterKeySaving,
                 modifier = Modifier.testTag("saveOpenRouterKey"),
-            ) { Text("Save key") }
+            ) { Text(stringResource(R.string.openrouter_save_key)) }
             if (configuration.hasKey) {
                 TextButton(
                     onClick = viewModel::removeOpenRouterKey,
                     modifier = Modifier.testTag("removeOpenRouterKey"),
                 ) {
-                    Text("Remove key")
+                    Text(stringResource(R.string.openrouter_remove_key))
                 }
             }
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("Only free models", style = MaterialTheme.typography.titleSmall)
-                Text("Models with zero input, output and request pricing.", style = MaterialTheme.typography.bodySmall)
+                Text(stringResource(R.string.openrouter_free_only), style = MaterialTheme.typography.titleSmall)
+                Text(stringResource(R.string.openrouter_free_only_desc), style = MaterialTheme.typography.bodySmall)
             }
             Switch(configuration.freeOnly, {
                 viewModel.updateOpenRouter(configuration.copy(freeOnly = it))
@@ -142,17 +144,19 @@ internal fun OpenRouterSettingsSection(
                 enabled = !state.openRouterLoading,
                 modifier = Modifier.testTag("refreshOpenRouterModels"),
             ) {
-                Text("Refresh models")
+                Text(stringResource(R.string.openrouter_refresh_models))
             }
             TextButton(onClick = {
                 showModels = true
-            }, enabled = state.openRouterModels.isNotEmpty(), modifier = Modifier.testTag("chooseOpenRouterModel")) { Text("Choose model") }
+            }, enabled = state.openRouterModels.isNotEmpty(), modifier = Modifier.testTag("chooseOpenRouterModel")) {
+                Text(stringResource(R.string.openrouter_choose_model_action))
+            }
         }
         Text(selected?.name ?: configuration.modelId.ifBlank { "No model selected" }, style = MaterialTheme.typography.titleSmall)
         selected?.let { Text(OpenRouterProtocol.priceLabel(it), style = MaterialTheme.typography.bodySmall) }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("Review passage connections", style = MaterialTheme.typography.titleSmall)
+                Text(stringResource(R.string.openrouter_review_connections), style = MaterialTheme.typography.titleSmall)
                 Text(
                     "On double-tap, send these passages and nearby citation excerpts to OpenRouter.",
                     style = MaterialTheme.typography.bodySmall,
@@ -172,7 +176,7 @@ internal fun OpenRouterSettingsSection(
                 enabled = !state.openRouterLoading,
                 modifier = Modifier.testTag("testOpenRouterConnection"),
             ) {
-                Text("Test connection")
+                Text(stringResource(R.string.openrouter_test_connection))
             }
         }
         if (state.openRouterLoading || state.openRouterKeySaving) LoadingIndicator()
