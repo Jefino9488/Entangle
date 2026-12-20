@@ -239,7 +239,33 @@ class EntangleViewModel(
     private var windowPrefetchJob: Job? = null
     private var boundsJob: Job? = null
     private var referenceJob: Job? = null
-    private var wordJob: Job? = null
+    private val wordLookupSession =
+        WordLookupSession(
+            scope = viewModelScope,
+            location = { mutableState.value.selectedDocument?.let { it.id to it.pageIndex } },
+            now = { SystemClock.elapsedRealtime() },
+            onState = { lookup -> mutableState.update { it.copy(wordLookup = lookup) } },
+            onFailure = { request, error, elapsedMs ->
+                EntangleTelemetry.clientOrNull()?.onDictionaryLookupFailed(
+                    lookupId = request.lookupId,
+                    term = request.term,
+                    detectedDomain = request.domain,
+                    bookSubject = request.bookSubject,
+                    provider = "wordnet31_offline",
+                    failureCategory = classifyExceptionCategory(error),
+                    durationMs = elapsedMs.toDouble(),
+                    onlineSource = false,
+                )
+                WordLookupState(
+                    term = request.term,
+                    loading = false,
+                    noticeRes = R.string.lookup_failed,
+                    lookupId = request.lookupId,
+                    detectedDomain = request.domain,
+                    bookSubject = request.bookSubject,
+                )
+            },
+        )
     private var conceptJob: Job? = null
     private val searchController =
         LibrarySearchController(
@@ -1734,14 +1760,12 @@ class EntangleViewModel(
         load: suspend (lookupId: String, detectedDomain: String, bookSubject: String) -> WordLookupState,
     ) {
         dismissReferences()
-        wordJob?.cancel()
         val lookupId = "dict_${UUID.randomUUID().toString().replace("-", "").take(16)}"
         val bookSubject = categoryLabelForDocument(document.id)
         val activeDomain =
             mutableState.value.domainProfiles
                 .find { it.id == mutableState.value.readingSettings.activeDomainId }
                 ?.id ?: "general"
-        val startedMs = SystemClock.elapsedRealtime()
         val online = EntangleTelemetry.currentNetworkStatus() != "offline"
         EntangleTelemetry.clientOrNull()?.onDictionaryLookupStarted(
             lookupId = lookupId,
@@ -1750,52 +1774,27 @@ class EntangleViewModel(
             bookSubject = bookSubject,
             onlineSource = online,
         )
-        mutableState.update {
-            it.copy(
-                wordLookup =
-                    WordLookupState(
-                        term = term.orEmpty(),
-                        lookupId = lookupId,
-                        detectedDomain = activeDomain,
-                        bookSubject = bookSubject,
-                        onlineSource = online,
-                    ),
-            )
+        wordLookupSession.launch(
+            request =
+                WordLookupRequest(
+                    lookupId = lookupId,
+                    term = term.orEmpty(),
+                    domain = activeDomain,
+                    bookSubject = bookSubject,
+                    documentId = document.id,
+                    pageIndex = document.pageIndex,
+                ),
+            initial =
+                WordLookupState(
+                    term = term.orEmpty(),
+                    lookupId = lookupId,
+                    detectedDomain = activeDomain,
+                    bookSubject = bookSubject,
+                    onlineSource = online,
+                ),
+        ) {
+            load(lookupId, activeDomain, bookSubject)
         }
-        wordJob =
-            viewModelScope.launch {
-                val result =
-                    try {
-                        load(lookupId, activeDomain, bookSubject)
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (err: Exception) {
-                        val elapsed = (SystemClock.elapsedRealtime() - startedMs).toDouble()
-                        EntangleTelemetry.clientOrNull()?.onDictionaryLookupFailed(
-                            lookupId = lookupId,
-                            term = term.orEmpty(),
-                            detectedDomain = activeDomain,
-                            bookSubject = bookSubject,
-                            provider = "wordnet31_offline",
-                            failureCategory = classifyExceptionCategory(err),
-                            durationMs = elapsed,
-                            onlineSource = false,
-                        )
-                        WordLookupState(
-                            term = term.orEmpty(),
-                            loading = false,
-                            noticeRes = R.string.lookup_failed,
-                            lookupId = lookupId,
-                            detectedDomain = activeDomain,
-                            bookSubject = bookSubject,
-                        )
-                    }
-                currentCoroutineContext().ensureActive()
-                val current = mutableState.value.selectedDocument
-                if (current?.id == document.id && current.pageIndex == document.pageIndex) {
-                    mutableState.update { it.copy(wordLookup = result) }
-                }
-            }
     }
 
     private suspend fun defineWord(
@@ -1909,7 +1908,7 @@ class EntangleViewModel(
     }
 
     fun dismissWordLookup() {
-        wordJob?.cancel()
+        wordLookupSession.cancel()
         mutableState.update { it.copy(wordLookup = null) }
     }
 
@@ -2274,7 +2273,7 @@ class EntangleViewModel(
         returnPanel: ReferencePanelState? = null,
     ) {
         referenceJob?.cancel()
-        wordJob?.cancel()
+        wordLookupSession.cancel()
         windowPrefetchJob?.cancel()
         recordBottomReaderClosed()
         bottomReaderOpenedAtMs = SystemClock.elapsedRealtime()
