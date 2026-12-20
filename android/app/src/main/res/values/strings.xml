@@ -77,6 +77,35 @@
     <string name="profile_confirm_reset">Confirm reset</string>
     <string name="profile_reset_stats">Reset stats</string>
 
+    <!-- Assistant and review inbox -->
+    <string name="assistant_title">Ask &amp; Explore</string>
+    <string name="assistant_remove_model_title">Remove local model?</string>
+    <string name="assistant_remove_model_body">You can still retrieve evidence from your books.</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_remove">Remove</string>
+    <string name="assistant_choose_books">Choose books to search</string>
+    <string name="assistant_choose_books_hint">Select up to eight books. Clear the selection to search the whole library.</string>
+    <string name="action_clear">Clear</string>
+    <string name="action_done">Done</string>
+    <string name="action_close">Close</string>
+    <string name="assistant_review_inbox_title">Review AI-Proposed Connections (%1$d)</string>
+    <string name="assistant_no_pending_reviews">No pending AI proposals to review.</string>
+    <string name="assistant_negated_claim">Negated claim</string>
+    <string name="assistant_confirm">Confirm</string>
+    <string name="assistant_dismiss">Dismiss</string>
+    <string name="assistant_review_button">Review %1$d AI-Proposed Connections</string>
+    <string name="assistant_search_hint">Search concepts, exact words, or ask a question</string>
+    <string name="assistant_search_perspective">Search Perspective</string>
+    <string name="assistant_all_indexed_books">All indexed books</string>
+    <string name="assistant_books_selected">%1$d books selected</string>
+    <string name="assistant_source_evidence">Source evidence</string>
+    <string name="assistant_local_model">Local model</string>
+    <string name="assistant_ask_local_model">Ask local model</string>
+    <string name="assistant_explore_lens">Explore %1$s</string>
+    <string name="assistant_conceptual_relationships">Conceptual Relationships</string>
+    <string name="assistant_importing_model">Importing local model…</string>
+    <string name="assistant_import_model">Import a GGUF model</string>
+
     <!-- Reading history -->
     <string name="history_title">Reading history</string>
     <string name="history_empty_hint">Books you open will appear here with your last reading position.</string>
