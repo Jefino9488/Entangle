@@ -24,8 +24,8 @@ The lint report is the machine-readable baseline:
 
 ## Prioritised findings
 
-26 findings: 0 **S1**, 12 **S2**, 14 **S3**. Nineteen were addressed in this pass
-(fifteen fully, four partially); the rest are listed with a proposed solution and
+27 findings: 0 **S1**, 12 **S2**, 15 **S3**. Twenty were addressed in this pass
+(sixteen fully, four partially); the rest are listed with a proposed solution and
 acceptance criteria. U-03 (small touch targets) was investigated and withdrawn:
 Material 3 `IconButton` applies `minimumInteractiveComponentSize()` after the
 caller modifier, so the 36-40 dp visuals still get 48 dp touch targets, which is
@@ -58,6 +58,7 @@ quality, **S3** maintainability or performance without immediate breakage.
 | U-07 | S3 | `ui/CloudSettingsSection.kt`, `ui/HomeScreen.kt`, `ui/SettingsScreen.kt`, `ui/TtsSettingsSheet.kt`, `features/discover/CatalogueBooks.kt`, `data/LocalLibraryRepository.kt` | Storage labels mixed decimal MB (1,000,000 bytes) with binary limits, and model-pack sizes were hand-written ("~87 MB", "~281 MB") instead of derived from the variants. | Each screen formatted bytes itself. | `domain/ByteFormat.kt` provides one locale-stable binary formatter, used everywhere; pack sizes come from `TtsModelVariant.sizeBytes` (**implemented**). | Unit tests for boundary values; no remaining ad-hoc byte division. |
 | U-08 | S3 | `data/DocumentPreview.kt:419`, `features/reader/BottomBookReader.kt:109`, `data/CbzMangaArchive.kt:14`, `core/EntangleViewModel.kt` `windowNeighbors` | Bitmap memory is held by several independent caches with no global ceiling. | Caches added per feature. | Route all reader bitmap caches through one budget (manga and preview caches now do) and account for preview sessions and window neighbours. | Instrumented memory test asserts the combined cache allocation stays under the budget while paging. |
 | U-09 | S3 | `core/EntangleViewModel.kt`, `data/EntangleTtsController.kt`, `tts/ProsodyPlanner.kt` | TTS speed had conflicting bounds: the slider/persistence range was 0.75–2.0, but the ViewModel and controller clamped the user setting to 0.65–2.0, and the 0.65–2.2 effective playback window plus the speed preset list were repeated in three files. | Each layer re-declared its own limits. | `ReadingSettings.TTS_SPEED_RANGE`/`TTS_SPEED_PRESETS` and `MIN/MAX_EFFECTIVE_SPEECH_RATE` are now shared (**implemented**). | No literal TTS speed bound outside `domain/Models.kt` and `tts/SpeechEngine.kt`; preset test passes. |
+| U-10 | S3 | `data/LocalLibraryRepository.kt`, `ui/EntangleFormatting.kt`, `features/discover/CatalogueBooks.kt` | Importable format knowledge was duplicated: the extension-to-MIME map in the repository, the extension regex used for title cleanup, and the catalogue format order. | Each consumer kept its own list. | `domain/DocumentFormats.kt` is the single registry for types, extensions, catalogue order and the extension pattern (**implemented**). | Adding a format edits one file; registry tests cover case-insensitive lookup and pattern matching. |
 
 ### Correctness and lifecycle
 
@@ -125,7 +126,8 @@ quality, **S3** maintainability or performance without immediate breakage.
 15. **Named Rust scoring weights** and a tested `shared_phrase_score()` helper,
     removing the magic blend numbers and a possible `usize` underflow.
 16. **Unified byte-size formatting** via `domain/ByteFormat.kt`, replacing six separate formatters and hand-written model-pack sizes.
-17. **Documentation corrections** in `docs/architecture.md` and `docs/build-results.md`.
+17. **Document-format registry** (`domain/DocumentFormats.kt`) shared by the import picker, extension sniffing, title cleanup and catalogue ordering, with tests.
+18. **Documentation corrections** in `docs/architecture.md` and `docs/build-results.md`.
 
 ## Not done (requires device, data or a larger staged change)
 
@@ -145,7 +147,7 @@ Run on 2026-12-21 with JDK 17 and Rust 1.96.1:
 | `cargo fmt --all -- --check` | pass |
 | `cargo clippy --locked --workspace --all-targets --exclude entangle-inference -- -D warnings` | pass |
 | `cargo test --locked --workspace --exclude entangle-inference` | pass: 65 entangle-core + 93 entangle-android + 5 + 5 integration tests, 0 failed |
-| `./gradlew :app:compileDebugKotlin :app:ktlintCheck :app:testDebugUnitTest` | pass: 126 unit tests, 0 failed |
+| `./gradlew :app:compileDebugKotlin :app:ktlintCheck :app:testDebugUnitTest` | pass: 129 unit tests, 0 failed |
 | `./gradlew :app:lintDebug` | pass: 0 errors, 70 warnings, 0 hints (was 74 warnings + 5 hints) |
 | `./gradlew :app:compileDebugAndroidTestKotlin` | pass |
 | `./gradlew :app:checkReleaseApkSize -PrustAbis=arm64-v8a` | pass: arm64 release APK 91,505,158 bytes (< 100 MB) |
@@ -161,9 +163,9 @@ positive: the continuation is enqueued through `.fold(...).enqueue()`),
 
 ## Change report
 
-- **Completed and verified:** 15 findings fully (A-02, A-04, A-06, U-01, U-05,
-  U-06, U-07, U-09, C-01, C-02, C-03, R-02, R-03, D-01, D-02) and 4 partially
-  (A-01, A-05, U-02).
+- **Completed and verified:** 16 findings fully (A-02, A-04, A-06, U-01, U-05,
+  U-06, U-07, U-09, U-10, C-01, C-02, C-03, R-02, R-03, D-01, D-02) and 4
+  partially (A-01, A-05, U-02).
 - **Remaining:** the findings listed above, in priority order A-01 (ViewModel
   split), U-02 (string resources), A-03/D-03 (startup measurement and baseline
   profile), R-01 (device-scaled SQLite cache).

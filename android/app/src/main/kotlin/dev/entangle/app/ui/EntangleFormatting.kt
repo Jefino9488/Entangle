@@ -1,9 +1,11 @@
 package dev.entangle.app.ui
 
+import dev.entangle.app.domain.DocumentFormats
+
 internal object EntangleFormatting {
     private val noisePrefixRegex =
         Regex("^(?:dokumen\\.pub|pdfcoffee\\.com|libgen\\.[a-z]+|z-lib\\.org|oceanofpdf\\.com)[_-]+", RegexOption.IGNORE_CASE)
-    private val extensionRegex = Regex("\\.(?:pdf|epub|txt|md|fb2|cbz|zip)$", RegexOption.IGNORE_CASE)
+    private val extensionRegex = DocumentFormats.extensionPattern()
     private val minorWords = setOf("of", "and", "in", "for", "the", "to", "on", "by", "with", "at", "from", "a", "an")
     private val preserveAcronyms = setOf("bd", "dm", "ent", "ecg", "eeg", "mri", "ct", "dna", "rna", "cns", "icu", "who")
 

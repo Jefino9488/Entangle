@@ -2,6 +2,7 @@ package dev.entangle.app.features.discover
 
 import android.net.Uri
 import androidx.core.net.toUri
+import dev.entangle.app.domain.DocumentFormats
 import dev.entangle.app.domain.formatBinarySize
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -116,7 +117,7 @@ internal fun archiveFiles(
     files: JSONArray,
 ): List<CatalogueFile> {
     val result = mutableMapOf<String, CatalogueFile>()
-    val order = listOf("epub", "pdf", "txt", "html", "htm", "fb2", "cbz")
+    val order = DocumentFormats.catalogueOrder
     for (i in 0 until files.length()) {
         val file = files.getJSONObject(i)
         val path = file.optString("name")

@@ -17,6 +17,7 @@ import dev.entangle.app.domain.ConceptEquivalence
 import dev.entangle.app.domain.ConceptIdentity
 import dev.entangle.app.domain.ConnectionFeedback
 import dev.entangle.app.domain.ContextualReference
+import dev.entangle.app.domain.DocumentFormats
 import dev.entangle.app.domain.DocumentIdentifier
 import dev.entangle.app.domain.DocumentIngestionProcessor
 import dev.entangle.app.domain.DocumentIngestionProgress
@@ -1040,21 +1041,6 @@ class LocalLibraryRepository internal constructor(
                 engineCache.getOrPut(dbPath) { Engine.open(dbPath) }
             }
 
-        private val typesByExtension =
-            mapOf(
-                "pdf" to "application/pdf",
-                "epub" to "application/epub+zip",
-                "cbz" to "application/vnd.comicbook+zip",
-                "zip" to "application/vnd.comicbook+zip",
-                "fb2" to "application/x-fictionbook+xml",
-                "txt" to "text/plain",
-                "md" to "text/markdown",
-                "markdown" to "text/markdown",
-                "html" to "text/html",
-                "htm" to "text/html",
-                "xhtml" to "application/xhtml+xml",
-                "docx" to "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            )
         val readOnlyByDefaultTypes =
             setOf(
                 "application/vnd.comicbook+zip",
@@ -1062,9 +1048,9 @@ class LocalLibraryRepository internal constructor(
                 "text/html",
                 "application/xhtml+xml",
             )
-        val supportedTypes = typesByExtension.values.toSet()
+        val supportedTypes = DocumentFormats.supportedTypes
 
-        fun documentTypeForName(name: String): String? = typesByExtension[name.substringAfterLast('.', "").lowercase()]
+        fun documentTypeForName(name: String): String? = DocumentFormats.mediaTypeFor(name)
     }
 
     suspend fun domainProfiles(): List<dev.entangle.app.domain.DomainProfile> =
