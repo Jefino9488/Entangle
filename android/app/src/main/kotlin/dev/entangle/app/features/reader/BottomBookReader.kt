@@ -99,6 +99,7 @@ import dev.entangle.app.domain.LibraryDocument
 import dev.entangle.app.domain.ReadingSettings
 import dev.entangle.app.domain.SourcePassage
 import dev.entangle.app.ui.EntangleMonoTextStyle
+import dev.entangle.app.ui.readerTheme
 import dev.entangle.app.ui.rememberEntangleHaptics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -202,16 +203,12 @@ internal fun BottomBookReaderDock(
         }
     }
 
-    val isDarkTheme =
-        when (settings.theme) {
-            "night", "amoled" -> true
-            "paper", "sepia", "white" -> false
-            else -> isSystemInDarkTheme()
-        }
+    val readerTheme = settings.readerTheme
+    val isDarkTheme = readerTheme.isDark(isSystemInDarkTheme())
     val pdfColorFilter =
         rememberReaderPdfColorFilter(
             nightInvert = isDarkTheme && settings.pdfNightInvert,
-            paperWarmth = !isDarkTheme && (settings.theme == "paper" || settings.theme == "sepia"),
+            paperWarmth = !isDarkTheme && readerTheme.warmPaper,
         )
     val density = LocalDensity.current
     val effectsSpecDp = MaterialTheme.motionScheme.defaultEffectsSpec<Dp>()

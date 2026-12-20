@@ -144,7 +144,7 @@ private const val RESEARCH_READER = "ResearchReader"
 private val IMMERSIVE_ROUTES = setOf(READER, RESEARCH_READER, KNOWLEDGE, ASSISTANT)
 
 private enum class Destination(
-    @StringRes val labelRes: Int,
+    @param:StringRes val labelRes: Int,
     val selectedIcon: @Composable () -> ImageVector,
     val unselectedIcon: @Composable () -> ImageVector,
 ) {
@@ -252,10 +252,8 @@ fun EntangleApp(
         nav.navigate(READER) { launchSingleTop = true }
     }
     val rail = widthClass != WindowWidthSizeClass.Compact
-    val dark =
-        state.readingSettings.theme == "night" ||
-            state.readingSettings.theme == "amoled" ||
-            (state.readingSettings.theme == "system" && isSystemInDarkTheme())
+    val readerTheme = state.readingSettings.readerTheme
+    val dark = readerTheme.isDark(isSystemInDarkTheme())
     val activity = LocalActivity.current
     val haptics = rememberEntangleHaptics(state.readingSettings.hapticsEnabled)
     DisposableEffect(activity, dark) {
@@ -269,9 +267,9 @@ fun EntangleApp(
     }
     EntangleTheme(
         dark = dark,
-        crispWhitePaper = state.readingSettings.theme == "white",
-        sepia = state.readingSettings.theme == "sepia",
-        amoled = state.readingSettings.theme == "amoled",
+        crispWhitePaper = readerTheme.crispWhite,
+        sepia = readerTheme.sepia,
+        amoled = readerTheme.amoled,
     ) {
         if (!state.loading && !state.readingSettings.onboardingCompleted && state.onboardingInProgress) {
             LaunchedEffect(Unit) { viewModel.startOnboarding() }

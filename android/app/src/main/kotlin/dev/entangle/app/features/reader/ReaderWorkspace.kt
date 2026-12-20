@@ -136,6 +136,7 @@ import dev.entangle.app.features.references.ReferenceReadingPane
 import dev.entangle.app.tts.NarrationProfile
 import dev.entangle.app.tts.formatSpeedLabel
 import dev.entangle.app.ui.EntangleFormatting
+import dev.entangle.app.ui.readerTheme
 import dev.entangle.app.ui.rememberEntangleHaptics
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
@@ -386,10 +387,8 @@ fun ReaderWorkspace(
             else -> document.pageIndex
         }
     var pageNumber by rememberSaveable(document.id, activePageIndex) { mutableStateOf((activePageIndex + 1).toString()) }
-    val isDarkTheme =
-        state.readingSettings.theme == "night" ||
-            state.readingSettings.theme == "amoled" ||
-            (state.readingSettings.theme == "system" && isSystemInDarkTheme())
+    val readerTheme = state.readingSettings.readerTheme
+    val isDarkTheme = readerTheme.isDark(isSystemInDarkTheme())
     val panel = state.referencePanel
     val fold = state.readingSettings.pageFold
     val haptics = rememberEntangleHaptics(state.readingSettings.hapticsEnabled)
@@ -520,7 +519,7 @@ fun ReaderWorkspace(
     val pdfColorFilter =
         rememberReaderPdfColorFilter(
             nightInvert = isDarkTheme && state.readingSettings.pdfNightInvert,
-            paperWarmth = !isDarkTheme && (state.readingSettings.theme == "paper" || state.readingSettings.theme == "sepia"),
+            paperWarmth = !isDarkTheme && readerTheme.warmPaper,
         )
     val pdfCenterBitmap =
         remember(pdf, showPageImage, state.preview, neighbors, activePageIndex) {
@@ -755,9 +754,7 @@ fun ReaderWorkspace(
                                             if (!state.previewLoading) onPageChange(document.pageIndex + direction)
                                         },
                                         nightInvert = isDarkTheme && state.readingSettings.pdfNightInvert,
-                                        paperWarmth =
-                                            !isDarkTheme &&
-                                                (state.readingSettings.theme == "paper" || state.readingSettings.theme == "sepia"),
+                                        paperWarmth = !isDarkTheme && readerTheme.warmPaper,
                                         activeTtsPassageId =
                                             state.tts.passageId.takeIf {
                                                 state.tts.active &&

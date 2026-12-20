@@ -8,6 +8,14 @@
     <string name="nav_history">History</string>
     <string name="nav_settings">Settings</string>
 
+    <!-- Reader themes -->
+    <string name="reader_theme_paper">Paper</string>
+    <string name="reader_theme_sepia">Sepia</string>
+    <string name="reader_theme_light">Light</string>
+    <string name="reader_theme_night">Night</string>
+    <string name="reader_theme_amoled">AMOLED</string>
+    <string name="reader_theme_auto">Auto</string>
+
     <!-- Google Drive and storage -->
     <string name="drive_title">Google Drive</string>
     <string name="drive_connection_missing">Drive setup is missing from this build.</string>

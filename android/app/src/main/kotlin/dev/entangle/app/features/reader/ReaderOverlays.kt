@@ -84,6 +84,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -92,6 +93,8 @@ import dev.entangle.app.domain.ReaderAnnotation
 import dev.entangle.app.domain.ReadingSettings
 import dev.entangle.app.ui.EntangleConnectedToggleGroup
 import dev.entangle.app.ui.EntangleMonoTextStyle
+import dev.entangle.app.ui.ReaderTheme
+import dev.entangle.app.ui.readerTheme
 import kotlin.math.roundToInt
 
 @Composable
@@ -826,15 +829,11 @@ internal fun ReaderAppearanceCardSheet(
                     Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    listOf(
-                        Triple("paper", "Paper", Color(0xFFFBF9F6)),
-                        Triple("sepia", "Sepia", Color(0xFFEDD8BA)),
-                        Triple("white", "Light", Color.White),
-                        Triple("night", "Night", Color(0xFF1A1B19)),
-                        Triple("amoled", "AMOLED", Color.Black),
-                        Triple("system", "Auto", MaterialTheme.colorScheme.surfaceVariant),
-                    ).forEach { (key, label, swatch) ->
-                        val selected = settings.theme == key
+                    ReaderTheme.entries.forEach { theme ->
+                        val key = theme.id
+                        val label = stringResource(theme.labelRes)
+                        val swatch = theme.swatchColor()
+                        val selected = settings.readerTheme == theme
                         Surface(
                             onClick = { onUpdateSettings(settings.copy(theme = key)) },
                             shape = RoundedCornerShape(14.dp),

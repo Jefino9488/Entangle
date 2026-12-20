@@ -60,6 +60,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -67,6 +68,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import dev.entangle.app.data.NovelStreamStore
 import dev.entangle.app.domain.ReadingSettings
 import dev.entangle.app.features.reader.HtmlBookReader
+import dev.entangle.app.ui.ReaderTheme
+import dev.entangle.app.ui.readerTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -242,17 +245,14 @@ internal fun NovelStreamReader(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             val themes =
-                                listOf(
-                                    "paper" to "Paper",
-                                    "sepia" to "Sepia",
-                                    "night" to "Night",
-                                    "amoled" to "AMOLED",
-                                )
-                            themes.forEach { (id, label) ->
+                                ReaderTheme.entries.filter {
+                                    it != ReaderTheme.WHITE && it != ReaderTheme.SYSTEM
+                                }
+                            themes.forEach { theme ->
                                 FilterChip(
-                                    selected = readerSettings.theme == id,
-                                    onClick = { readerSettings = readerSettings.copy(theme = id) },
-                                    label = { Text(label) },
+                                    selected = readerSettings.readerTheme == theme,
+                                    onClick = { readerSettings = readerSettings.copy(theme = theme.id) },
+                                    label = { Text(stringResource(theme.labelRes)) },
                                 )
                             }
                         }

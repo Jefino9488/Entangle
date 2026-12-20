@@ -62,6 +62,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -151,22 +152,15 @@ internal fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     Text("Appearance & Dimensions", style = MaterialTheme.typography.titleLarge)
+                    val themeLabels = ReaderTheme.entries.map { it to stringResource(it.labelRes) }.toMap()
                     EntangleConnectedToggleGroup(
-                        items =
-                            listOf(
-                                "paper" to "Paper",
-                                "sepia" to "Sepia",
-                                "white" to "Light",
-                                "night" to "Night",
-                                "amoled" to "AMOLED",
-                                "system" to "Auto",
-                            ),
-                        selected = { (value, _) -> settings.theme == value },
-                        label = { (_, label) -> label },
-                        itemTag = { (value, _) -> "theme-$value" },
-                        onSelect = { (value, _) ->
+                        items = ReaderTheme.entries,
+                        selected = { it == settings.readerTheme },
+                        label = { themeLabels.getValue(it) },
+                        itemTag = { "theme-${it.id}" },
+                        onSelect = {
                             haptics.tap()
-                            viewModel.updateReadingSettings(settings.copy(theme = value))
+                            viewModel.updateReadingSettings(settings.copy(theme = it.id))
                         },
                         contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
                         modifier = Modifier.fillMaxWidth(),
