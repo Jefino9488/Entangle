@@ -159,6 +159,24 @@
     <string name="common_on">on</string>
     <string name="common_off">off</string>
 
+    <!-- Reader dialogs and updates -->
+    <string name="reader_search_title">Search in book</string>
+    <string name="reader_search_hint">Words or phrase</string>
+    <string name="reader_search_action">Search</string>
+    <string name="reader_search_no_epub">No matching text found in this EPUB.</string>
+    <string name="reader_search_no_passages">No matching passages found.</string>
+    <string name="reader_tab_contents">CONTENTS</string>
+    <string name="reader_tab_bookmarks">BOOKMARKS</string>
+    <string name="reader_tab_quotes">QUOTES</string>
+    <string name="app_updates_title">App Updates</string>
+    <string name="app_updates_installed">Installed version</string>
+    <string name="app_updates_prereleases">Include pre-releases</string>
+    <string name="app_updates_checking">Checking GitHub Releases…</string>
+    <string name="app_updates_download_install">Download &amp; install</string>
+    <string name="app_updates_check">Check for updates</string>
+    <string name="app_updates_open_releases">Open GitHub Releases</string>
+    <string name="app_updates_refresh">Refresh</string>
+
     <!-- Reference panel -->
     <string name="references_concepts_title">Concepts in this passage</string>
     <string name="references_explore_concepts">Explore concepts</string>
