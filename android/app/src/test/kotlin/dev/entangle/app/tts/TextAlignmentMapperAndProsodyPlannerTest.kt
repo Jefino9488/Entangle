@@ -593,4 +593,49 @@ class TextAlignmentMapperAndProsodyPlannerTest {
         assertTrue(atomicChunks.any { it.spokenText.endsWith("earth-shattering improvement") })
         assertTrue(atomicChunks.any { it.spokenText.startsWith("that everyone will talk about.") })
     }
+
+    @Test
+    fun kokoroSustainedBoundsTrimmerIgnoresPreSpeechRoomToneNoiseWithoutClippingSoftConsonants() {
+        val sr = 24_000
+        // 300ms room-tone lead with an isolated 0.0045f noise tick at 150ms, then 400ms speech with soft 0.015f onset/offset consonants, then 450ms tail.
+        val raw = FloatArray((sr * 1.15f).toInt())
+        raw[(sr * 0.15f).toInt()] = 0.0045f
+        raw[(sr * 0.15f).toInt() + 1] = -0.0040f
+        val speechStart = (sr * 0.30f).toInt()
+        val speechEnd = (sr * 0.70f).toInt()
+        // Soft consonant onset (10ms) and soft consonant release (10ms) around active vowel core.
+        for (i in speechStart until speechStart + 240) raw[i] = 0.015f
+        for (i in speechStart + 240 until speechEnd - 240) raw[i] = 0.18f
+        for (i in speechEnd - 240 until speechEnd) raw[i] = 0.015f
+        raw[(sr * 0.90f).toInt()] = 0.0038f
+
+        val req =
+            SynthesisRequest(
+                passageId = "p1",
+                rawText = "one defining moment",
+                spokenText = "moment",
+                alignmentMapper = TextAlignmentMapper.identity("moment"),
+                voiceId = "am_adam",
+                isMidSentenceContinuation = true,
+            )
+        val processed =
+            NeuralSpeechEngine.processSynthesizedChunk(
+                rawSamples = raw,
+                sampleRateHz = sr,
+                chunkIndex = 0,
+                isFinal = true,
+                rawWordTimestamps = listOf(WordTimestamp("moment", 0, 6, 0.30f, 0.70f)),
+                untrimmedElapsedSec = 0f,
+                engineKind = SpeechEngineKind.KOKORO_82M,
+                request = req,
+            )
+        // Trimmed to ~10ms lead + 400ms speech + ~8ms trail = ~418ms (~10,032 samples); noise ticks at 150ms & 900ms are ignored!
+        assertTrue(
+            "Expected trimmed size near 10032 samples, got ${processed.samples.size}",
+            processed.samples.size in 9_600..10_600,
+        )
+        // Soft 0.015f onset & release consonants must remain intact (not clipped).
+        assertTrue(processed.samples.take(360).maxOf { kotlin.math.abs(it) } >= 0.012f)
+        assertTrue(processed.wordTimings.single().startSec <= 0.020f)
+    }
 }

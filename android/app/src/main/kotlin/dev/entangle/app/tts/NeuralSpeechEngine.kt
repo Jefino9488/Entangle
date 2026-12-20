@@ -306,7 +306,12 @@ internal class NeuralSpeechEngine(
     companion object {
         const val DEFAULT_SAMPLE_RATE_HZ = 24_000
         private const val NATIVE_MODEL_RATE = 1.0f
-        private const val KOKORO_SILENCE_AMP_THRESHOLD = 0.0010f
+        private const val KOKORO_SILENCE_AMP_THRESHOLD = 0.0018f
+        private const val KOKORO_SPEECH_WINDOW_RMS_THRESHOLD = 0.0030f
+        private const val KOKORO_SPEECH_WINDOW_PEAK_THRESHOLD = 0.0090f
+        private const val KOKORO_SPEECH_WINDOW_MS = 6L
+        private const val KOKORO_SPEECH_STEP_MS = 2L
+        private const val KOKORO_CONSONANT_TAIL_GUARD_MS = 8L
         private const val KOKORO_MIN_TRIM_TRIGGER_MS = 20L
         private const val KOKORO_CROSSFADE_MS = 10L
         private const val KOKORO_CLOSING_CHARS = "\"'\u201D\u2019)]"
@@ -401,18 +406,18 @@ internal class NeuralSpeechEngine(
                     untrimmedElapsedSec
                 }
 
-            val firstLoud = rawSamples.indexOfFirst { abs(it) > KOKORO_SILENCE_AMP_THRESHOLD }
-            val lastLoud = rawSamples.indexOfLast { abs(it) > KOKORO_SILENCE_AMP_THRESHOLD }
+            val speechBounds = findSustainedSpeechBounds(rawSamples, sr)
 
             var trimStart = 0
             var trimEnd = rawSamples.size
-            if (firstLoud >= 0 && lastLoud >= firstLoud) {
-                // Trim by true acoustic energy so padded WordTimestamp bounds cannot preserve dead silence.
+            if (speechBounds != null) {
+                val (firstLoud, lastLoud) = speechBounds
+                // Trim by sustained acoustic energy so isolated room-tone ticks cannot preserve dead silence.
                 val keepLeadMs =
                     when {
                         incomingMidClauseSeam -> KOKORO_CROSSFADE_MS
-                        chunkIndex == 0 && !request.isMidSentenceContinuation -> 30L
-                        else -> 20L
+                        chunkIndex == 0 && !request.isMidSentenceContinuation -> 28L
+                        else -> 10L
                     }
                 val minTrimTriggerSamples = ((KOKORO_MIN_TRIM_TRIGGER_MS * sr) / 1000L).toInt()
                 val candidateStart = (firstLoud - ((keepLeadMs * sr) / 1000L).toInt()).coerceAtLeast(0)
@@ -446,6 +451,7 @@ internal class NeuralSpeechEngine(
                     mapWord(wt, shiftedStart, shiftedEnd, request)
                 }
 
+            val midClauseBoundary = isMidClauseTail(rawWordTimestamps.last().word) && request.trailSilenceMs == 0L
             val paced =
                 paceSlice(
                     samples = rawSamples,
@@ -459,8 +465,83 @@ internal class NeuralSpeechEngine(
                     trailSilenceMs = request.trailSilenceMs,
                     skipHeadFade = incomingMidClauseSeam,
                     skipTailFade = outgoingMidClauseSeam,
+                    conciseTailFade = midClauseBoundary,
                 )
             return ProcessedNeuralChunk(paced, mappedTimings)
+        }
+
+        private fun findSustainedSpeechBounds(
+            samples: FloatArray,
+            sampleRateHz: Int,
+        ): Pair<Int, Int>? {
+            if (samples.isEmpty()) return null
+            val winSamples = (((KOKORO_SPEECH_WINDOW_MS * sampleRateHz) / 1000L).toInt()).coerceIn(1, samples.size)
+            val stepSamples = (((KOKORO_SPEECH_STEP_MS * sampleRateHz) / 1000L).toInt()).coerceAtLeast(1)
+            val guardSamples = ((KOKORO_CONSONANT_TAIL_GUARD_MS * sampleRateHz) / 1000L).toInt()
+
+            fun isActiveWindow(startIdx: Int): Boolean {
+                val endIdx = (startIdx + winSamples).coerceAtMost(samples.size)
+                var sumSq = 0.0
+                var peak = 0f
+                for (i in startIdx until endIdx) {
+                    val v = abs(samples[i])
+                    if (v > peak) peak = v
+                    sumSq += v.toDouble() * v.toDouble()
+                }
+                if (peak > KOKORO_SPEECH_WINDOW_PEAK_THRESHOLD) return true
+                val rms = kotlin.math.sqrt(sumSq / (endIdx - startIdx).coerceAtLeast(1))
+                return rms > KOKORO_SPEECH_WINDOW_RMS_THRESHOLD
+            }
+
+            var firstWindowStart = -1
+            var pos = 0
+            while (pos + winSamples <= samples.size) {
+                if (isActiveWindow(pos)) {
+                    firstWindowStart = pos
+                    break
+                }
+                pos += stepSamples
+            }
+            if (firstWindowStart < 0 && pos < samples.size && isActiveWindow(samples.size - winSamples)) {
+                firstWindowStart = samples.size - winSamples
+            }
+            if (firstWindowStart < 0) {
+                val f = samples.indexOfFirst { abs(it) > KOKORO_SILENCE_AMP_THRESHOLD }
+                val l = samples.indexOfLast { abs(it) > KOKORO_SILENCE_AMP_THRESHOLD }
+                return if (f >= 0 && l >= f) f to l else null
+            }
+
+            var lastWindowEnd = firstWindowStart + winSamples
+            var rPos = samples.size - winSamples
+            while (rPos >= firstWindowStart) {
+                if (isActiveWindow(rPos)) {
+                    lastWindowEnd = rPos + winSamples
+                    break
+                }
+                rPos -= stepSamples
+            }
+
+            var firstActive = firstWindowStart
+            while (firstActive < (firstWindowStart + winSamples).coerceAtMost(samples.size) &&
+                abs(samples[firstActive]) <= KOKORO_SILENCE_AMP_THRESHOLD
+            ) {
+                firstActive++
+            }
+            val leadGuardLimit = (firstActive - guardSamples).coerceAtLeast(0)
+            while (firstActive > leadGuardLimit && abs(samples[firstActive - 1]) > KOKORO_SILENCE_AMP_THRESHOLD) {
+                firstActive--
+            }
+
+            var lastActive = (lastWindowEnd - 1).coerceIn(firstActive, samples.lastIndex)
+            while (lastActive > firstActive && abs(samples[lastActive]) <= KOKORO_SILENCE_AMP_THRESHOLD) {
+                lastActive--
+            }
+            val trailGuardLimit = (lastActive + guardSamples).coerceAtMost(samples.lastIndex)
+            while (lastActive < trailGuardLimit && abs(samples[lastActive + 1]) > KOKORO_SILENCE_AMP_THRESHOLD) {
+                lastActive++
+            }
+
+            return firstActive to lastActive
         }
 
         private fun isMidClauseTail(lastWord: String?): Boolean {
@@ -530,7 +611,7 @@ internal class NeuralSpeechEngine(
                 tailChar == '.' || tailChar == '!' || tailChar == '?' -> if (audiobook) 400L else 310L
                 tailChar == ',' || tailChar == ';' || tailChar == ':' || tailChar == '\u2014' || tailChar == '\u2013' ->
                     if (audiobook) 195L else 145L
-                else -> 14L
+                else -> 8L
             }
         }
 
@@ -546,6 +627,7 @@ internal class NeuralSpeechEngine(
             trailSilenceMs: Long,
             skipHeadFade: Boolean = false,
             skipTailFade: Boolean = false,
+            conciseTailFade: Boolean = false,
         ): FloatArray {
             val slicedLen = (endIdx - startIdx).coerceAtLeast(0)
             val rate = if (sampleRateHz > 0) sampleRateHz else DEFAULT_SAMPLE_RATE_HZ
@@ -580,7 +662,9 @@ internal class NeuralSpeechEngine(
             }
             val tailFadeMs =
                 when {
+                    applyFinalFade && conciseTailFade -> 6
                     applyFinalFade -> 15
+                    trimmedTail && conciseTailFade -> 6
                     trimmedTail -> 12
                     else -> 0
                 }
