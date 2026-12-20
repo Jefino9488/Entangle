@@ -55,10 +55,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.entangle.app.R
 import dev.entangle.app.data.UserProfileStatsStore
+import dev.entangle.app.domain.ReadingSettings
 import dev.entangle.app.domain.ReadingStatsSummary
 import dev.entangle.app.domain.UserProfile
-
-private val GOAL_PRESETS_MINUTES = listOf(15, 30, 45, 60)
 
 @Composable
 internal fun ProfileMonogramBadge(
@@ -314,9 +313,17 @@ internal fun ProfileStatsSheet(
                 modifier = Modifier.fillMaxWidth().testTag("profileNameInput"),
             )
             Text(stringResource(R.string.profile_daily_goal), style = MaterialTheme.typography.labelLarge)
-            val goalLabels = GOAL_PRESETS_MINUTES.map { it to stringResource(R.string.profile_goal_minutes, it) }.toMap()
+            val goalLabels =
+                ReadingSettings.READING_GOAL_PRESETS_MINUTES
+                    .map {
+                        it to
+                            stringResource(
+                                R.string.profile_goal_minutes,
+                                it,
+                            )
+                    }.toMap()
             EntangleConnectedToggleGroup(
-                items = GOAL_PRESETS_MINUTES,
+                items = ReadingSettings.READING_GOAL_PRESETS_MINUTES,
                 selected = { selectedGoal == it },
                 label = { goalLabels.getValue(it) },
                 itemTag = { "profileGoalChip-$it" },

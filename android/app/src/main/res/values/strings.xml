@@ -8,6 +8,32 @@
     <string name="nav_history">History</string>
     <string name="nav_settings">Settings</string>
 
+    <!-- Onboarding -->
+    <string name="onboarding_welcome_title">Welcome to Entangle</string>
+    <string name="onboarding_welcome_body">Your books, connected. Read your sources and discover related passages across your library.</string>
+    <string name="onboarding_profile_title">Create your reader profile</string>
+    <string name="onboarding_profile_name_label">Your name or nickname (optional)</string>
+    <string name="onboarding_profile_name_hint">e.g. Alex</string>
+    <string name="onboarding_profile_id">Unique ID: %1$s</string>
+    <string name="onboarding_profile_id_explanation">Used locally to track your personal reading hours and generate a pseudonymous ID.</string>
+    <string name="onboarding_daily_goal">Daily reading goal</string>
+    <string name="onboarding_goal_minutes">%1$dm</string>
+    <string name="onboarding_get_started">Get started</string>
+    <string name="onboarding_import_recovery">Import recovery file</string>
+    <string name="onboarding_connect_drive_body">Connect Drive to add books and read their original pages.</string>
+    <string name="onboarding_connect_drive">Connect Google Drive</string>
+    <string name="onboarding_continue">Continue</string>
+    <string name="onboarding_skip">Skip for now</string>
+    <string name="onboarding_add_books_title">Add books</string>
+    <string name="onboarding_add_books_body">Indexed books can be searched offline. Originals can stay in Google Drive.</string>
+    <string name="onboarding_import_device">Import books from this device</string>
+    <string name="onboarding_select_drive_books">Select books from Google Drive</string>
+    <string name="onboarding_ready_title">Ready to explore</string>
+    <string name="onboarding_library_counts">%1$d device books · %2$d Drive books</string>
+    <string name="onboarding_searchable_offline">%1$d books searchable offline</string>
+    <string name="onboarding_open_library">Open library</string>
+    <string name="onboarding_back">Back</string>
+
     <!-- Reader themes -->
     <string name="reader_theme_paper">Paper</string>
     <string name="reader_theme_sepia">Sepia</string>

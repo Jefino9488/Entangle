@@ -136,6 +136,7 @@ data class ReadingSettings(
         val FONT_WEIGHT_RANGE = 300..600
         val TTS_SPEED_RANGE = 0.75f..2.0f
         val TTS_SPEED_PRESETS = listOf(0.8f, 1.0f, 1.25f, 1.5f, 2.0f)
+        val READING_GOAL_PRESETS_MINUTES = listOf(15, 30, 45, 60)
     }
 }
 
