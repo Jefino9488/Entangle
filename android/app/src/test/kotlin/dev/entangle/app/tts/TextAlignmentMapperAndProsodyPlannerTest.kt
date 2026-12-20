@@ -415,4 +415,98 @@ class TextAlignmentMapperAndProsodyPlannerTest {
             )
         assertEquals("Introduction", intro.first().spokenText)
     }
+
+    @Test
+    fun kokoroKeepsMediumAndLongSentencesSeparateWhileMergingShortOnes() {
+        val planner = ProsodyPlanner()
+        val atomicHabits =
+            "Meanwhile, improving by 1 percent isn’t particularly notable—sometimes it isn’t even noticeable—" +
+                "but it can be far more meaningful, especially in the long run. " +
+                "The difference a tiny improvement can make over time is astounding. " +
+                "Here’s how the math works out: if you can get 1 percent better each day for one year, " +
+                "you’ll end up thirty-seven times better by the time you’re done. " +
+                "Conversely, if you get 1 percent worse each day for one year, you’ll decline nearly down to zero."
+        val chunks =
+            planner.planPassage(
+                passage = passage(atomicHabits),
+                previousPassageSection = "Chapter 1",
+                engineKind = SpeechEngineKind.KOKORO_82M,
+                profile = NarrationProfile.NATURAL_READING,
+                userSpeed = 1.0f,
+            )
+        assertEquals(4, chunks.size)
+        assertTrue(chunks[1].spokenText.endsWith("astounding."))
+        assertTrue(chunks[2].spokenText.startsWith("Here's how the math works out"))
+        assertTrue(chunks[2].spokenText.endsWith("you're done."))
+        assertTrue(chunks[3].spokenText.startsWith("Conversely"))
+
+        // Short adjacent dialogue sentences merge naturally without unnecessary tiny single-word chunks.
+        val shortDialogue = "Yes. He paused. Wait a moment. Then look closely."
+        val shortChunks =
+            planner.planPassage(
+                passage = passage(shortDialogue),
+                previousPassageSection = "Chapter 1",
+                engineKind = SpeechEngineKind.KOKORO_82M,
+                profile = NarrationProfile.NATURAL_READING,
+                userSpeed = 1.0f,
+            )
+        assertEquals(1, shortChunks.size)
+    }
+
+    @Test
+    fun pitchPreservingSpeedScalerPreservesPitchContinuityAndFinalFlushAcrossSpeeds() {
+        val sr = 24_000
+        val totalSamples = 36_000 // 1.5 s at 24 kHz
+        val f0Target = 160.0
+        val fullWave = FloatArray(totalSamples) { i -> (0.4 * kotlin.math.sin(2.0 * Math.PI * f0Target * i / sr)).toFloat() }
+        val chunkSlices =
+            listOf(
+                fullWave.copyOfRange(0, 12_000),
+                fullWave.copyOfRange(12_000, 24_000),
+                fullWave.copyOfRange(24_000, 36_000),
+            )
+
+        fun estimateHz(samples: FloatArray): Double {
+            var upCrossings = 0
+            val start = (samples.size * 0.15).toInt()
+            val end = (samples.size * 0.85).toInt()
+            for (i in (start + 1) until end) {
+                if (samples[i - 1] <= 0f && samples[i] > 0f) upCrossings++
+            }
+            val durSec = (end - start).toDouble() / sr
+            return upCrossings.toDouble() / durSec
+        }
+
+        for (speed in listOf(0.8f, 1.0f, 1.25f, 1.5f)) {
+            val scaler = PitchPreservingSpeedScaler(sr, speed)
+            val stitched = mutableListOf<Float>()
+            for ((idx, slice) in chunkSlices.withIndex()) {
+                val out = scaler.process(slice, flush = idx == chunkSlices.lastIndex)
+                for (s in out) stitched += s
+            }
+            scaler.reset()
+
+            val arr = stitched.toFloatArray()
+            val expectedLen = (totalSamples / speed).toInt()
+            assertTrue(
+                "speed=$speed expected ~$expectedLen samples, got ${arr.size}",
+                kotlin.math.abs(arr.size - expectedLen) <= (sr * 0.08f).toInt(),
+            )
+
+            // Final trailing window must remain active (no clipped end phonemes on final flush).
+            val tailPeak = arr.copyOfRange((arr.size - 1_200).coerceAtLeast(0), arr.size).maxOf { kotlin.math.abs(it) }
+            assertTrue("speed=$speed tail clipped: peak=$tailPeak", tailPeak > 0.15f)
+
+            val measuredHz = estimateHz(arr)
+            assertTrue(
+                "speed=$speed pitch shifted: expected ~${f0Target}Hz, got ${"%.1f".format(measuredHz)}Hz",
+                kotlin.math.abs(measuredHz - f0Target) <= 10.0,
+            )
+
+            val timings = listOf(SpokenWordTiming("done", "p1", 0, 4, 1.0f, 1.5f))
+            val scaled = scaler.scaleTimings(timings).single()
+            assertEquals(1.0f / speed, scaled.startSec, 0.002f)
+            assertEquals(1.5f / speed, scaled.endSec, 0.002f)
+        }
+    }
 }

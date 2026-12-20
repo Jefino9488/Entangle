@@ -148,6 +148,7 @@ internal class NeuralSpeechEngine(
                         locale = request.locale,
                     )
                 var scaler: PitchPreservingSpeedScaler? = null
+                var scalerFlushed = false
                 var pendingOverlapTail: FloatArray? = null
                 try {
                     var untrimmedElapsedSec = 0f
@@ -185,7 +186,9 @@ internal class NeuralSpeechEngine(
 
                         val activeScaler =
                             scaler ?: PitchPreservingSpeedScaler(sr, request.speakingRate).also { scaler = it }
-                        val scaledSamples = activeScaler.process(crossfadedSamples, flush = chunk.isFinal)
+                        val canFlushHere = chunk.isFinal && pendingOverlapTail == null
+                        val scaledSamples = activeScaler.process(crossfadedSamples, flush = canFlushHere)
+                        if (canFlushHere) scalerFlushed = true
                         val scaledTimings = activeScaler.scaleTimings(processed.wordTimings)
                         if (scaledSamples.isEmpty() && !chunk.isFinal) {
                             pendingTimings += scaledTimings
@@ -206,29 +209,31 @@ internal class NeuralSpeechEngine(
                                 samples = scaledSamples,
                                 sampleRateHz = chunk.sampleRateHz,
                                 chunkIndex = chunk.chunkIndex,
-                                isFinal = chunk.isFinal,
+                                isFinal = chunk.isFinal && pendingOverlapTail == null,
                                 wordTimings = emitTimings,
                             ),
                         )
                     }
                     val leftover = pendingOverlapTail
-                    if (leftover != null && leftover.isNotEmpty()) {
+                    val activeScaler = scaler
+                    if (!scalerFlushed && (leftover != null || activeScaler != null || pendingTimings.isNotEmpty())) {
                         pendingOverlapTail = null
-                        val activeScaler = scaler
-                        val finalTail =
-                            if (activeScaler != null) {
-                                activeScaler.process(leftover, flush = true)
+                        val flushInput = leftover ?: FloatArray(0)
+                        val finalTail = activeScaler?.process(flushInput, flush = true) ?: flushInput
+                        val remainingTimings =
+                            if (pendingTimings.isEmpty()) {
+                                emptyList()
                             } else {
-                                leftover
+                                pendingTimings.toList().also { pendingTimings.clear() }
                             }
-                        if (finalTail.isNotEmpty()) {
+                        if (finalTail.isNotEmpty() || remainingTimings.isNotEmpty()) {
                             send(
                                 SynthesizedAudioChunk(
                                     samples = finalTail,
                                     sampleRateHz = DEFAULT_SAMPLE_RATE_HZ,
                                     chunkIndex = Int.MAX_VALUE,
                                     isFinal = true,
-                                    wordTimings = emptyList(),
+                                    wordTimings = remainingTimings,
                                 ),
                             )
                         }

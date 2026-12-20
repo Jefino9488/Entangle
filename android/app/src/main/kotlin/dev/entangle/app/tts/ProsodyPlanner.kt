@@ -356,9 +356,11 @@ internal class ProsodyPlanner(
         end: Int,
         maxChars: Int,
     ): List<IntRange> {
-        if (end - start <= maxChars) return listOf(start until end)
         val sentences = splitSentenceBoundaries(text, start, end)
-        val groupCap = maxChars
+        if (sentences.size <= 1 && end - start <= maxChars) return listOf(start until end)
+        val mergeOnlyShortSentences = maxChars < 400
+        val shortSentenceMaxChars = if (mergeOnlyShortSentences) 55 else maxChars
+        val groupCap = if (mergeOnlyShortSentences) 120 else maxChars
         val grouped = mutableListOf<IntRange>()
         var curStart = -1
         var curEnd = -1
@@ -377,12 +379,16 @@ internal class ProsodyPlanner(
             if (curStart < 0) {
                 curStart = sent.first
                 curEnd = sent.last
-            } else if ((sent.last - curStart + 1) <= groupCap) {
-                curEnd = sent.last
             } else {
-                grouped += curStart..curEnd
-                curStart = sent.first
-                curEnd = sent.last
+                val curLen = curEnd - curStart + 1
+                val canMergeShort = curLen <= shortSentenceMaxChars && sentLen <= shortSentenceMaxChars
+                if (canMergeShort && (sent.last - curStart + 1) <= groupCap) {
+                    curEnd = sent.last
+                } else {
+                    grouped += curStart..curEnd
+                    curStart = sent.first
+                    curEnd = sent.last
+                }
             }
         }
         if (curStart >= 0) {
