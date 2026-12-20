@@ -73,7 +73,6 @@ import dev.entangle.app.domain.ReadingSettings
 import dev.entangle.app.domain.ReadingStatsSummary
 import dev.entangle.app.domain.ReferencePanelState
 import dev.entangle.app.domain.ResearchTrail
-import dev.entangle.app.domain.ResearchTrailStep
 import dev.entangle.app.domain.RetrievalWeights
 import dev.entangle.app.domain.SourcePassage
 import dev.entangle.app.domain.TtsState
@@ -2218,27 +2217,9 @@ class EntangleViewModel(
             generateSequence(panel) { it.previous }
                 .toList()
                 .reversed()
-        val steps =
-            chain.mapIndexedNotNull { index, node ->
-                val passage = node.sourcePassage ?: return@mapIndexedNotNull null
-                val excerpt = passage.text.trim().take(120)
-                ResearchTrailStep(
-                    stepOrder = index,
-                    stepKind = "passage",
-                    entityId = passage.id,
-                    title =
-                        buildString {
-                            append(passage.documentTitle)
-                            passage.pageNumber?.let { page -> append(" · p.$page") }
-                        },
-                    subtitle = node.concept,
-                    note = excerpt,
-                )
-            }
+        val steps = ResearchTrailBuilder.steps(chain)
         if (steps.isEmpty()) return
-        val firstTitle = steps.first().title
-        val lastTitle = steps.last().title
-        val trailTitle = if (steps.size == 1) firstTitle else "$firstTitle → $lastTitle (${steps.size} steps)"
+        val trailTitle = ResearchTrailBuilder.title(steps)
         val id = "trail:${UUID.randomUUID()}"
         viewModelScope.launch {
             handleErrors {

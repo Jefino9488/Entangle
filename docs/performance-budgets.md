@@ -12,10 +12,10 @@ on the reference device first.
 | Semantic indexing throughput (host, MiniLM INT8) | 249.9 passages/s | >= 200 passages/s | `SemanticIndexWorker` benchmark run |
 | Semantic indexing peak RSS | 96.3 MiB | 128 MiB | Same run |
 | Release APK, arm64 | 91,729,686 bytes | 95 MB soft budget; 100 MB hard gate | `:app:checkReleaseApkSize -PrustAbis=arm64-v8a` |
-| Kotlin unit tests | 161 passing | must not decrease | `:app:testDebugUnitTest` |
+| Kotlin unit tests | 164 passing | must not decrease | `:app:testDebugUnitTest` |
 | Rust workspace tests | 65 core + 93 bindings | must not decrease | `cargo test --workspace --exclude entangle-inference` |
 | Android lint | 0 errors, 70 warnings | 0 errors; warnings must not increase | `:app:lintDebug` |
-| `EntangleViewModel` size | 3,904 lines | 3,910 lines, lowered as slices move out | `ViewModelSizeBudgetTest` |
+| `EntangleViewModel` size | 3,885 lines | 3,890 lines, lowered as slices move out | `ViewModelSizeBudgetTest` |
 | Cold start, first frame | **TBD** | TBD after macrobenchmark baseline | Macrobenchmark (not yet available) |
 | Tab switch, reader first paint | **TBD** | TBD after macrobenchmark baseline | Macrobenchmark (not yet available) |
 
