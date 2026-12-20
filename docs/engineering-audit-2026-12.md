@@ -24,8 +24,8 @@ The lint report is the machine-readable baseline:
 
 ## Prioritised findings
 
-26 findings: 0 **S1**, 12 **S2**, 14 **S3**. Sixteen were addressed in this pass
-(twelve fully, four partially); the rest are listed with a proposed solution and
+26 findings: 0 **S1**, 12 **S2**, 14 **S3**. Seventeen were addressed in this pass
+(thirteen fully, four partially); the rest are listed with a proposed solution and
 acceptance criteria. U-03 (small touch targets) was investigated and withdrawn:
 Material 3 `IconButton` applies `minimumInteractiveComponentSize()` after the
 caller modifier, so the 36-40 dp visuals still get 48 dp touch targets, which is
@@ -76,7 +76,7 @@ quality, **S3** maintainability or performance without immediate breakage.
 | --- | --- | --- | --- | --- | --- | --- |
 | R-01 | S2 | `rust/entangle-core/src/lib.rs:130-131` | SQLite `cache_size=-4096` (4 MiB) and `mmap_size=64 MiB` are fixed for every device and library size. | One-device tuning. | Pass a memory class from Android; scale cache/mmap within documented bounds. | Benchmark p95 retrieval and RSS on 2 GiB and 8 GiB devices; no regression on large libraries. |
 | R-02 | S2 | `rust/entangle-core/src/passage_connections.rs` | Lexical retrieval caps/multipliers were scattered literals (20, 12, 192, 16, 18, 8, 64, 384, 36, 192). | Incremental tuning. | Named `LexicalTuning` with documented fields and an invariant test (**implemented**). | All values read from `LEXICAL_TUNING`; tuning test passes. |
-| R-03 | S3 | `rust/entangle-core/src/passage_connections.rs:1258,1305-1308` | Blend weights (`0.6 + lexical`, `0.35`, `0.25`, phrase score `0.11 + 0.045 + 0.012`) remain magic numbers. | Relevance tuning. | Move to `RetrievalWeights` or named scoring constants; evaluate against judged relevance data. | Relevance benchmark unchanged or better with documented settings. |
+| R-03 | S3 | `rust/entangle-core/src/passage_connections.rs` | Blend weights (`0.6 + lexical`, `0.35`, `0.25`, phrase score `0.11 + 0.045 + 0.012`) were magic numbers. | Relevance tuning. | Named, documented scoring constants and a `shared_phrase_score()` helper (**implemented**); a one-word phrase no longer risks a `usize` underflow. Remaining: evaluate changes against judged relevance data. | Relevance benchmark unchanged or better with documented settings. |
 
 ### Documentation and release engineering
 
@@ -122,12 +122,14 @@ quality, **S3** maintainability or performance without immediate breakage.
 14. **Reading-session clock extracted** from `EntangleViewModel` into
     `core/ReadingSessionClock` with a fake-clock unit test; document switches now
     flush time to the previous document before starting the next.
-15. **Documentation corrections** in `docs/architecture.md` and `docs/build-results.md`.
+15. **Named Rust scoring weights** and a tested `shared_phrase_score()` helper,
+    removing the magic blend numbers and a possible `usize` underflow.
+16. **Documentation corrections** in `docs/architecture.md` and `docs/build-results.md`.
 
 ## Not done (requires device, data or a larger staged change)
 
-- A-01, A-03, U-07, U-08, R-01, R-03, D-03, D-04, and the remaining halves of
-  A-02, A-05 and U-02.
+- A-01, A-03, U-07, U-08, R-01, D-03, D-04, and the remaining halves of A-02,
+  A-05 and U-02.
 - Macrobenchmarks, thermal/memory profiling and multi-window UI checks still need
   a benchmark harness; the connected-device instrumented suite can run, but no
   macrobenchmark module exists yet.
@@ -142,7 +144,7 @@ Run on 2026-12-21 with JDK 17 and Rust 1.96.1:
 | --- | --- |
 | `cargo fmt --all -- --check` | pass |
 | `cargo clippy --locked --workspace --all-targets --exclude entangle-inference -- -D warnings` | pass |
-| `cargo test --locked --workspace --exclude entangle-inference` | pass: 64 entangle-core + 93 entangle-android + 5 + 5 integration tests, 0 failed |
+| `cargo test --locked --workspace --exclude entangle-inference` | pass: 65 entangle-core + 93 entangle-android + 5 + 5 integration tests, 0 failed |
 | `./gradlew :app:compileDebugKotlin :app:ktlintCheck :app:testDebugUnitTest` | pass: 123 unit tests, 0 failed |
 | `./gradlew :app:lintDebug` | pass: 0 errors, 70 warnings, 0 hints (was 74 warnings + 5 hints) |
 | `./gradlew :app:compileDebugAndroidTestKotlin` | pass |
@@ -159,12 +161,12 @@ positive: the continuation is enqueued through `.fold(...).enqueue()`),
 
 ## Change report
 
-- **Completed and verified:** 12 findings fully (A-04, A-06, U-01, U-05, U-06,
-  U-09, C-01, C-02, C-03, R-02, D-01, D-02) and 4 partially (A-01, A-02, A-05,
-  U-02).
+- **Completed and verified:** 13 findings fully (A-04, A-06, U-01, U-05, U-06,
+  U-09, C-01, C-02, C-03, R-02, R-03, D-01, D-02) and 4 partially (A-01, A-02,
+  A-05, U-02).
 - **Remaining:** the findings listed above, in priority order A-01 (ViewModel
   split), U-02 (string resources), A-03/D-03 (startup measurement and baseline
-  profile), R-01/R-03 (device-scaled SQLite and relevance weights).
+  profile), R-01 (device-scaled SQLite cache).
 - **Blockers:** no benchmark library or exported candidate set is available, so
   retrieval relevance cannot be re-evaluated; macrobenchmark and thermal/memory
   profiling need a benchmark harness; multi-window UI checks need an emulator

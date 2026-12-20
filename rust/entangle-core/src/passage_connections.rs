@@ -91,6 +91,24 @@ const LEXICAL_TUNING: LexicalTuning = LexicalTuning {
     grouped_limit_cap: 20,
 };
 
+/// Blend applied when lexical candidates are re-ranked with concept-overlap and vector evidence.
+/// The lexical score is always kept as the floor.
+const LEXICAL_BLEND_BASE: f64 = 0.6;
+const CONCEPT_BLEND_SCALE: f64 = 0.35;
+const VECTOR_BLEND_SCALE: f64 = 0.25;
+
+/// Shared-phrase score: base + a bonus per word beyond two + a capped rarity bonus.
+const PHRASE_SCORE_BASE: f64 = 0.11;
+const PHRASE_SCORE_PER_WORD: f64 = 0.045;
+const PHRASE_RARITY_CAP: f64 = 10.0;
+const PHRASE_RARITY_SCALE: f64 = 0.012;
+
+fn shared_phrase_score(word_count: usize, rarity: f64) -> f64 {
+    PHRASE_SCORE_BASE
+        + word_count.saturating_sub(2) as f64 * PHRASE_SCORE_PER_WORD
+        + rarity.min(PHRASE_RARITY_CAP) * PHRASE_RARITY_SCALE
+}
+
 const ASSERTION_COLUMNS: &str = "r.id, r.source_concept_id, cs.label, r.relationship_type,
     r.target_concept_id, co.label, a.negated, a.modality, a.condition_text, a.review_status, a.provenance,
     ev.excerpt_quote, ev.start_offset, ev.end_offset";
@@ -1330,8 +1348,7 @@ impl Store {
                     .filter(|(phrase, _)| candidate_phrases.contains(phrase))
                     .max_by(|(a, aw), (b, bw)| a.len().cmp(&b.len()).then_with(|| aw.total_cmp(bw)))
                     .map(|(phrase, rarity)| {
-                        let lex_score =
-                            0.11 + (phrase.len() - 2) as f64 * 0.045 + rarity.min(10.0) * 0.012;
+                        let lex_score = shared_phrase_score(phrase.len(), *rarity);
                         (
                             lex_score,
                             phrase.join(" "),
@@ -1378,9 +1395,9 @@ impl Store {
             for (candidate, lex_score, explanation, rel_type, channel) in matched_candidates {
                 let c_score = overlap.score(&self.connection, &candidate.id)?;
                 let v_score = vectors.similarity(&self.connection, &candidate)?;
-                let combined = (lex_score * (0.6 + weights.lexical_weight)
-                    + weights.concept_weight * c_score * 0.35
-                    + weights.vector_weight * v_score * 0.25)
+                let combined = (lex_score * (LEXICAL_BLEND_BASE + weights.lexical_weight)
+                    + weights.concept_weight * c_score * CONCEPT_BLEND_SCALE
+                    + weights.vector_weight * v_score * VECTOR_BLEND_SCALE)
                     .max(lex_score);
                 out.push(Reference {
                     context: Vec::new(),
@@ -1604,7 +1621,7 @@ pub(crate) fn sort_references(ranked: &mut [Reference]) {
 
 #[cfg(test)]
 mod tuning_tests {
-    use super::LEXICAL_TUNING;
+    use super::{shared_phrase_score, LEXICAL_TUNING, PHRASE_RARITY_CAP};
 
     #[test]
     fn lexical_tuning_caps_stay_coherent() {
@@ -1617,5 +1634,17 @@ mod tuning_tests {
         assert!(t.other_books_fts_floor >= t.other_books_fts_multiplier);
         assert!(t.grouped_limit_cap > 0);
         assert!(t.phrase_rarity_floor_scale > 1.0);
+    }
+
+    #[test]
+    fn shared_phrase_score_is_monotonic_and_bounded() {
+        assert!(shared_phrase_score(2, 0.0) < shared_phrase_score(3, 0.0));
+        assert!(shared_phrase_score(2, 1.0) < shared_phrase_score(2, 2.0));
+        // A one-word phrase must not underflow the "words beyond two" bonus.
+        assert_eq!(shared_phrase_score(1, 0.0), shared_phrase_score(2, 0.0));
+        assert_eq!(
+            shared_phrase_score(2, PHRASE_RARITY_CAP + 50.0),
+            shared_phrase_score(2, PHRASE_RARITY_CAP)
+        );
     }
 }
