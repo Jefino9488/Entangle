@@ -42,7 +42,6 @@ import dev.entangle.app.data.UserProfileStatsStore
 import dev.entangle.app.data.WordDictionary
 import dev.entangle.app.data.loadPdfPassageBounds
 import dev.entangle.app.data.loadPdfWord
-import dev.entangle.app.data.lookupWordPattern
 import dev.entangle.app.diagnostics.AppDiagnostics
 import dev.entangle.app.domain.AppUpdateState
 import dev.entangle.app.domain.AssistantAnswer
@@ -1811,14 +1810,13 @@ class EntangleViewModel(
         val entries = outcome.definitions
         val headword = outcome.headword
         val domain = if (outcome.detectedDomain != "general") outcome.detectedDomain else defaultDomain
-        val spellings = setOf(term.lowercase(), headword.lowercase())
         val citations =
-            repository
-                .search(headword)
-                .filter { passage -> lookupWordPattern.findAll(passage.text).any { it.value.lowercase() in spellings } }
-                .sortedBy { it.documentId == document.id }
-                .distinctBy { it.documentId }
-                .take(4)
+            WordLookupPolicy.citations(
+                passages = repository.search(headword),
+                term = term,
+                headword = headword,
+                currentDocumentId = document.id,
+            )
         val elapsedMs = (SystemClock.elapsedRealtime() - startedMs).toDouble()
         val client = EntangleTelemetry.clientOrNull()
         if (entries.isEmpty()) {
