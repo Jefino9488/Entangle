@@ -159,6 +159,26 @@
     <string name="common_on">on</string>
     <string name="common_off">off</string>
 
+    <!-- Novel details and catalogue -->
+    <string name="novel_open_page">Open page</string>
+    <string name="novel_fast_download">Fast download (skip heavy indexing)</string>
+    <string name="novel_no_chapters">No chapters found on %1$s.</string>
+    <string name="novel_search_chapters">Search chapters…</string>
+    <string name="novel_clear_selection">Clear (%1$d)</string>
+    <string name="novel_get">Get</string>
+    <string name="novel_couldnt_load_files">Couldn’t load available files from %1$s.</string>
+    <string name="novel_about_book">About this book</string>
+    <string name="novel_fast_read">Fast read (skip heavy indexing)</string>
+    <string name="novel_read_stream">Read · Stream</string>
+    <string name="catalogue_search">Search %1$s</string>
+    <string name="catalogue_read_now">Read now</string>
+    <string name="catalogue_load_failed">Couldn’t load %1$s. Check your connection and try again.</string>
+    <string name="catalogue_open_browser">Open in-app browser</string>
+    <string name="catalogue_sign_in">Sign in / Browser</string>
+    <string name="catalogue_no_books">No books found. Try another search or change the filters.</string>
+    <string name="catalogue_previous">Previous</string>
+    <string name="catalogue_next">Next</string>
+
     <!-- Novel stream reader -->
     <string name="novel_reader_chapter_position">%1$d / %2$d</string>
     <string name="novel_reader_size">Size</string>

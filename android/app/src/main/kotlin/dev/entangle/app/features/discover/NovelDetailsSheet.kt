@@ -76,6 +76,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -282,14 +283,14 @@ internal fun NovelResultSheet(
                                     textAlign = TextAlign.Center,
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    FilledTonalButton(onClick = onRetry) { Text("Retry") }
+                                    FilledTonalButton(onClick = onRetry) { Text(stringResource(R.string.novel_reader_retry)) }
                                     OutlinedButton(onClick = {
                                         runCatching {
                                             context.startActivity(
                                                 Intent(Intent.ACTION_VIEW, book.url.toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                                             )
                                         }
-                                    }) { Text("Open page") }
+                                    }) { Text(stringResource(R.string.novel_open_page)) }
                                 }
                             }
                         activeTab == NovelSheetTab.Novel ->
@@ -376,7 +377,7 @@ internal fun NovelResultSheet(
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Column(Modifier.weight(1f)) {
-                                            Text("Fast download (skip heavy indexing)", style = MaterialTheme.typography.bodyMedium)
+                                            Text(stringResource(R.string.novel_fast_download), style = MaterialTheme.typography.bodyMedium)
                                             Text(
                                                 "Import bundled chapters into Home immediately",
                                                 style = MaterialTheme.typography.labelSmall,
@@ -421,7 +422,10 @@ internal fun NovelResultSheet(
                                     }
                                 chapters.isEmpty() ->
                                     Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                                        Text("No chapters found on ${provider.label}.", style = MaterialTheme.typography.bodyMedium)
+                                        Text(
+                                            stringResource(R.string.novel_no_chapters, provider.label),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                        )
                                     }
                                 else -> {
                                     val filtered =
@@ -453,7 +457,7 @@ internal fun NovelResultSheet(
                                             OutlinedTextField(
                                                 value = chapterQuery,
                                                 onValueChange = { chapterQuery = it },
-                                                placeholder = { Text("Search chapters…") },
+                                                placeholder = { Text(stringResource(R.string.novel_search_chapters)) },
                                                 leadingIcon = {
                                                     Icon(
                                                         Icons.Default.Search,
@@ -490,7 +494,7 @@ internal fun NovelResultSheet(
                                                 FilterChip(
                                                     selected = false,
                                                     onClick = { selectedIds.clear() },
-                                                    label = { Text("Clear (${selectedIds.size})") },
+                                                    label = { Text(stringResource(R.string.novel_clear_selection, selectedIds.size)) },
                                                 )
                                             }
                                         }
@@ -555,7 +559,7 @@ internal fun NovelResultSheet(
                                                             onDownloadNovel(listOf(ch), skipIndexing)
                                                         }
                                                     }) {
-                                                        Text("Get")
+                                                        Text(stringResource(R.string.novel_get))
                                                     }
                                                 }
                                             }
@@ -895,14 +899,21 @@ internal fun BookResultSheet(
                         Text(bgError.orEmpty(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                     } else if (!provider.usesWebBrowser && failed && files.isNullOrEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Couldn’t load available files from ${provider.label}.", style = MaterialTheme.typography.bodySmall)
-                            FilledTonalButton(onClick = onRetry) { Text("Retry") }
+                            Text(
+                                stringResource(R.string.novel_couldnt_load_files, provider.label),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            FilledTonalButton(onClick = onRetry) { Text(stringResource(R.string.novel_reader_retry)) }
                         }
                     }
 
                     if (displayDescription.isNotBlank()) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("About this book", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                            Text(
+                                stringResource(R.string.novel_about_book),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
                             Text(
                                 displayDescription,
                                 style = MaterialTheme.typography.bodyMedium,
@@ -989,7 +1000,7 @@ internal fun BookResultSheet(
 
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("Fast read (skip heavy indexing)", style = MaterialTheme.typography.bodyMedium)
+                            Text(stringResource(R.string.novel_fast_read), style = MaterialTheme.typography.bodyMedium)
                             Text(
                                 "Open immediately; index later from Home if needed",
                                 style = MaterialTheme.typography.labelSmall,
@@ -1090,7 +1101,7 @@ internal fun BookResultSheet(
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier.weight(1f).height(48.dp),
                                 ) {
-                                    Text("Read · Stream", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(stringResource(R.string.novel_read_stream), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                             Button(

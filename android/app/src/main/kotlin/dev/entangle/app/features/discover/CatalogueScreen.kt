@@ -59,6 +59,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -288,7 +289,7 @@ internal fun CatalogueScreen(
             singleLine = true,
             shape = RoundedCornerShape(32.dp),
             placeholder = {
-                Text("Search " + provider.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(stringResource(R.string.catalogue_search, provider.label), maxLines = 1, overflow = TextOverflow.Ellipsis)
             },
             leadingIcon = { IconButton(onClick = submit) { Icon(Icons.Default.Search, "Search catalogue") } },
             trailingIcon = {
@@ -362,9 +363,9 @@ internal fun CatalogueScreen(
                         TextButton(onClick = {
                             model.showNotice(null)
                             onOpenImportedBook(docId)
-                        }) { Text("Read now") }
+                        }) { Text(stringResource(R.string.catalogue_read_now)) }
                     }
-                    TextButton(onClick = { model.showNotice(null) }) { Text("Dismiss") }
+                    TextButton(onClick = { model.showNotice(null) }) { Text(stringResource(R.string.action_dismiss)) }
                 }
             }
         }
@@ -393,15 +394,15 @@ internal fun CatalogueScreen(
         when {
             failed ->
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Couldn’t load " + provider.label + ". Check your connection and try again.")
+                    Text(stringResource(R.string.catalogue_load_failed, provider.label))
                     Row {
                         TextButton(onClick = {
                             exhaustedMirrors = emptySet()
                             attempt++
-                        }) { Text("Retry") }
+                        }) { Text(stringResource(R.string.novel_reader_retry)) }
                         if (provider.usesWebBrowser) {
                             TextButton(onClick = { signInSheetUrl = request.siteUri().toString() }) {
-                                Text("Open in-app browser")
+                                Text(stringResource(R.string.catalogue_open_browser))
                             }
                         }
                     }
@@ -422,7 +423,7 @@ internal fun CatalogueScreen(
                             TextButton(onClick = {
                                 signInSheetUrl = "https://${request.effectiveHost()}/login"
                             }) {
-                                Text("Sign in / Browser")
+                                Text(stringResource(R.string.catalogue_sign_in))
                             }
                         }
                     }
@@ -519,7 +520,7 @@ internal fun CatalogueGrid(
     ) {
         if (page.books.isEmpty()) {
             item(span = { GridItemSpan(maxLineSpan) }) {
-                Text("No books found. Try another search or change the filters.", Modifier.padding(12.dp))
+                Text(stringResource(R.string.catalogue_no_books), Modifier.padding(12.dp))
             }
         }
         items(page.books, key = { it.url }) { book ->
@@ -587,8 +588,14 @@ internal fun CatalogueGrid(
         if (number > 1 || page.hasNext) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    TextButton(onClick = { onChangePage(number - 1) }, enabled = number > 1) { Text("Previous") }
-                    TextButton(onClick = { onChangePage(number + 1) }, enabled = page.hasNext) { Text("Next") }
+                    TextButton(
+                        onClick = { onChangePage(number - 1) },
+                        enabled = number > 1,
+                    ) { Text(stringResource(R.string.catalogue_previous)) }
+                    TextButton(
+                        onClick = { onChangePage(number + 1) },
+                        enabled = page.hasNext,
+                    ) { Text(stringResource(R.string.catalogue_next)) }
                 }
             }
         }
