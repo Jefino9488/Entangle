@@ -58,6 +58,114 @@ fn schema_version(connection: &Connection) -> Result<i32, CoreError> {
     Ok(version)
 }
 
+fn column_exists(connection: &Connection, table: &str, column: &str) -> Result<bool, CoreError> {
+    Ok(connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+        params![table, column],
+        |row| row.get(0),
+    )?)
+}
+
+/// Applies every migration newer than `from` in version order.
+///
+/// Each step lives under the version it produces, so adding a migration means adding one arm
+/// instead of threading another `if version < N` through [`Store::open`]. Data repairs stay next
+/// to the schema change they depend on.
+fn apply_migrations(tx: &rusqlite::Transaction<'_>, from: i32) -> Result<(), CoreError> {
+    for version in (from + 1)..=CURRENT_SCHEMA_VERSION {
+        match version {
+            2 => tx.execute_batch(include_str!("migration_v2.sql"))?,
+            3 => tx.execute_batch(include_str!("migration_v3.sql"))?,
+            4 => tx.execute_batch(include_str!("migration_v4.sql"))?,
+            5 => tx.execute_batch(include_str!("migration_v5.sql"))?,
+            6 => tx.execute_batch(include_str!("migration_v6.sql"))?,
+            7 => tx.execute_batch(include_str!("migration_v7.sql"))?,
+            8 => tx.execute_batch(include_str!("migration_v8.sql"))?,
+            9 => {
+                tx.execute_batch(include_str!("migration_v9.sql"))?;
+                let old_books = tx
+                    .prepare(
+                        "SELECT id,title,indexed_passages FROM documents WHERE category_id IS NULL",
+                    )?
+                    .query_map([], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, u32>(2)?,
+                        ))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                for (id, title, passages) in old_books {
+                    auto_classification::apply(tx, &id, &title, passages)?;
+                }
+            }
+            10 => {
+                if !column_exists(tx, "assertions", "condition_text")? {
+                    tx.execute(
+                        "ALTER TABLE assertions ADD COLUMN condition_text TEXT NOT NULL DEFAULT ''",
+                        [],
+                    )?;
+                }
+                tx.execute_batch(include_str!("migration_v10.sql"))?;
+            }
+            11 => tx.execute_batch(include_str!("migration_v11.sql"))?,
+            12 => tx.execute_batch(include_str!("migration_v12.sql"))?,
+            // Early schema-13 builds could stamp the version before adding the source columns.
+            14 => {
+                for (col, ddl) in [
+                    (
+                        "source_provider",
+                        "ALTER TABLE documents ADD COLUMN source_provider TEXT NOT NULL DEFAULT 'local'",
+                    ),
+                    (
+                        "source_locator",
+                        "ALTER TABLE documents ADD COLUMN source_locator TEXT",
+                    ),
+                    (
+                        "remote_etag",
+                        "ALTER TABLE documents ADD COLUMN remote_etag TEXT",
+                    ),
+                    (
+                        "content_hash",
+                        "ALTER TABLE documents ADD COLUMN content_hash TEXT",
+                    ),
+                    (
+                        "file_size_bytes",
+                        "ALTER TABLE documents ADD COLUMN file_size_bytes INTEGER NOT NULL DEFAULT 0",
+                    ),
+                    (
+                        "cached_locally",
+                        "ALTER TABLE documents ADD COLUMN cached_locally INTEGER NOT NULL DEFAULT 1 CHECK(cached_locally IN (0,1))",
+                    ),
+                    (
+                        "last_accessed_at",
+                        "ALTER TABLE documents ADD COLUMN last_accessed_at TEXT",
+                    ),
+                ] {
+                    if !column_exists(tx, "documents", col)? {
+                        tx.execute(ddl, [])?;
+                    }
+                }
+                tx.execute_batch(include_str!("migration_v13.sql"))?;
+            }
+            15 => tx.execute_batch(include_str!("migration_v15.sql"))?,
+            16 => {
+                if !column_exists(tx, "concepts", "mention_count")? {
+                    tx.execute(
+                        "ALTER TABLE concepts ADD COLUMN mention_count INTEGER NOT NULL DEFAULT 0",
+                        [],
+                    )?;
+                }
+                tx.execute_batch(include_str!("migration_v16.sql"))?;
+            }
+            17 => tx.execute_batch(include_str!("migration_v17.sql"))?,
+            18 => tx.execute_batch(include_str!("migration_v18.sql"))?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Error)]
 pub enum CoreError {
     #[error("SQLite: {0}")]
@@ -146,131 +254,7 @@ impl Store {
             if version == 0 {
                 tx.execute_batch(include_str!("schema.sql"))?;
             }
-            if version < 2 {
-                tx.execute_batch(include_str!("migration_v2.sql"))?;
-            }
-            if version < 3 {
-                tx.execute_batch(include_str!("migration_v3.sql"))?;
-            }
-            if version < 4 {
-                tx.execute_batch(include_str!("migration_v4.sql"))?;
-            }
-            if version < 5 {
-                tx.execute_batch(include_str!("migration_v5.sql"))?;
-            }
-            if version < 6 {
-                tx.execute_batch(include_str!("migration_v6.sql"))?;
-            }
-            if version < 7 {
-                tx.execute_batch(include_str!("migration_v7.sql"))?;
-            }
-            if version < 8 {
-                tx.execute_batch(include_str!("migration_v8.sql"))?;
-            }
-            if version < 9 {
-                tx.execute_batch(include_str!("migration_v9.sql"))?;
-                let old_books = tx
-                    .prepare(
-                        "SELECT id,title,indexed_passages FROM documents WHERE category_id IS NULL",
-                    )?
-                    .query_map([], |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, u32>(2)?,
-                        ))
-                    })?
-                    .collect::<Result<Vec<_>, _>>()?;
-                for (id, title, passages) in old_books {
-                    auto_classification::apply(&tx, &id, &title, passages)?;
-                }
-            }
-            if version < 10 {
-                let has_condition_col: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('assertions') WHERE name='condition_text')",
-                    [],
-                    |r| r.get(0),
-                )?;
-                if !has_condition_col {
-                    tx.execute(
-                        "ALTER TABLE assertions ADD COLUMN condition_text TEXT NOT NULL DEFAULT ''",
-                        [],
-                    )?;
-                }
-                tx.execute_batch(include_str!("migration_v10.sql"))?;
-            }
-            if version < 11 {
-                tx.execute_batch(include_str!("migration_v11.sql"))?;
-            }
-            if version < 12 {
-                tx.execute_batch(include_str!("migration_v12.sql"))?;
-            }
-            // Early schema-13 builds could stamp the version before adding the source columns.
-            if version < 14 {
-                for (col, ddl) in [
-                    (
-                        "source_provider",
-                        "ALTER TABLE documents ADD COLUMN source_provider TEXT NOT NULL DEFAULT 'local'",
-                    ),
-                    (
-                        "source_locator",
-                        "ALTER TABLE documents ADD COLUMN source_locator TEXT",
-                    ),
-                    (
-                        "remote_etag",
-                        "ALTER TABLE documents ADD COLUMN remote_etag TEXT",
-                    ),
-                    (
-                        "content_hash",
-                        "ALTER TABLE documents ADD COLUMN content_hash TEXT",
-                    ),
-                    (
-                        "file_size_bytes",
-                        "ALTER TABLE documents ADD COLUMN file_size_bytes INTEGER NOT NULL DEFAULT 0",
-                    ),
-                    (
-                        "cached_locally",
-                        "ALTER TABLE documents ADD COLUMN cached_locally INTEGER NOT NULL DEFAULT 1 CHECK(cached_locally IN (0,1))",
-                    ),
-                    (
-                        "last_accessed_at",
-                        "ALTER TABLE documents ADD COLUMN last_accessed_at TEXT",
-                    ),
-                ] {
-                    let exists: bool = tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('documents') WHERE name=?1)",
-                        [col],
-                        |r| r.get(0),
-                    )?;
-                    if !exists {
-                        tx.execute(ddl, [])?;
-                    }
-                }
-                tx.execute_batch(include_str!("migration_v13.sql"))?;
-            }
-            if version < 15 {
-                tx.execute_batch(include_str!("migration_v15.sql"))?;
-            }
-            if version < 16 {
-                let has_mention_count: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('concepts') WHERE name='mention_count')",
-                    [],
-                    |r| r.get(0),
-                )?;
-                if !has_mention_count {
-                    tx.execute(
-                        "ALTER TABLE concepts ADD COLUMN mention_count INTEGER NOT NULL DEFAULT 0",
-                        [],
-                    )?;
-                }
-                tx.execute_batch(include_str!("migration_v16.sql"))?;
-            }
-            if version < 17 {
-                tx.execute_batch(include_str!("migration_v17.sql"))?;
-            }
-            if version < 18 {
-                tx.execute_batch(include_str!("migration_v18.sql"))?;
-            }
+            apply_migrations(&tx, version)?;
             if version < CURRENT_SCHEMA_VERSION {
                 tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
             }

@@ -266,12 +266,7 @@ class AppUpdateManager(
             }
         }
 
-    fun canInstallPackages(): Boolean =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.packageManager.canRequestPackageInstalls()
-        } else {
-            true
-        }
+    fun canInstallPackages(): Boolean = context.packageManager.canRequestPackageInstalls()
 
     fun buildInstallIntent(apkFile: File): Intent {
         val uri =

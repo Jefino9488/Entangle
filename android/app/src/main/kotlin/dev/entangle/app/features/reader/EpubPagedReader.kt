@@ -23,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -101,7 +102,7 @@ internal fun resolveEpubStyle(settings: ReadingSettings): EpubTypographyStyle {
         }
     return EpubTypographyStyle(
         fontFamily = fontFamily,
-        fontWeight = settings.fontWeight.coerceIn(300, 600),
+        fontWeight = settings.normalized().fontWeight,
         fontSizePx = settings.fontSize.toInt().coerceIn(12, 34),
         lineSpacing = settings.lineSpacing.coerceIn(1.0f, 2.2f),
         textAlignCss = effectiveAlign,
@@ -220,9 +221,9 @@ internal fun EpubPagedReader(
     var firstPainted by remember(session) { mutableStateOf(false) }
     var error by remember(session) { mutableStateOf<String?>(null) }
     var webView by remember(session) { mutableStateOf<WebView?>(null) }
-    var lastHandledCommandId by remember(session) { mutableStateOf(-1L) }
-    var lastHandledSearchId by remember(session) { mutableStateOf(-1L) }
-    var lastClearSelSeq by remember(session) { mutableStateOf(clearSelectionSeq) }
+    var lastHandledCommandId by remember(session) { mutableLongStateOf(-1L) }
+    var lastHandledSearchId by remember(session) { mutableLongStateOf(-1L) }
+    var lastClearSelSeq by remember(session) { mutableLongStateOf(clearSelectionSeq) }
 
     val anchorsJson =
         remember(chapters) {

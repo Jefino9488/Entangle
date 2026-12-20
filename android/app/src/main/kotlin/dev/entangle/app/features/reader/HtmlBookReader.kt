@@ -15,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -70,7 +71,7 @@ internal fun HtmlBookReader(
     var pageLoaded by remember(session) { mutableStateOf(false) }
     var error by remember(session) { mutableStateOf<String?>(null) }
     var webView by remember(session) { mutableStateOf<WebView?>(null) }
-    var lastHandledCommandId by remember(session) { mutableStateOf(-1L) }
+    var lastHandledCommandId by remember(session) { mutableLongStateOf(-1L) }
     val chaptersJson = remember(chapters) { JSONArray(chapters.map { it.anchor }).toString() }
 
     DisposableEffect(session) {

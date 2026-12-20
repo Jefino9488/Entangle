@@ -11,11 +11,7 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -81,6 +77,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -142,6 +139,7 @@ private const val KNOWLEDGE = "Knowledge"
 private const val ASSISTANT = "Assistant"
 private const val READER = "Reader"
 private const val RESEARCH_READER = "ResearchReader"
+private val IMMERSIVE_ROUTES = setOf(READER, RESEARCH_READER, KNOWLEDGE, ASSISTANT)
 
 private enum class Destination(
     val label: String,
@@ -191,7 +189,14 @@ fun EntangleApp(
     LaunchedEffect(selectedTab) {
         if (selectedTab != Destination.Discover) novelStreaming = false
     }
-    var visitedTabs by remember { mutableStateOf(setOf(Destination.Library)) }
+    val visitedTabsSaver =
+        listSaver<Set<Destination>, String>(
+            save = { tabs -> tabs.map(Destination::name) },
+            restore = { names ->
+                names.mapNotNullTo(linkedSetOf()) { name -> Destination.entries.firstOrNull { it.name == name } }
+            },
+        )
+    var visitedTabs by rememberSaveable(stateSaver = visitedTabsSaver) { mutableStateOf(setOf(Destination.Library)) }
     LaunchedEffect(selectedTab) {
         if (selectedTab !in visitedTabs) {
             visitedTabs = visitedTabs + selectedTab
@@ -331,28 +336,27 @@ fun EntangleApp(
                             startDestination = MAIN_TABS,
                             modifier = Modifier.weight(1f),
                             enterTransition = {
-                                val dest = targetState.destination.route
-                                if (dest == READER || dest == RESEARCH_READER || dest == KNOWLEDGE || dest == ASSISTANT) {
-                                    slideInHorizontally(tween(220)) { it / 6 } + fadeIn(tween(180))
+                                if (targetState.destination.route in IMMERSIVE_ROUTES) {
+                                    slideInHorizontally(EntangleMotion.NAVIGATION_ENTER_OFFSET) { it / 6 } +
+                                        fadeIn(EntangleMotion.NAVIGATION_ENTER_FADE)
                                 } else {
-                                    fadeIn(tween(120))
+                                    fadeIn(EntangleMotion.QUICK_FADE)
                                 }
                             },
                             exitTransition = {
-                                val dest = targetState.destination.route
-                                if (dest == READER || dest == RESEARCH_READER || dest == KNOWLEDGE || dest == ASSISTANT) {
-                                    fadeOut(tween(140))
+                                if (targetState.destination.route in IMMERSIVE_ROUTES) {
+                                    fadeOut(EntangleMotion.NAVIGATION_EXIT_FADE)
                                 } else {
-                                    fadeOut(tween(90))
+                                    fadeOut(EntangleMotion.QUICK_FADE)
                                 }
                             },
-                            popEnterTransition = { fadeIn(tween(150)) },
+                            popEnterTransition = { fadeIn(EntangleMotion.NAVIGATION_POP_ENTER_FADE) },
                             popExitTransition = {
-                                val src = initialState.destination.route
-                                if (src == READER || src == RESEARCH_READER || src == KNOWLEDGE || src == ASSISTANT) {
-                                    slideOutHorizontally(tween(200)) { it / 6 } + fadeOut(tween(140))
+                                if (initialState.destination.route in IMMERSIVE_ROUTES) {
+                                    slideOutHorizontally(EntangleMotion.NAVIGATION_POP_EXIT_OFFSET) { it / 6 } +
+                                        fadeOut(EntangleMotion.NAVIGATION_POP_EXIT_FADE)
                                 } else {
-                                    fadeOut(tween(90))
+                                    fadeOut(EntangleMotion.QUICK_FADE)
                                 }
                             },
                         ) {
@@ -592,12 +596,7 @@ private fun KeepAliveTabPane(
     val alphaState =
         animateFloatAsState(
             targetValue = if (active) 1f else 0f,
-            animationSpec =
-                if (active) {
-                    tween(durationMillis = 120, easing = FastOutSlowInEasing)
-                } else {
-                    snap(delayMillis = 150)
-                },
+            animationSpec = if (active) EntangleMotion.TAB_FADE_IN else EntangleMotion.TAB_FADE_OUT,
             label = "tabCrossfade",
         )
     val shouldPlace by remember {
@@ -872,11 +871,11 @@ private fun EntangleExpressiveNavBar(
                         LaunchedEffect(selected) {
                             if (selected && !wasSelected) {
                                 wasSelected = true
-                                iconPop.animateTo(1.08f, spring(dampingRatio = 0.78f, stiffness = 780f))
-                                iconPop.animateTo(1f, spring(dampingRatio = 0.88f, stiffness = 620f))
+                                iconPop.animateTo(1.08f, EntangleMotion.iconPopOvershoot())
+                                iconPop.animateTo(1f, EntangleMotion.iconPopSettle())
                             } else if (!selected) {
                                 wasSelected = false
-                                iconPop.animateTo(1f, spring(dampingRatio = 0.92f, stiffness = 780f))
+                                iconPop.animateTo(1f, EntangleMotion.iconPopReset())
                             }
                         }
                         val iconLiftProgress =

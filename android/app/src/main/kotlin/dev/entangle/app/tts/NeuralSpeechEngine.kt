@@ -679,14 +679,7 @@ internal class NeuralSpeechEngine(
             return out
         }
 
-        private val PHONON_LABELS =
-            mapOf(
-                "freya" to "Freya (Default)",
-                "claire" to "Claire",
-                "lukas" to "Lukas",
-                "sofia" to "Sofia",
-                "lucas" to "Lucas",
-            )
+        private val PHONON_LABELS = PHONON_VOICES.associate { it.id to it.displayName }
 
         fun formatVoiceName(
             voiceId: String,

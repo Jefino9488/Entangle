@@ -88,7 +88,7 @@ Validated on 2026-11-21. Source changes are pushed to https://github.com/Jefino9
 
 ## APK
 
-App ID `dev.entangle.app`, version 0.1.0, minimum SDK 26, compile/target SDK 36. The debug APK includes arm64-v8a and x86_64 with actual Rust parsers, SQLite and llama.cpp.
+App ID `dev.entangle.app`, version 0.1.0, minimum SDK 28, compile/target SDK 36. The debug APK includes arm64-v8a and x86_64 with actual Rust parsers, SQLite and llama.cpp.
 
 - Build: `android/gradlew -p android assembleDebug` passed.
 - Local artifact: `artifacts/entangle-mvp-debug.apk`.

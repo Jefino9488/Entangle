@@ -119,7 +119,24 @@ data class ReadingSettings(
     val ttsNarrationProfile: String = "natural",
     val ttsSpeed: Float = 1.0f,
     val ttsAllowKokoroCpuAdvanced: Boolean = false,
-)
+) {
+    /** Clamps every bounded field to the range shared by persistence and UI controls. */
+    fun normalized(): ReadingSettings =
+        copy(
+            fontSize = fontSize.coerceIn(FONT_SIZE_RANGE),
+            lineSpacing = lineSpacing.coerceIn(LINE_SPACING_RANGE),
+            fontWeight = fontWeight.coerceIn(FONT_WEIGHT_RANGE),
+            ttsSpeed = ttsSpeed.coerceIn(TTS_SPEED_RANGE),
+        )
+
+    companion object {
+        // Single source of truth for UI slider ranges and persisted value validation.
+        val FONT_SIZE_RANGE = 14f..28f
+        val LINE_SPACING_RANGE = 1.2f..2f
+        val FONT_WEIGHT_RANGE = 300..600
+        val TTS_SPEED_RANGE = 0.75f..2.0f
+    }
+}
 
 data class SourcePassage(
     val id: String,

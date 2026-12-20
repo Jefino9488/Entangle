@@ -101,6 +101,36 @@ data class SpeechVoice(
     val engineKind: SpeechEngineKind,
 )
 
+/**
+ * Built-in fallback catalogue. Engine-discovered voices take precedence at runtime; this list is
+ * what the UI shows before a model is loaded, and the single source for voice ids used by locale
+ * inference and display names.
+ */
+internal val PHONON_VOICES: List<SpeechVoice> =
+    listOf(
+        SpeechVoice("freya", "Freya (Default)", "en-US", SpeechEngineKind.PHONON_31M),
+        SpeechVoice("claire", "Claire", "en-US", SpeechEngineKind.PHONON_31M),
+        SpeechVoice("lukas", "Lukas", "en-US", SpeechEngineKind.PHONON_31M),
+        SpeechVoice("sofia", "Sofia", "en-US", SpeechEngineKind.PHONON_31M),
+        SpeechVoice("lucas", "Lucas", "en-US", SpeechEngineKind.PHONON_31M),
+    )
+
+internal val KOKORO_VOICES: List<SpeechVoice> =
+    listOf(
+        SpeechVoice("af_heart", "Heart (US)", "en-US", SpeechEngineKind.KOKORO_82M),
+        SpeechVoice("af_bella", "Bella (US)", "en-US", SpeechEngineKind.KOKORO_82M),
+        SpeechVoice("af_nova", "Nova (US)", "en-US", SpeechEngineKind.KOKORO_82M),
+        SpeechVoice("af_sky", "Sky (US)", "en-US", SpeechEngineKind.KOKORO_82M),
+        SpeechVoice("am_adam", "Adam (US)", "en-US", SpeechEngineKind.KOKORO_82M),
+        SpeechVoice("am_michael", "Michael (US)", "en-US", SpeechEngineKind.KOKORO_82M),
+        SpeechVoice("am_fenrir", "Fenrir (US)", "en-US", SpeechEngineKind.KOKORO_82M),
+        SpeechVoice("am_onyx", "Onyx (US)", "en-US", SpeechEngineKind.KOKORO_82M),
+        SpeechVoice("bf_emma", "Emma (UK)", "en-GB", SpeechEngineKind.KOKORO_82M),
+        SpeechVoice("bf_alice", "Alice (UK)", "en-GB", SpeechEngineKind.KOKORO_82M),
+        SpeechVoice("bm_george", "George (UK)", "en-GB", SpeechEngineKind.KOKORO_82M),
+        SpeechVoice("bm_lewis", "Lewis (UK)", "en-GB", SpeechEngineKind.KOKORO_82M),
+    )
+
 fun normalizeVoiceLocale(rawLocale: String?): String? {
     val trimmed = rawLocale?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     val parsed = Locale.forLanguageTag(trimmed.replace('_', '-'))
@@ -153,7 +183,7 @@ fun resolveVoiceLocale(
         ?: "en-US"
 }
 
-private val PHONON_VOICE_IDS = setOf("freya", "claire", "lukas", "sofia", "lucas")
+private val PHONON_VOICE_IDS = PHONON_VOICES.mapTo(mutableSetOf()) { it.id }
 
 data class SpokenWordTiming(
     val word: String,

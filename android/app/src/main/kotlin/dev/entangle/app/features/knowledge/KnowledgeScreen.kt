@@ -42,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -191,7 +192,7 @@ private fun ConceptGraph(
     onRead: (SourcePassage) -> Unit,
 ) {
     val focus = LocalFocusManager.current
-    var depth by rememberSaveable { mutableStateOf(1) }
+    var depth by rememberSaveable { mutableIntStateOf(1) }
     var relation by rememberSaveable { mutableStateOf<KnowledgeRelation?>(null) }
     var origin by rememberSaveable { mutableStateOf<String?>(null) }
     var excludeCoOccurrence by rememberSaveable { mutableStateOf(false) }

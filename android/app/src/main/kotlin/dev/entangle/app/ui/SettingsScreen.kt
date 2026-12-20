@@ -72,6 +72,7 @@ import dev.entangle.app.core.AppState
 import dev.entangle.app.core.EntangleViewModel
 import dev.entangle.app.data.UserProfileStatsStore
 import dev.entangle.app.diagnostics.DebugDiagnosticsSettingsSection
+import dev.entangle.app.domain.ReadingSettings
 import dev.entangle.app.telemetry.TelemetrySchema
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -172,14 +173,14 @@ internal fun SettingsScreen(
                     Slider(
                         settings.fontSize,
                         { viewModel.updateReadingSettings(settings.copy(fontSize = it)) },
-                        valueRange = 14f..28f,
+                        valueRange = ReadingSettings.FONT_SIZE_RANGE,
                         steps = 13,
                     )
                     Text("Line spacing · ${"%.1f".format(settings.lineSpacing)}", style = MaterialTheme.typography.titleSmall)
                     Slider(
                         settings.lineSpacing,
                         { viewModel.updateReadingSettings(settings.copy(lineSpacing = it)) },
-                        valueRange = 1.2f..2f,
+                        valueRange = ReadingSettings.LINE_SPACING_RANGE,
                         steps = 7,
                     )
                     EntangleConnectedToggleGroup(

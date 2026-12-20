@@ -91,6 +91,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.entangle.app.R
 import dev.entangle.app.data.DocumentPreview
+import dev.entangle.app.data.ReaderMemoryBudget
 import dev.entangle.app.data.loadDocumentPreview
 import dev.entangle.app.domain.BottomReaderDetent
 import dev.entangle.app.domain.BottomReaderState
@@ -106,7 +107,7 @@ import java.io.IOException
 internal val bottomReaderDockHeight = 60.dp
 
 private val bottomPdfPageCache =
-    object : LruCache<Triple<String, String?, Int>, DocumentPreview>(20 * 1024 * 1024) {
+    object : LruCache<Triple<String, String?, Int>, DocumentPreview>(ReaderMemoryBudget.readerPreviewCacheBytes()) {
         override fun sizeOf(
             key: Triple<String, String?, Int>,
             value: DocumentPreview,

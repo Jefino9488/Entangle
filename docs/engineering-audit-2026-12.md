@@ -1,0 +1,157 @@
+# Engineering audit and improvement pass (2026-12-21)
+
+Branch: `audit/engineering-quality-pass` (from `f7dda65`)
+Scope: Android/Compose app, Rust core and bindings, build and documentation.
+Method: source inspection, `cargo fmt --check`, Clippy, Rust tests, Gradle
+`compileDebugKotlin`, `ktlintCheck`, `testDebugUnitTest`, `lintDebug`, and the
+Android lint report. Findings below are limited to what was actually observed.
+
+## Baseline (before changes)
+
+| Check | Result |
+| --- | --- |
+| Rust fmt | pass |
+| Rust Clippy (`--workspace --all-targets`, excluding inference) | pass |
+| Rust tests (`--workspace`, excluding inference) | 63 passed, 0 failed |
+| Gradle `compileDebugKotlin` | pass |
+| Gradle `ktlintCheck` | pass |
+| Gradle `testDebugUnitTest` | pass |
+| Gradle `lintDebug` | 0 errors, 74 warnings, 5 hints |
+| Strings | no `res/values/strings.xml`; 401 `Text("...")` literals and 0 `stringResource` calls |
+
+The lint report is the machine-readable baseline:
+`android/app/build/reports/lint-results-debug.xml`.
+
+## Prioritised findings
+
+27 findings: 0 **S1**, 14 **S2**, 13 **S3**. Thirteen were addressed in this pass
+(eleven fully, two partially); the rest are listed with a proposed solution and
+acceptance criteria.
+
+Severity: **S1** data loss / crash / security, **S2** correctness or user-visible
+quality, **S3** maintainability or performance without immediate breakage.
+
+### Architecture
+
+| ID | Sev | Location | Finding | Root cause | Proposed solution | Acceptance criteria |
+| --- | --- | --- | --- | --- | --- | --- |
+| A-01 | S2 | `core/EntangleViewModel.kt` (3,996 lines, ~200 functions) | One ViewModel owns library, reader, references, knowledge, assistant, TTS, Drive, telemetry and settings state. | Features were added to the existing state holder instead of separate holders. | Extract feature state holders/delegates (Reader, References, Knowledge, TTS, Cloud, Settings) behind the existing `AppState` facade; migrate one feature per change. | No source file above 800 lines; each holder has unit tests; no public ViewModel API break for Compose callers. |
+| A-02 | S2 | `rust/entangle-core/src/lib.rs` | Migration ladder was a hand-written `if version < N` chain, and each migration SQL file stamps `PRAGMA user_version` itself while the opener stamps it again. | Incremental migration history. | Single ordered `apply_migrations()` dispatch with data repairs beside their schema change (**partially implemented**); remaining: remove per-file `user_version` stamping and derive the current version from the registry. | All migration/upgrade tests pass; adding v19 touches one dispatch arm; no migration file writes `user_version`. |
+| A-03 | S2 | `ui/EntangleApp.kt:357` | `LaunchedEffect(Unit) { delay(300); visitedTabs = Destination.entries.toSet() }` composes all four tabs (including the 1,821-line Home and 1,113-line Settings screens) 300 ms after launch. | Pre-warming to make first tab switch instant. | Compose tabs on demand (already done on navigation); if pre-warm is kept, gate it on idle and measure it. | Macrobenchmark shows lower startup compose/CPU with no regression in first-switch frame time. |
+| A-04 | S2 | `ui/EntangleApp.kt:191-199` | `visitedTabs` used `remember`, while `selectedTab` used `rememberSaveable`; after process death the two could disagree. | Mixed state-restoration choices. | `rememberSaveable` with a `listSaver` of destination names (**implemented**). | State restoration test after simulated process death. |
+| A-05 | S2 | `ui/EntangleTheme.kt` (was 403-442) | `EntangleFormatting` (filename cleanup and acronym casing) lived inside the theme file and hardcodes domain-specific prefixes and acronyms. | Utility accumulated where it was first needed. | Moved to `ui/EntangleFormatting.kt` (**implemented**); remaining: source prefix/acronym rules from configuration or the active domain profile. | Existing `EntangleFormattingTest` cases pass; theme file contains only theme concerns. |
+| A-06 | S2 | `ui/EntangleApp.kt` navigation | The set of immersive routes is repeated four times in transition lambdas (fixed in this pass as `IMMERSIVE_ROUTES`). | Copy-paste. | Named route set. | One definition; transitions read from it. |
+
+### UI, design system and accessibility
+
+| ID | Sev | Location | Finding | Root cause | Proposed solution | Acceptance criteria |
+| --- | --- | --- | --- | --- | --- | --- |
+| U-01 | S2 | `ui/EntangleApp.kt`, `ui/EntangleTheme.kt`, reader screens | Motion timings were scattered literals (nav 220/180/140/90 ms, tab 120/150 ms, icon springs). | Ad-hoc animation code. | Central `EntangleMotion` vocabulary (**implemented**). | All navigation/tab/icon timings read from `ui/EntangleMotion.kt`. |
+| U-02 | S2 | `android/app/src/main/res/values` (only `styles.xml`), all UI packages | No string resources: 401 hardcoded `Text` literals, while the manifest declares `supportsRtl="true"`. | MVP speed. | Add `strings.xml`, migrate screen by screen with screenshot/UI tests; keep provider data as data. | Zero lint `HardcodedText` in migrated screens; pseudo-locale build renders. |
+| U-03 | S2 | `features/reader/ReaderOverlays.kt:443,464,470,500` (40 dp), `features/reader/BottomBookReader.kt:365,399,409,419,500,524` (36-38 dp) | Interactive targets below the 48 dp accessibility minimum. | Visual size used directly as hit size. | Keep visuals, wrap with `minimumInteractiveComponentSize()` or 48 dp hit area. | Accessibility Scanner reports no touch-target violations for these controls. |
+| U-04 | S2 | Multiple, e.g. `features/discover/CatalogueScreen.kt:545`, `features/discover/NovelDetailsSheet.kt:460,1149,1196,1282,1295,1431` | 12 `contentDescription = null` usages; some are on actionable icons. | Decorative and actionable icons treated alike. | Audit each: decorative keeps `null`, actionable gets a resource-backed label. | TalkBack exposes every actionable icon. |
+| U-05 | S3 | `ui/TtsSettingsSheet.kt:51-66`, `tts/SpeechEngine.kt:53-93,156`, `tts/NeuralSpeechEngine.kt:684`, `domain/Models.kt:117-118` | The TTS voice catalogue was duplicated in the UI, locale inference and display-name mapping. | Each layer declared what it needed. | `PHONON_VOICES`/`KOKORO_VOICES` now live in `tts/SpeechEngine.kt` and every consumer derives from them (**implemented**); `domain/Models.kt` defaults are covered by a regression test. | Adding a voice edits one file; `TtsVoiceCatalogTest` asserts variant and setting defaults exist in the catalogue. |
+| U-06 | S3 | `data/CbzMangaArchive.kt:14`, `features/reader/BottomBookReader.kt:109` | Two reader bitmap LRUs used unrelated fixed sizes (24 MiB and 20 MiB) regardless of device heap. | Single-device tuning. | `ReaderMemoryBudget` derives one clamped budget from the Java heap and splits it between the caches (**implemented**). | Unit tests cover min/max/split; on-device RSS stays below the derived budget. |
+| U-07 | S3 | `ui/CloudSettingsSection.kt:320`, `features/discover/CatalogueBooks.kt:142`, `data/LocalLibraryRepository.kt:999` | Storage labels mix decimal MB (1,000,000 bytes) with limits expressed in binary MiB; the 512 MiB model cap is labelled "512 MB". | Each screen formatted bytes itself. | One byte formatter with explicit units, used everywhere; limits keep binary semantics with `MiB` labels. | Unit tests for boundary values; no remaining ad-hoc byte division. |
+| U-08 | S3 | `data/DocumentPreview.kt:419`, `features/reader/BottomBookReader.kt:109`, `data/CbzMangaArchive.kt:14`, `core/EntangleViewModel.kt` `windowNeighbors` | Bitmap memory is held by several independent caches with no global ceiling. | Caches added per feature. | Route all reader bitmap caches through one budget (manga and preview caches now do) and account for preview sessions and window neighbours. | Instrumented memory test asserts the combined cache allocation stays under the budget while paging. |
+
+### Correctness and lifecycle
+
+| ID | Sev | Location | Finding | Root cause | Proposed solution | Acceptance criteria |
+| --- | --- | --- | --- | --- | --- | --- |
+| C-01 | S2 | `data/SemanticIndexWorker.kt:111` (baseline) | Foreground notification always passed `FOREGROUND_SERVICE_TYPE_DATA_SYNC`, an API 29 constant, while `minSdk` is 28 (lint `InlinedApi`). | Assumed modern devices. | Version-guarded `ForegroundInfo` constructor (**implemented**). | Lint no longer reports `InlinedApi`; API 28 instrumentation passes. |
+| C-02 | S2 | `data/LocalLibraryRepository.kt:989` (baseline) | `openInputStream(uri)!!` could throw NPE for a provider that returns null. | Force unwrap. | Explicit null check with a user-visible error (**implemented**). | Unit test with a null-returning provider. |
+| C-03 | S3 | `data/AppUpdateManager.kt:270`, `tts/EntanglePlaybackService.kt:318` (baseline) | SDK guards for API 26 are dead because `minSdk = 28` (lint `ObsoleteSdkInt` x2). | minSdk raised without cleaning guards. | Removed guards (**implemented**). | Lint `ObsoleteSdkInt` clean. |
+| C-04 | S3 | `data/IngestionWorker.kt:96-98` | `@Suppress("UNREACHABLE_CODE") Result.success()` after an infinite loop; failures never retry while `SemanticIndexWorker` retries `IndexBusy`. | Worker policies evolved separately. | Shared worker outcome policy; remove dead return. | No suppression; transient native errors retried with backoff. |
+| C-05 | S3 | `data/GoogleDriveClient.kt:483` | `Thread.sleep(wait)` in the retry path. | Blocking retry copied from synchronous code. | Use `delay(wait)` if the caller is suspend; otherwise confine to IO and document. | No blocking sleep on a coroutine dispatcher. |
+| C-06 | S3 | `data/OpenRouterConnector.kt:190` | Model-catalog cache uses magic `64 * 1024` bytes and `86_400_000` ms. | Inline tuning. | Named constants and conditional (ETag) revalidation. | Named constants; stale catalog refreshes without downloading unchanged payload. |
+
+### Storage, Rust and performance
+
+| ID | Sev | Location | Finding | Root cause | Proposed solution | Acceptance criteria |
+| --- | --- | --- | --- | --- | --- | --- |
+| R-01 | S2 | `rust/entangle-core/src/lib.rs:130-131` | SQLite `cache_size=-4096` (4 MiB) and `mmap_size=64 MiB` are fixed for every device and library size. | One-device tuning. | Pass a memory class from Android; scale cache/mmap within documented bounds. | Benchmark p95 retrieval and RSS on 2 GiB and 8 GiB devices; no regression on large libraries. |
+| R-02 | S2 | `rust/entangle-core/src/passage_connections.rs` | Lexical retrieval caps/multipliers were scattered literals (20, 12, 192, 16, 18, 8, 64, 384, 36, 192). | Incremental tuning. | Named `LexicalTuning` with documented fields and an invariant test (**implemented**). | All values read from `LEXICAL_TUNING`; tuning test passes. |
+| R-03 | S3 | `rust/entangle-core/src/passage_connections.rs:1258,1305-1308` | Blend weights (`0.6 + lexical`, `0.35`, `0.25`, phrase score `0.11 + 0.045 + 0.012`) remain magic numbers. | Relevance tuning. | Move to `RetrievalWeights` or named scoring constants; evaluate against judged relevance data. | Relevance benchmark unchanged or better with documented settings. |
+
+### Documentation and release engineering
+
+| ID | Sev | Location | Finding | Root cause | Proposed solution | Acceptance criteria |
+| --- | --- | --- | --- | --- | --- | --- |
+| D-01 | S3 | `docs/architecture.md:30` | Claimed migrations through schema v12; current schema is v18. | Doc not updated with migrations. | Corrected to v18 (**implemented**). | Doc matches `CURRENT_SCHEMA_VERSION`. |
+| D-02 | S3 | `docs/build-results.md:91` | Claimed minimum SDK 26; `android/app/build.gradle.kts` sets 28. | Config changed without doc update. | Corrected to 28 (**implemented**). Also note: the untracked `AGENTS.md` still says 26 and is left to its owner. | Every doc statement matches the build file. |
+| D-03 | S3 | `android/app/build.gradle.kts` dependencies | No `profileinstaller` dependency and no baseline profile. | Startup work never captured. | Add a baseline-profile module and a macrobenchmark for cold start, tab switch and reader open. | Baseline profile installed in release; startup benchmark recorded in `docs/build-results.md`. |
+| D-04 | S3 | `android/app/src/androidTest/kotlin/dev/entangle/app/*.kt` (6 files) | Instrumented tests use the deprecated `createComposeRule`, which runs on an unconfined dispatcher and hides ordering bugs. | Written before the v2 test APIs. | Migrate to `androidx.compose.ui.test.junit4.v2.createComposeRule`, adding synchronization where a test relied on immediate execution. | No deprecation warning; instrumented suite passes on a connected device. |
+
+## Implemented in this pass
+
+1. **Single source of truth for reading settings** (`domain/Models.kt`,
+   `data/ReadingPreferences.kt`, `ui/SettingsScreen.kt`, `ui/TtsSettingsSheet.kt`,
+   `features/reader/EpubPagedReader.kt`). `ReadingSettings.normalized()` and four
+   published ranges replace duplicated defaults and `coerceIn` literals.
+   New test: `android/app/src/test/kotlin/dev/entangle/app/domain/ReadingSettingsTest.kt`.
+2. **Central motion vocabulary** (`ui/EntangleMotion.kt`) used by navigation
+   transitions, tab crossfade and bottom-bar icon springs in `ui/EntangleApp.kt`.
+3. **Immersive route set** de-duplicated in `ui/EntangleApp.kt`.
+4. **API 28 foreground-service compatibility** in `data/SemanticIndexWorker.kt`.
+5. **NPE removal** in `data/LocalLibraryRepository.kt` model import.
+6. **Dead SDK guards removed** in `data/AppUpdateManager.kt` and
+   `tts/EntanglePlaybackService.kt`.
+7. **Compose state hygiene**: primitive state (`mutableLongStateOf`,
+   `mutableIntStateOf`) in `EpubPagedReader`, `HtmlBookReader`, `KnowledgeScreen`;
+   immutable saveable book selection in `AssistantScreen`.
+8. **Named Rust retrieval tuning** (`LexicalTuning` in
+   `rust/entangle-core/src/passage_connections.rs`) with an invariant test.
+9. **Ordered migration dispatch** in `rust/entangle-core/src/lib.rs`: the
+   `if version < N` ladder is now one `apply_migrations()` match, with schema
+   repairs next to their version.
+10. **Heap-derived reader bitmap budget** (`data/ReaderMemoryBudget.kt`) shared
+    by the manga page cache and bottom-reader preview cache, with unit tests.
+11. **Formatting utilities extracted** from `ui/EntangleTheme.kt` into
+    `ui/EntangleFormatting.kt`, keeping the theme file to theme concerns.
+12. **Documentation corrections** in `docs/architecture.md` and `docs/build-results.md`.
+
+## Not done (requires device, data or a larger staged change)
+
+- A-01, A-03, U-02, U-03, U-04, U-07, U-08, R-01, R-03, D-03, D-04, and the
+  remaining halves of A-02 and A-05.
+- Macrobenchmarks, thermal/memory profiling and multi-window UI checks still need
+  a benchmark harness; the connected-device instrumented suite can run, but no
+  macrobenchmark module exists yet.
+- Relevance evaluation needs a benchmark library and human-judged
+  query/passage data; neither was added or invented.
+
+## Verification
+
+Run on 2026-12-21 with JDK 17 and Rust 1.96.1:
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all -- --check` | pass |
+| `cargo clippy --locked --workspace --all-targets --exclude entangle-inference -- -D warnings` | pass |
+| `cargo test --locked --workspace --exclude entangle-inference` | pass: 64 entangle-core + 93 entangle-android + 5 + 5 integration tests, 0 failed |
+| `./gradlew :app:compileDebugKotlin :app:ktlintCheck :app:testDebugUnitTest` | pass: 117 unit tests, 0 failed |
+| `./gradlew :app:lintDebug` | pass: 0 errors, 70 warnings, 0 hints (was 74 warnings + 5 hints) |
+| `./gradlew :app:compileDebugAndroidTestKotlin` | pass |
+| `./gradlew :app:checkReleaseApkSize -PrustAbis=arm64-v8a` | pass: arm64 release APK 91,505,158 bytes (< 100 MB) |
+| `python3 -m unittest discover -s docs/benchmarks` | pass |
+
+Remaining lint warnings are dominated by `UseKtx` (42) and dependency-version
+notices (13); the rest are `ModifierParameter` (5), `EnqueueWork` (2, a false
+positive: the continuation is enqueued through `.fold(...).enqueue()`),
+`SwitchIntDef` (1), `SetJavaScriptEnabled` (1, required by provider WebViews),
+`UsableSpace` (1), `ViewConstructor` (1), `ConfigurationScreenWidthHeight` (1),
+`IconMissingDensityFolder` (1) and `ChromeOsAbiSupport` (1).
+
+## Change report
+
+- **Completed and verified:** 11 findings fully (A-04, A-06, U-01, U-05, U-06,
+  C-01, C-02, C-03, R-02, D-01, D-02) and 2 partially (A-02, A-05).
+- **Remaining:** the findings listed above, in priority order A-01 (ViewModel
+  split), U-02 (string resources), A-03/D-03 (startup measurement and baseline
+  profile), U-03/U-04 (accessibility), R-01/R-03 (device-scaled SQLite and
+  relevance weights).
+- **Blockers:** no benchmark library or exported candidate set is available, so
+  retrieval relevance cannot be re-evaluated; macrobenchmark and thermal/memory
+  profiling need a benchmark harness; multi-window UI checks need an emulator
+  matrix.

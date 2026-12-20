@@ -58,7 +58,7 @@ internal fun AssistantScreen(
     var confirmRemove by rememberSaveable { mutableStateOf(false) }
     var choosingBooks by rememberSaveable { mutableStateOf(false) }
     var showReviewInbox by rememberSaveable { mutableStateOf(false) }
-    var bookIds by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var bookIds by rememberSaveable { mutableStateOf(emptyList<String>()) }
     val indexedBooks = state.documents.filter { it.indexedPassages > 0 }
     val selectedBooks = indexedBooks.filter { it.id in bookIds }
     val model = state.model
@@ -114,7 +114,7 @@ internal fun AssistantScreen(
                             Checkbox(
                                 checked,
                                 onCheckedChange = { select ->
-                                    bookIds = ArrayList(if (select) bookIds + book.id else bookIds - book.id)
+                                    bookIds = if (select) bookIds + book.id else bookIds - book.id
                                 },
                                 enabled = checked || selectedBooks.size < 8,
                                 modifier = Modifier.testTag("assistant-book-${book.id}"),
@@ -124,7 +124,7 @@ internal fun AssistantScreen(
                     }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = { bookIds = arrayListOf() }) { Text("Clear") }
+                    TextButton(onClick = { bookIds = emptyList() }) { Text("Clear") }
                     Button(onClick = { choosingBooks = false }) { Text("Done") }
                 }
             }

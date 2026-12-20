@@ -39,40 +39,17 @@ import dev.entangle.app.core.AppState
 import dev.entangle.app.core.EntangleViewModel
 import dev.entangle.app.domain.ReadingSettings
 import dev.entangle.app.domain.TtsState
+import dev.entangle.app.tts.KOKORO_VOICES
 import dev.entangle.app.tts.NarrationProfile
+import dev.entangle.app.tts.PHONON_VOICES
 import dev.entangle.app.tts.SpeechEngineKind
 import dev.entangle.app.tts.SpeechVoice
 import dev.entangle.app.tts.TtsModelManagerState
 import dev.entangle.app.tts.TtsModelVariant
 import dev.entangle.app.tts.formatSpeedLabel
 
-private val defaultPhononVoices =
-    listOf(
-        SpeechVoice("freya", "Freya (Default)", "en-US", SpeechEngineKind.PHONON_31M),
-        SpeechVoice("claire", "Claire", "en-US", SpeechEngineKind.PHONON_31M),
-        SpeechVoice("lukas", "Lukas", "en-US", SpeechEngineKind.PHONON_31M),
-        SpeechVoice("sofia", "Sofia", "en-US", SpeechEngineKind.PHONON_31M),
-        SpeechVoice("lucas", "Lucas", "en-US", SpeechEngineKind.PHONON_31M),
-    )
-
-private val defaultKokoroVoices =
-    listOf(
-        SpeechVoice("af_heart", "Heart (US)", "en-US", SpeechEngineKind.KOKORO_82M),
-        SpeechVoice("af_bella", "Bella (US)", "en-US", SpeechEngineKind.KOKORO_82M),
-        SpeechVoice("af_nova", "Nova (US)", "en-US", SpeechEngineKind.KOKORO_82M),
-        SpeechVoice("af_sky", "Sky (US)", "en-US", SpeechEngineKind.KOKORO_82M),
-        SpeechVoice("am_adam", "Adam (US)", "en-US", SpeechEngineKind.KOKORO_82M),
-        SpeechVoice("am_michael", "Michael (US)", "en-US", SpeechEngineKind.KOKORO_82M),
-        SpeechVoice("am_fenrir", "Fenrir (US)", "en-US", SpeechEngineKind.KOKORO_82M),
-        SpeechVoice("am_onyx", "Onyx (US)", "en-US", SpeechEngineKind.KOKORO_82M),
-        SpeechVoice("bf_emma", "Emma (UK)", "en-GB", SpeechEngineKind.KOKORO_82M),
-        SpeechVoice("bf_alice", "Alice (UK)", "en-GB", SpeechEngineKind.KOKORO_82M),
-        SpeechVoice("bm_george", "George (UK)", "en-GB", SpeechEngineKind.KOKORO_82M),
-        SpeechVoice("bm_lewis", "Lewis (UK)", "en-GB", SpeechEngineKind.KOKORO_82M),
-    )
-
 private val featuredKokoroVoiceOrder =
-    defaultKokoroVoices.mapIndexed { idx, voice -> voice.id to idx }.toMap()
+    KOKORO_VOICES.mapIndexed { idx, voice -> voice.id to idx }.toMap()
 
 @Composable
 internal fun EntangleTtsSettingsSheetHost(
@@ -191,9 +168,9 @@ internal fun TtsSettingsSheet(
 
             Text("Speaking speed · ${formatSpeedLabel(settings.ttsSpeed)}", style = MaterialTheme.typography.titleSmall)
             Slider(
-                value = settings.ttsSpeed.coerceIn(0.75f, 2.0f),
+                value = settings.ttsSpeed.coerceIn(ReadingSettings.TTS_SPEED_RANGE),
                 onValueChange = onChangeSpeed,
-                valueRange = 0.75f..2.0f,
+                valueRange = ReadingSettings.TTS_SPEED_RANGE,
                 steps = 4,
             )
 
@@ -253,7 +230,7 @@ internal fun TtsSettingsSheet(
                         onRemove = { onRemoveVariant(TtsModelVariant.PHONON_31M_CPU) },
                     )
                     val phononVoices =
-                        phononInstalled?.availableVoices?.takeIf { it.isNotEmpty() } ?: defaultPhononVoices
+                        phononInstalled?.availableVoices?.takeIf { it.isNotEmpty() } ?: PHONON_VOICES
                     Text("Voices", style = MaterialTheme.typography.labelLarge)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         phononVoices.forEach { voice ->
@@ -308,7 +285,7 @@ internal fun TtsSettingsSheet(
                                     .availableVoices
                                     .filter { it.locale.startsWith("en", ignoreCase = true) }
                                     .takeIf { it.isNotEmpty() }
-                                    ?: defaultKokoroVoices
+                                    ?: KOKORO_VOICES
                             ).sortedWith(
                                 compareBy<SpeechVoice> { featuredKokoroVoiceOrder[it.id] ?: Int.MAX_VALUE }
                                     .thenBy { it.displayName },

@@ -315,11 +315,7 @@ class EntanglePlaybackService : MediaSessionService() {
     ): PendingIntent {
         val intent = Intent(this, EntanglePlaybackService::class.java).setAction(action)
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            PendingIntent.getForegroundService(this, requestCode, intent, flags)
-        } else {
-            PendingIntent.getService(this, requestCode, intent, flags)
-        }
+        return PendingIntent.getForegroundService(this, requestCode, intent, flags)
     }
 
     private fun ensureNotificationChannel() {

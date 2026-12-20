@@ -986,7 +986,8 @@ class LocalLibraryRepository internal constructor(
             val directory = File(context.noBackupFilesDir, "models").apply { mkdirs() }
             val partial = File(directory, "pending.gguf")
             try {
-                context.contentResolver.openInputStream(uri)!!.use { input ->
+                val source = context.contentResolver.openInputStream(uri) ?: error("Could not open the model file.")
+                source.use { input ->
                     partial.outputStream().use { output ->
                         val bytes = ByteArray(64 * 1024)
                         var total = 0L
