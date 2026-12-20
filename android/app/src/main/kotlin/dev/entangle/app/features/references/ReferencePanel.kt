@@ -56,9 +56,11 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.entangle.app.R
 import dev.entangle.app.domain.ConnectionFeedback
 import dev.entangle.app.domain.ConnectionGroup
 import dev.entangle.app.domain.ContextualReference
@@ -123,8 +125,12 @@ fun ReferencePanel(
         ) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Concepts in this passage", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                    TextButton(onClick = { explore = false }) { Text("Close") }
+                    Text(
+                        stringResource(R.string.references_concepts_title),
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                    TextButton(onClick = { explore = false }) { Text(stringResource(R.string.action_close)) }
                 }
                 LazyColumn(Modifier.heightIn(max = 360.dp)) {
                     items(concepts, key = { it.id }) { concept ->
@@ -159,13 +165,13 @@ fun ReferencePanel(
                     }
                     DropdownMenu(showActions, { showActions = false }) {
                         if (onOpenConcept != null) {
-                            DropdownMenuItem(text = { Text("Explore concepts") }, onClick = {
+                            DropdownMenuItem(text = { Text(stringResource(R.string.references_explore_concepts)) }, onClick = {
                                 showActions = false
                                 explore = true
                             })
                         }
                         if (onSaveRelationship != null && concepts.size > 1) {
-                            DropdownMenuItem(text = { Text("Save a relationship") }, onClick = {
+                            DropdownMenuItem(text = { Text(stringResource(R.string.references_save_relationship)) }, onClick = {
                                 showActions = false
                                 addRelationship = true
                             })
@@ -173,11 +179,11 @@ fun ReferencePanel(
                     }
                 }
             }
-            TextButton(onClick = onDismiss) { Text("Close") }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_close)) }
         }
         if (selected != null) {
             TextButton(onClick = onBackToList, modifier = Modifier.padding(start = 8.dp).testTag("referenceBack")) {
-                Text("Back to connections")
+                Text(stringResource(R.string.references_back))
             }
         } else if (sourcePassage != null) {
             Row(
@@ -198,7 +204,7 @@ fun ReferencePanel(
                 }
                 if (state.previous != null) {
                     TextButton(onClick = onSaveTrail, modifier = Modifier.testTag("saveResearchTrail")) {
-                        Text("Save trail (${state.trailDepth()})")
+                        Text(stringResource(R.string.references_save_trail, state.trailDepth()))
                     }
                 }
             }
@@ -252,8 +258,8 @@ fun ReferencePanel(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (state.reviewLoading) TextButton(onClick = onStopReview) { Text("Stop") }
-                if (state.reviewRetryable) TextButton(onClick = onRetryReview) { Text("Retry") }
+                if (state.reviewLoading) TextButton(onClick = onStopReview) { Text(stringResource(R.string.references_stop)) }
+                if (state.reviewRetryable) TextButton(onClick = onRetryReview) { Text(stringResource(R.string.references_retry)) }
             }
         }
         state.feedbackNotice?.let {
@@ -281,7 +287,7 @@ fun ReferencePanel(
                 visibleReferences.isEmpty() ->
                     item {
                         val scope = if (state.otherBooksOnly) "other indexed books" else "your indexed books"
-                        Text("No supported matches in $scope.", Modifier.padding(vertical = 12.dp))
+                        Text(stringResource(R.string.references_no_supported_matches, scope), Modifier.padding(vertical = 12.dp))
                     }
                 selected != null ->
                     item {
@@ -322,7 +328,10 @@ fun ReferencePanel(
                             }
                         if (sections.isEmpty()) {
                             item {
-                                Text("No matches in ${state.selectedGroup.label.lowercase()}.", Modifier.padding(vertical = 12.dp))
+                                Text(
+                                    stringResource(R.string.references_no_matches, state.selectedGroup.label.lowercase()),
+                                    Modifier.padding(vertical = 12.dp),
+                                )
                             }
                         } else {
                             val seenIds = mutableSetOf<String>()
@@ -601,13 +610,24 @@ private fun RelatedPassage(
                     TextButton(onClick = {
                         onStatementOpened?.invoke(index)
                         onOpenSource(citation.passage)
-                    }, modifier = Modifier.testTag("openCitation-${reference.id}-$index")) { Text("Open citation [${index + 1}]") }
+                    }, modifier = Modifier.testTag("openCitation-${reference.id}-$index")) {
+                        Text(
+                            stringResource(
+                                R.string.references_open_citation,
+                                index + 1,
+                            ),
+                        )
+                    }
                 }
             }
         }
         if (currentBook != null && onFeedback != null) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Useful connection?", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+                Text(
+                    stringResource(R.string.references_useful_connection),
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelMedium,
+                )
                 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                 val toggleShapes = IconButtonDefaults.toggleableShapes()
                 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -670,12 +690,12 @@ private fun RelatedPassage(
                     onClick = { onDismissResult(reference.id) },
                     modifier = Modifier.testTag("dismiss-${reference.id}"),
                 ) {
-                    Text("Hide")
+                    Text(stringResource(R.string.references_hide))
                 }
             }
             if (onInspect != null) {
                 TextButton(onClick = { onInspect(reference.id) }, modifier = Modifier.testTag("open-${reference.id}")) {
-                    Text("Details")
+                    Text(stringResource(R.string.references_details))
                 }
             }
             @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -684,7 +704,7 @@ private fun RelatedPassage(
                 shapes = ButtonDefaults.shapes(),
                 modifier = Modifier.testTag("readRelated-${reference.id}"),
             ) {
-                Text("Read Book")
+                Text(stringResource(R.string.references_read_book))
             }
         }
     }

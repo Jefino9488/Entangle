@@ -159,6 +159,22 @@
     <string name="common_on">on</string>
     <string name="common_off">off</string>
 
+    <!-- Reference panel -->
+    <string name="references_concepts_title">Concepts in this passage</string>
+    <string name="references_explore_concepts">Explore concepts</string>
+    <string name="references_save_relationship">Save a relationship</string>
+    <string name="references_back">Back to connections</string>
+    <string name="references_save_trail">Save trail (%1$d)</string>
+    <string name="references_stop">Stop</string>
+    <string name="references_retry">Retry</string>
+    <string name="references_no_supported_matches">No supported matches in %1$s.</string>
+    <string name="references_no_matches">No matches in %1$s.</string>
+    <string name="references_open_citation">Open citation [%1$d]</string>
+    <string name="references_useful_connection">Useful connection?</string>
+    <string name="references_hide">Hide</string>
+    <string name="references_details">Details</string>
+    <string name="references_read_book">Read Book</string>
+
     <!-- TTS settings -->
     <string name="tts_settings_title">Read aloud settings</string>
     <string name="tts_reading_style">Reading style</string>
