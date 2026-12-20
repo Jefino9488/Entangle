@@ -1,5 +1,19 @@
 # Entangle Changelog
 
+## [0.3.0] - 2026-12-20
+
+### Highlights
+- **Offline Natural Narration Engine (TTS)**: Added downloadable neural speech synthesis with **Phonon-31M** (`freya`, CPU default) and **Kokoro-82M** (Mali GPU accelerated, US & UK English voices including `am_adam` and `bf_emma`), alongside System TTS fallback, Media3 background playback notifications, and synchronized word highlighting.
+- **Continuous Audiobook Prosody & Locale Fixes**: Added voice-derived US/UK locale propagation across playback and previews, syntax-aware Kokoro clause planning, sustained speech boundary trimming (`0.512` aggregate GPU RTF on corpus checks), and pitch-preserving `0.8x–2.0x` playback speed scaling.
+- **Discover, QuickNovel & Reader Polish**: Added QuickNovel discovery providers, unified detail sheets, EPUB/DRM handling fixes, and refined Z-Library and bottom reader ergonomics.
+
+### Included APK Downloads
+- `entangle-0.3.0-arm64-v8a.apk` — Compact split ARM64 release APK (recommended for modern ARM64 phones).
+- `entangle-0.3.0-universal.apk` — Universal release APK (`arm64-v8a` + `x86_64`, installs across ARM64 phones and x86_64 tablets/emulators).
+- `entangle-0.3.0-debug.apk` — Universal debug APK (`arm64-v8a` + `x86_64`) with Privacy & Diagnostics telemetry enabled by default for evaluation.
+
+---
+
 ## [0.2.3] - 2026-12-14
 
 ### Highlights
