@@ -89,6 +89,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.entangle.app.R
 import dev.entangle.app.domain.ReaderAnnotation
 import dev.entangle.app.domain.ReadingSettings
 import dev.entangle.app.ui.EntangleConnectedToggleGroup
@@ -751,13 +752,13 @@ internal fun BoxScope.EpubFloatingSelectionPill(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    TextButton(onClick = { onCopy(current.text) }) { Text("Copy") }
-                    TextButton(onClick = { showColors = !showColors }) { Text("Quote") }
-                    TextButton(onClick = { onNote(current.text) }) { Text("Note") }
-                    TextButton(onClick = { onDictionary(current.text) }) { Text("Dictionary") }
-                    TextButton(onClick = { onSpeak(current.text) }) { Text("Speak") }
+                    TextButton(onClick = { onCopy(current.text) }) { Text(stringResource(R.string.reader_selection_copy)) }
+                    TextButton(onClick = { showColors = !showColors }) { Text(stringResource(R.string.reader_selection_quote)) }
+                    TextButton(onClick = { onNote(current.text) }) { Text(stringResource(R.string.reader_selection_note)) }
+                    TextButton(onClick = { onDictionary(current.text) }) { Text(stringResource(R.string.reader_selection_dictionary)) }
+                    TextButton(onClick = { onSpeak(current.text) }) { Text(stringResource(R.string.reader_selection_speak)) }
                     if (canFindLinks) {
-                        TextButton(onClick = { onConnections(current.text) }) { Text("Links") }
+                        TextButton(onClick = { onConnections(current.text) }) { Text(stringResource(R.string.reader_selection_links)) }
                     }
                 }
                 if (showColors) {
@@ -768,7 +769,11 @@ internal fun BoxScope.EpubFloatingSelectionPill(
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("Highlight:", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            stringResource(R.string.reader_highlight),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                         listOf(
                             "#FFF2AB" to Color(0xFFF3D250),
                             "#C7EDCF" to Color(0xFF81C784),
@@ -818,13 +823,17 @@ internal fun ReaderAppearanceCardSheet(
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Reading appearance", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                TextButton(onClick = onDismiss) { Text("Done") }
+                Text(stringResource(R.string.reader_appearance_title), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_done)) }
             }
 
             // Color Mode swatches (uncongested clean row)
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("COLOR MODE", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    stringResource(R.string.reader_color_mode),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 Row(
                     Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -880,7 +889,11 @@ internal fun ReaderAppearanceCardSheet(
 
             if (isEpubFormatted) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("PAGE FLIPPING", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        stringResource(R.string.reader_page_flipping),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     EntangleConnectedToggleGroup(
                         items = listOf("horizontal" to "Horizontal", "vertical" to "Vertical"),
                         selected = { (mode, _) -> settings.epubScrollMode == mode },
@@ -893,7 +906,11 @@ internal fun ReaderAppearanceCardSheet(
 
             if (canTogglePdfMode) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("DOCUMENT VIEW", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        stringResource(R.string.reader_document_view),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     EntangleConnectedToggleGroup(
                         items = listOf(true to "Original PDF", false to "Reflowed text"),
                         selected = { (orig, _) -> showOriginalPdf == orig },
@@ -906,7 +923,11 @@ internal fun ReaderAppearanceCardSheet(
 
             if (!isPdf || !showOriginalPdf) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("FONT FACE", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        stringResource(R.string.reader_font_face),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     Row(
                         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -997,7 +1018,11 @@ internal fun ReaderAppearanceCardSheet(
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("TEXT ALIGN", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        stringResource(R.string.reader_text_align),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     EntangleConnectedToggleGroup(
                         items = listOf("original" to "Original", "justify" to "Justify", "left" to "Left"),
                         selected = { (mode, _) -> settings.textAlign == mode },
@@ -1015,7 +1040,11 @@ internal fun ReaderAppearanceCardSheet(
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("PAGE MARGINS", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        stringResource(R.string.reader_page_margins),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     EntangleConnectedToggleGroup(
                         items = listOf("compact" to "Compact", "standard" to "Standard", "wide" to "Wide"),
                         selected = { (mode, _) -> settings.pageMargins == mode },
@@ -1028,7 +1057,7 @@ internal fun ReaderAppearanceCardSheet(
                 if (isEpubFormatted) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("Two pages in landscape", style = MaterialTheme.typography.bodyMedium)
+                            Text(stringResource(R.string.reader_two_pages_landscape), style = MaterialTheme.typography.bodyMedium)
                             Text(
                                 "Show a two-column spread on wide screens",
                                 style = MaterialTheme.typography.labelSmall,
@@ -1045,13 +1074,13 @@ internal fun ReaderAppearanceCardSheet(
 
             if (isPdf && showOriginalPdf) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Paper fold animation", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    Text(stringResource(R.string.reader_paper_fold), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                     Switch(checked = settings.pageFold, onCheckedChange = { onUpdateSettings(settings.copy(pageFold = it)) })
                 }
                 if (isDarkTheme) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("Dark PDF pages", style = MaterialTheme.typography.bodyMedium)
+                            Text(stringResource(R.string.reader_dark_pdf_pages), style = MaterialTheme.typography.bodyMedium)
                             Text(
                                 "Invert bright white PDFs in dark mode",
                                 style = MaterialTheme.typography.labelSmall,
@@ -1075,7 +1104,7 @@ internal fun ReaderAppearanceCardSheet(
                 },
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("General settings")
+                Text(stringResource(R.string.reader_general_settings))
             }
             Spacer(Modifier.height(6.dp))
         }
@@ -1151,7 +1180,7 @@ internal fun HighlightNoteSheet(
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Color", style = MaterialTheme.typography.labelLarge)
+                Text(stringResource(R.string.reader_color), style = MaterialTheme.typography.labelLarge)
                 listOf(
                     "#FFF2AB" to Color(0xFFF3D250),
                     "#C7EDCF" to Color(0xFF81C784),
@@ -1178,7 +1207,7 @@ internal fun HighlightNoteSheet(
             OutlinedTextField(
                 value = noteText,
                 onValueChange = { noteText = it },
-                label = { Text("Note (optional)") },
+                label = { Text(stringResource(R.string.reader_note_optional)) },
                 minLines = 2,
                 maxLines = 5,
                 modifier = Modifier.fillMaxWidth(),
@@ -1192,11 +1221,11 @@ internal fun HighlightNoteSheet(
                     OutlinedButton(
                         onClick = onDelete,
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                    ) { Text("Delete") }
+                    ) { Text(stringResource(R.string.action_delete)) }
                 }
                 Spacer(Modifier.weight(1f))
-                TextButton(onClick = onDismiss) { Text("Cancel") }
-                Button(onClick = { onSave(noteText.trim(), color) }) { Text("Save") }
+                TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
+                Button(onClick = { onSave(noteText.trim(), color) }) { Text(stringResource(R.string.action_save)) }
             }
         }
     }

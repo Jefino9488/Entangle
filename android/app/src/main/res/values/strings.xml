@@ -159,6 +159,28 @@
     <string name="common_on">on</string>
     <string name="common_off">off</string>
 
+    <!-- Reader overlays -->
+    <string name="reader_selection_copy">Copy</string>
+    <string name="reader_selection_quote">Quote</string>
+    <string name="reader_selection_note">Note</string>
+    <string name="reader_selection_dictionary">Dictionary</string>
+    <string name="reader_selection_speak">Speak</string>
+    <string name="reader_selection_links">Links</string>
+    <string name="reader_highlight">Highlight:</string>
+    <string name="reader_appearance_title">Reading appearance</string>
+    <string name="reader_color_mode">COLOR MODE</string>
+    <string name="reader_page_flipping">PAGE FLIPPING</string>
+    <string name="reader_document_view">DOCUMENT VIEW</string>
+    <string name="reader_font_face">FONT FACE</string>
+    <string name="reader_text_align">TEXT ALIGN</string>
+    <string name="reader_page_margins">PAGE MARGINS</string>
+    <string name="reader_two_pages_landscape">Two pages in landscape</string>
+    <string name="reader_paper_fold">Paper fold animation</string>
+    <string name="reader_dark_pdf_pages">Dark PDF pages</string>
+    <string name="reader_color">Color</string>
+    <string name="reader_note_optional">Note (optional)</string>
+    <string name="action_save">Save</string>
+
     <!-- Reader workspace -->
     <string name="reader_empty_title">Find your next page</string>
     <string name="reader_add_books">Add books from Home</string>
