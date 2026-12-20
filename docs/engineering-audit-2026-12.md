@@ -153,7 +153,7 @@ Run on 2026-12-21 with JDK 17 and Rust 1.96.1:
 | `./gradlew :app:compileDebugKotlin :app:ktlintCheck :app:testDebugUnitTest` | pass: 137 unit tests, 0 failed |
 | `./gradlew :app:lintDebug` | pass: 0 errors, 70 warnings, 0 hints (was 74 warnings + 5 hints) |
 | `./gradlew :app:compileDebugAndroidTestKotlin` | pass |
-| `./gradlew :app:compileDebugAndroidTestKotlin :app:checkReleaseApkSize -PrustAbis=arm64-v8a` | pass: androidTest sources compile; arm64 release APK 91,652,410 bytes (< 100 MB) |
+| `./gradlew :app:compileDebugAndroidTestKotlin :app:checkReleaseApkSize -PrustAbis=arm64-v8a` | pass: androidTest sources compile; arm64 release APK 91,726,802 bytes (< 100 MB) |
 | `python3 -m unittest discover -s docs/benchmarks` | pass |
 | Instrumented `HomeAndReaderUiTest` | **blocked**, not failed: the connected Gradle run started 3 tests and was terminated at 0/3; a direct `am instrument` run reported `Process crashed` after the phone's user swiped the app out of recents (`ProcessSceneCleaner: SwipeUpClean: kill procName=dev.entangle.app`); a retry hung because the device was asleep with the keyguard showing (`mWakefulness=Asleep`, `isKeyguardShowing=true`) and the shell cannot inject input (`SecurityException: INJECT_EVENTS`). The device must be unlocked by its owner to rerun. |
 
