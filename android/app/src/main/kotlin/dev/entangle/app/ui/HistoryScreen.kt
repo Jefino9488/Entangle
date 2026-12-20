@@ -23,9 +23,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.entangle.app.R
 import dev.entangle.app.domain.LibraryDocument
 import java.time.Instant
 import java.time.ZoneId
@@ -46,11 +48,16 @@ internal fun HistoryScreen(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp + bottomBarClearance),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item { Text("Reading history", style = MaterialTheme.typography.headlineLarge.copy(fontFamily = FontFamily.Serif)) }
+        item {
+            Text(
+                stringResource(R.string.history_title),
+                style = MaterialTheme.typography.headlineLarge.copy(fontFamily = FontFamily.Serif),
+            )
+        }
         if (books.isEmpty()) {
             item {
-                Text("Books you open will appear here with your last reading position.")
-                TextButton(onClick = onLibrary) { Text("Open library") }
+                Text(stringResource(R.string.history_empty_hint))
+                TextButton(onClick = onLibrary) { Text(stringResource(R.string.history_open_library)) }
             }
         }
         items(books, key = { it.id }) { book ->
@@ -77,10 +84,18 @@ internal fun HistoryScreen(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        val position = if (book.mediaType == "application/pdf") "Page" else "Passage"
+                        val position =
+                            stringResource(
+                                if (book.mediaType == "application/pdf") {
+                                    R.string.history_position_page
+                                } else {
+                                    R.string.history_position_passage
+                                },
+                                book.pageIndex + 1,
+                            )
                         val whenRead = runCatching { dates.format(Instant.parse(book.lastReadAt)) }.getOrNull()
                         Text(
-                            listOfNotNull("$position ${book.pageIndex + 1}", whenRead).joinToString(" · "),
+                            listOfNotNull(position, whenRead).joinToString(" · "),
                             style = EntangleMonoTextStyle,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

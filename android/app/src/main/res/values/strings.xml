@@ -7,4 +7,11 @@
     <string name="nav_discover">Discover</string>
     <string name="nav_history">History</string>
     <string name="nav_settings">Settings</string>
+
+    <!-- Reading history -->
+    <string name="history_title">Reading history</string>
+    <string name="history_empty_hint">Books you open will appear here with your last reading position.</string>
+    <string name="history_open_library">Open library</string>
+    <string name="history_position_page">Page %1$d</string>
+    <string name="history_position_passage">Passage %1$d</string>
 </resources>
