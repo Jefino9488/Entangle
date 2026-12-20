@@ -162,7 +162,7 @@
     <!-- Knowledge graph -->
     <string name="knowledge_search_concepts">Search concepts</string>
     <string name="knowledge_import_hint">Import and index a book to explore its concepts.</string>
-    <string name="knowledge_connected_concepts">%1$d connected concepts</string>
+    <string name="knowledge_connected_concepts">Connected concepts: %1$d</string>
     <string name="knowledge_no_matches">No indexed concepts match this search.</string>
     <string name="knowledge_linked_concepts">Linked concepts · %1$s</string>
     <string name="knowledge_connections">Connections</string>
