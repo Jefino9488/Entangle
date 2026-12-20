@@ -159,6 +159,24 @@
     <string name="common_on">on</string>
     <string name="common_off">off</string>
 
+    <!-- Library / Home -->
+    <string name="home_new_collection">New collection</string>
+    <string name="home_collection_name">Collection name</string>
+    <string name="action_create">Create</string>
+    <string name="home_remove_collection">Remove %1$s?</string>
+    <string name="home_collection_label">Collection</string>
+    <string name="home_retry_indexing">Retry indexing</string>
+    <string name="home_index_graph">Index for Knowledge Graph</string>
+    <string name="home_upload_original">Upload original to Google Drive</string>
+    <string name="home_offload_local">Offload local file (keep index)</string>
+    <string name="home_download_original">Download original for offline reading</string>
+    <string name="home_keep_book">Keep book</string>
+    <string name="home_confirm_remove">Confirm remove</string>
+    <string name="home_read_book">Read book</string>
+    <string name="home_import_device">Import from this device</string>
+    <string name="home_add_drive">Add from Google Drive</string>
+    <string name="home_new_collection_action">+ New collection</string>
+
     <!-- Selection actions and Discover -->
     <string name="reader_highlight_selection">Highlight</string>
     <string name="reader_add_note">Add note</string>

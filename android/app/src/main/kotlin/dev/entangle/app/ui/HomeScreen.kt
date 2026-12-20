@@ -100,6 +100,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -200,16 +201,19 @@ internal fun HomeScreen(
                 Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text("New collection", style = MaterialTheme.typography.titleLarge.copy(fontFamily = FontFamily.Serif))
+                Text(
+                    stringResource(R.string.home_new_collection),
+                    style = MaterialTheme.typography.titleLarge.copy(fontFamily = FontFamily.Serif),
+                )
                 OutlinedTextField(
                     categoryName,
                     { categoryName = it.take(80) },
-                    label = { Text("Collection name") },
+                    label = { Text(stringResource(R.string.home_collection_name)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("categoryName"),
                 )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = { createCollectionSheet = false }) { Text("Cancel") }
+                    TextButton(onClick = { createCollectionSheet = false }) { Text(stringResource(R.string.action_cancel)) }
                     @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                     Button(
                         onClick = {
@@ -220,7 +224,7 @@ internal fun HomeScreen(
                         },
                         shapes = ButtonDefaults.shapes(),
                         enabled = categoryName.isNotBlank(),
-                    ) { Text("Create") }
+                    ) { Text(stringResource(R.string.action_create)) }
                 }
             }
         }
@@ -235,14 +239,14 @@ internal fun HomeScreen(
                 Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text("Remove ${removingCollection.name}?", style = MaterialTheme.typography.titleLarge)
+                Text(stringResource(R.string.home_remove_collection, removingCollection.name), style = MaterialTheme.typography.titleLarge)
                 Text(
                     "Books inside this collection will stay in your library as uncategorized.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = { removingCollectionId = null }) { Text("Cancel") }
+                    TextButton(onClick = { removingCollectionId = null }) { Text(stringResource(R.string.action_cancel)) }
                     @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                     Button(
                         shapes = ButtonDefaults.shapes(),
@@ -252,7 +256,7 @@ internal fun HomeScreen(
                             viewModel.removeCategory(removingCollection.id)
                             removingCollectionId = null
                         },
-                    ) { Text("Remove") }
+                    ) { Text(stringResource(R.string.action_remove)) }
                 }
             }
         }
@@ -317,7 +321,11 @@ internal fun HomeScreen(
                     }
                 }
                 HorizontalDivider()
-                Text("Collection", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                Text(
+                    stringResource(R.string.home_collection_label),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     item {
                         EntangleExpressiveFilterPill(
@@ -362,7 +370,7 @@ internal fun HomeScreen(
                         },
                         shapes = sheetShapes,
                         modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Retry indexing") }
+                    ) { Text(stringResource(R.string.home_retry_indexing)) }
                 } else if (holdBook.ingestionState in setOf("pending", "extracting", "indexing", "paused")) {
                     @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                     OutlinedButton(
@@ -389,7 +397,7 @@ internal fun HomeScreen(
                         shapes = sheetShapes,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Index for Knowledge Graph")
+                        Text(stringResource(R.string.home_index_graph))
                     }
                 }
                 if (holdBook.isLegacyCloudSource) {
@@ -415,7 +423,7 @@ internal fun HomeScreen(
                         enabled = !state.cloudBusy,
                         modifier = Modifier.fillMaxWidth().testTag("uploadBookToCloudButton"),
                     ) {
-                        Text("Upload original to Google Drive")
+                        Text(stringResource(R.string.home_upload_original))
                     }
                 } else if (holdBook.isAvailableRemotely && holdBook.cachedLocally && holdBook.isIndexed) {
                     @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -429,7 +437,7 @@ internal fun HomeScreen(
                         enabled = !state.cloudBusy,
                         modifier = Modifier.fillMaxWidth().testTag("offloadLocalBookButton"),
                     ) {
-                        Text("Offload local file (keep index)")
+                        Text(stringResource(R.string.home_offload_local))
                     }
                 } else if (holdBook.isAvailableRemotely && !holdBook.cachedLocally) {
                     @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -443,7 +451,7 @@ internal fun HomeScreen(
                         enabled = !state.cloudBusy,
                         modifier = Modifier.fillMaxWidth().testTag("downloadRemoteBookButton"),
                     ) {
-                        Text("Download original for offline reading")
+                        Text(stringResource(R.string.home_download_original))
                     }
                 }
                 if (holdBook.isAvailableRemotely && holdBook.cachedLocally && holdBook.isIndexed) {
@@ -463,7 +471,7 @@ internal fun HomeScreen(
                             onClick = { confirmRemoveInSheet = false },
                             shapes = sheetShapes,
                             modifier = Modifier.weight(1f),
-                        ) { Text("Keep book") }
+                        ) { Text(stringResource(R.string.home_keep_book)) }
                         @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                         Button(
                             shapes = sheetShapes,
@@ -474,7 +482,7 @@ internal fun HomeScreen(
                                 holdBookId = null
                             },
                             modifier = Modifier.weight(1f),
-                        ) { Text("Confirm remove") }
+                        ) { Text(stringResource(R.string.home_confirm_remove)) }
                     }
                 } else {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -483,7 +491,7 @@ internal fun HomeScreen(
                             onClick = { confirmRemoveInSheet = true },
                             shapes = sheetShapes,
                             modifier = Modifier.weight(1f),
-                        ) { Text("Remove") }
+                        ) { Text(stringResource(R.string.action_remove)) }
                         @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                         Button(
                             shapes = sheetShapes,
@@ -493,7 +501,7 @@ internal fun HomeScreen(
                                 onOpen(holdBook)
                             },
                             modifier = Modifier.weight(1f),
-                        ) { Text("Read book") }
+                        ) { Text(stringResource(R.string.home_read_book)) }
                     }
                 }
             }
@@ -816,12 +824,12 @@ internal fun HomeScreen(
                                                     Button(
                                                         onClick = onImport,
                                                         shapes = ButtonDefaults.shapes(),
-                                                    ) { Text("Import from this device") }
+                                                    ) { Text(stringResource(R.string.home_import_device)) }
                                                     @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                                                     OutlinedButton(
                                                         onClick = openDrive,
                                                         shapes = ButtonDefaults.shapes(),
-                                                    ) { Text("Add from Google Drive") }
+                                                    ) { Text(stringResource(R.string.home_add_drive)) }
                                                 }
                                             }
                                         }
@@ -941,7 +949,7 @@ internal fun HomeScreen(
                                     TextButton(
                                         onClick = { createCollectionSheet = true },
                                         modifier = Modifier.testTag("createCategory"),
-                                    ) { Text("+ New collection") }
+                                    ) { Text(stringResource(R.string.home_new_collection_action)) }
                                 }
                             }
                             if (uncategorizedBooks.isNotEmpty() || state.organizingLibrary) {
