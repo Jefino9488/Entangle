@@ -605,6 +605,7 @@ fn graph_cleanup_uses_indexes_and_upgrades_existing_reader_libraries() {
     old.execute_batch(include_str!("schema.sql")).unwrap();
     old.execute_batch(include_str!("migration_v2.sql")).unwrap();
     old.execute_batch(include_str!("migration_v3.sql")).unwrap();
+    old.execute_batch("PRAGMA user_version=3;").unwrap();
     old.execute(
         "INSERT INTO categories(id,name) VALUES ('medicine','Medicine')",
         [],
@@ -913,6 +914,7 @@ fn migration_v5_to_v6_preserves_existing_graph_and_populates_defaults() {
     old.execute_batch(include_str!("migration_v3.sql")).unwrap();
     old.execute_batch(include_str!("migration_v4.sql")).unwrap();
     old.execute_batch(include_str!("migration_v5.sql")).unwrap();
+    old.execute_batch("PRAGMA user_version=5;").unwrap();
     old.execute_batch(
         "INSERT INTO documents(id,title,local_path,media_type,ingestion_state,indexed_passages) \
          VALUES ('doc1','Astronomy Notes','/fixtures/astro.txt','text/plain','ready',1); \
@@ -2616,6 +2618,7 @@ fn populated_schema_v9_gains_current_assertions_and_embeddings() {
     ] {
         legacy.execute_batch(schema).unwrap();
     }
+    legacy.execute_batch("PRAGMA user_version=9;").unwrap();
     legacy.execute_batch(
         "INSERT INTO documents(id,title,local_path,media_type,ingestion_state,indexed_passages)
          VALUES ('book','Prior import','old.txt','text/plain','ready',1);

@@ -77,4 +77,3 @@ CREATE TRIGGER IF NOT EXISTS concept_aliases_fts_ad AFTER DELETE ON concept_alia
     FROM concepts c WHERE c.id = old.concept_id;
 END;
 
-PRAGMA user_version = 16;

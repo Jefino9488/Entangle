@@ -30,4 +30,3 @@ CREATE TRIGGER concept_mentions_cnt_ad AFTER DELETE ON concept_mentions BEGIN
     UPDATE concepts SET mention_count = max(0, mention_count - 1) WHERE id = old.concept_id;
 END;
 
-PRAGMA user_version = 18;

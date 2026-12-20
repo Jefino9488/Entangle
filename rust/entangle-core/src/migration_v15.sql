@@ -15,4 +15,3 @@ CREATE TRIGGER IF NOT EXISTS semantic_vectors_rev_au AFTER UPDATE ON semantic_ve
     UPDATE semantic_index_state SET vectors_revision = vectors_revision + 1 WHERE singleton = 1;
 END;
 
-PRAGMA user_version = 15;

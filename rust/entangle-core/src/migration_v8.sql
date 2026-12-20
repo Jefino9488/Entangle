@@ -9,4 +9,3 @@ CREATE TABLE connection_feedback (
 CREATE INDEX connection_feedback_second ON connection_feedback(second_passage_id);
 ALTER TABLE passages ADD COLUMN assertions_indexed INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX passages_needing_assertions ON passages(id) WHERE assertions_indexed=0;
-PRAGMA user_version = 8;

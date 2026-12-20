@@ -26,4 +26,3 @@ WHEN old.text IS NOT new.text BEGIN
     DELETE FROM semantic_vectors WHERE passage_id = new.id;
 END;
 
-PRAGMA user_version = 12;

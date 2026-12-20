@@ -24,8 +24,8 @@ The lint report is the machine-readable baseline:
 
 ## Prioritised findings
 
-26 findings: 0 **S1**, 12 **S2**, 14 **S3**. Eighteen were addressed in this pass
-(fourteen fully, four partially); the rest are listed with a proposed solution and
+26 findings: 0 **S1**, 12 **S2**, 14 **S3**. Nineteen were addressed in this pass
+(fifteen fully, four partially); the rest are listed with a proposed solution and
 acceptance criteria. U-03 (small touch targets) was investigated and withdrawn:
 Material 3 `IconButton` applies `minimumInteractiveComponentSize()` after the
 caller modifier, so the 36-40 dp visuals still get 48 dp touch targets, which is
@@ -41,7 +41,7 @@ quality, **S3** maintainability or performance without immediate breakage.
 | ID | Sev | Location | Finding | Root cause | Proposed solution | Acceptance criteria |
 | --- | --- | --- | --- | --- | --- | --- |
 | A-01 | S2 | `core/EntangleViewModel.kt` (3,996 lines, ~200 functions) | One ViewModel owns library, reader, references, knowledge, assistant, TTS, Drive, telemetry and settings state. | Features were added to the existing state holder instead of separate holders. | Extract feature state holders/delegates behind the existing `AppState` facade, one feature per change. First slice: reading-time accounting moved to the tested `core/ReadingSessionClock` (**partially implemented**). | No source file above 800 lines; each holder has unit tests; no public ViewModel API break for Compose callers. |
-| A-02 | S2 | `rust/entangle-core/src/lib.rs` | Migration ladder was a hand-written `if version < N` chain, and each migration SQL file stamps `PRAGMA user_version` itself while the opener stamps it again. | Incremental migration history. | Single ordered `apply_migrations()` dispatch with data repairs beside their schema change (**partially implemented**); remaining: remove per-file `user_version` stamping and derive the current version from the registry. | All migration/upgrade tests pass; adding v19 touches one dispatch arm; no migration file writes `user_version`. |
+| A-02 | S2 | `rust/entangle-core/src/lib.rs` | Migration ladder was a hand-written `if version < N` chain, and each migration SQL file stamped `PRAGMA user_version` itself while the opener stamped it again. | Incremental migration history. | Single ordered `apply_migrations()` dispatch with data repairs beside their schema change, and one stamping site in the opener; tests now set the version they construct explicitly (**implemented**). | All migration/upgrade tests pass; adding v19 touches one dispatch arm; no migration file writes `user_version`. |
 | A-03 | S2 | `ui/EntangleApp.kt:357` | `LaunchedEffect(Unit) { delay(300); visitedTabs = Destination.entries.toSet() }` composes all four tabs (including the 1,821-line Home and 1,113-line Settings screens) 300 ms after launch. | Pre-warming to make first tab switch instant. | Compose tabs on demand (already done on navigation); if pre-warm is kept, gate it on idle and measure it. | Macrobenchmark shows lower startup compose/CPU with no regression in first-switch frame time. |
 | A-04 | S2 | `ui/EntangleApp.kt:191-199` | `visitedTabs` used `remember`, while `selectedTab` used `rememberSaveable`; after process death the two could disagree. | Mixed state-restoration choices. | `rememberSaveable` with a `listSaver` of destination names (**implemented**). | State restoration test after simulated process death. |
 | A-05 | S2 | `ui/EntangleTheme.kt` (was 403-442) | `EntangleFormatting` (filename cleanup and acronym casing) lived inside the theme file and hardcodes domain-specific prefixes and acronyms. | Utility accumulated where it was first needed. | Moved to `ui/EntangleFormatting.kt` (**implemented**); remaining: source prefix/acronym rules from configuration or the active domain profile. | Existing `EntangleFormattingTest` cases pass; theme file contains only theme concerns. |
@@ -108,7 +108,7 @@ quality, **S3** maintainability or performance without immediate breakage.
    `rust/entangle-core/src/passage_connections.rs`) with an invariant test.
 9. **Ordered migration dispatch** in `rust/entangle-core/src/lib.rs`: the
    `if version < N` ladder is now one `apply_migrations()` match, with schema
-   repairs next to their version.
+   repairs next to their version and a single `user_version` stamping site.
 10. **Heap-derived reader bitmap budget** (`data/ReaderMemoryBudget.kt`) shared
     by the manga page cache and bottom-reader preview cache, with unit tests.
 11. **Formatting utilities extracted** from `ui/EntangleTheme.kt` into
@@ -129,8 +129,7 @@ quality, **S3** maintainability or performance without immediate breakage.
 
 ## Not done (requires device, data or a larger staged change)
 
-- A-01, A-03, U-08, R-01, D-03, D-04, and the remaining halves of A-02, A-05
-  and U-02.
+- A-01, A-03, U-08, R-01, D-03, D-04, and the remaining halves of A-05 and U-02.
 - Macrobenchmarks, thermal/memory profiling and multi-window UI checks still need
   a benchmark harness; the connected-device instrumented suite can run, but no
   macrobenchmark module exists yet.
@@ -162,9 +161,9 @@ positive: the continuation is enqueued through `.fold(...).enqueue()`),
 
 ## Change report
 
-- **Completed and verified:** 14 findings fully (A-04, A-06, U-01, U-05, U-06,
-  U-07, U-09, C-01, C-02, C-03, R-02, R-03, D-01, D-02) and 4 partially (A-01,
-  A-02, A-05, U-02).
+- **Completed and verified:** 15 findings fully (A-02, A-04, A-06, U-01, U-05,
+  U-06, U-07, U-09, C-01, C-02, C-03, R-02, R-03, D-01, D-02) and 4 partially
+  (A-01, A-05, U-02).
 - **Remaining:** the findings listed above, in priority order A-01 (ViewModel
   split), U-02 (string resources), A-03/D-03 (startup measurement and baseline
   profile), R-01 (device-scaled SQLite cache).
