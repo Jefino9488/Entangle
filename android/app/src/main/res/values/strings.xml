@@ -369,6 +369,16 @@
     <string name="tts_download">Download</string>
     <string name="tts_verify">Verify</string>
 
+    <!-- TTS model notices -->
+    <string name="tts_preparing">Preparing %1$s…</string>
+    <string name="tts_verifying_checksum">Verifying checksum…</string>
+    <string name="tts_testing_runtime">Testing runtime compatibility…</string>
+    <string name="tts_installed_verified">%1$s installed and verified offline.</string>
+    <string name="tts_download_paused">Download paused — progress kept for resume.</string>
+    <string name="tts_testing_variant">Testing %1$s…</string>
+    <string name="tts_passed_verification">%1$s passed verification.</string>
+    <string name="tts_removed_variant">Removed %1$s.</string>
+
     <!-- OpenRouter settings -->
     <string name="openrouter_choose_model">Choose OpenRouter model</string>
     <string name="openrouter_search_models">Search models</string>
