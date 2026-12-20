@@ -101,6 +101,60 @@ data class SpeechVoice(
     val engineKind: SpeechEngineKind,
 )
 
+fun normalizeVoiceLocale(rawLocale: String?): String? {
+    val trimmed = rawLocale?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val parsed = Locale.forLanguageTag(trimmed.replace('_', '-'))
+    val language = parsed.language
+    if (language.isNullOrBlank() || language == "und") return trimmed
+    return if (parsed.country.isNotBlank()) {
+        "${language.lowercase(Locale.US)}-${parsed.country.uppercase(Locale.US)}"
+    } else {
+        language.lowercase(Locale.US)
+    }
+}
+
+fun inferLocaleForVoiceId(voiceId: String?): String? {
+    val normalized = voiceId?.trim()?.lowercase(Locale.US)?.takeIf { it.isNotEmpty() } ?: return null
+    if (normalized in PHONON_VOICE_IDS) return "en-US"
+    val prefix = normalized.substringBefore('_', missingDelimiterValue = "")
+    if (prefix.length < 2) return null
+    return when (prefix[0]) {
+        'a' -> "en-US"
+        'b' -> "en-GB"
+        'e' -> "es"
+        'f' -> "fr"
+        'h' -> "hi"
+        'i' -> "it"
+        'j' -> "ja"
+        'p' -> "pt-BR"
+        'z' -> "cmn"
+        else -> null
+    }
+}
+
+fun resolveVoiceLocale(
+    voiceId: String?,
+    availableVoices: List<SpeechVoice> = emptyList(),
+    requestedLocale: String? = null,
+    fallbackLocale: String = "en-US",
+): String {
+    if (!voiceId.isNullOrBlank()) {
+        val catalogLocale =
+            availableVoices
+                .firstOrNull { it.id.equals(voiceId, ignoreCase = true) }
+                ?.locale
+                ?.let(::normalizeVoiceLocale)
+        if (catalogLocale != null) return catalogLocale
+
+        inferLocaleForVoiceId(voiceId)?.let { return it }
+    }
+    return normalizeVoiceLocale(requestedLocale)
+        ?: normalizeVoiceLocale(fallbackLocale)
+        ?: "en-US"
+}
+
+private val PHONON_VOICE_IDS = setOf("freya", "claire", "lukas", "sofia", "lucas")
+
 data class SpokenWordTiming(
     val word: String,
     val passageId: String,
@@ -130,7 +184,7 @@ data class SynthesisRequest(
     val spokenText: String,
     val alignmentMapper: TextAlignmentMapper,
     val voiceId: String?,
-    val locale: String? = "en-US",
+    val locale: String? = null,
     val speakingRate: Float = 1.0f,
     val profile: NarrationProfile = NarrationProfile.NATURAL_READING,
     val leadSilenceMs: Long = 0L,

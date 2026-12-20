@@ -32,6 +32,7 @@ import dev.entangle.app.tts.TtsModelManager
 import dev.entangle.app.tts.TtsModelManagerState
 import dev.entangle.app.tts.TtsModelVariant
 import dev.entangle.app.tts.TtsPlaybackBridge
+import dev.entangle.app.tts.resolveVoiceLocale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -89,6 +90,7 @@ internal class EntangleTtsController internal constructor(
         val variant: TtsModelVariant?,
         val modelPath: String?,
         val voiceId: String?,
+        val voiceLocale: String,
         val voiceLabel: String,
         val displayLabel: String,
         val fallbackNotice: String? = null,
@@ -212,14 +214,33 @@ internal class EntangleTtsController internal constructor(
             val offset = snap.activeWordStartChar ?: resumeCharOffset
             start(currentPassages, currentIndex, offset, currentDocumentTitle)
         } else {
-            if (switchedOffCurrentNeural) {
-                releaseIdleNeuralResources(cancelPausedJob = snap.active)
+            if (snap.active) {
+                sessionToken++
+                playbackJob?.cancel()
+                playbackJob = null
+                pausedFlow.value = false
+                activePlan = null
+                audioSink.flushAndStop()
+                neuralEngine.cancel()
+                systemEngine.cancel()
             }
+            if (switchedOffCurrentNeural) {
+                releaseIdleNeuralResources(cancelPausedJob = false)
+            }
+            val updatedPlan = resolveEnginePlan()
             mutableState.update {
                 it.copy(
                     speed = newSettings.ttsSpeed,
                     narrationProfileId = newSettings.ttsNarrationProfile,
+                    activeEngineId = if (it.active) updatedPlan.engineKind.id else it.activeEngineId,
+                    activeEngineLabel = if (it.active) updatedPlan.displayLabel else it.activeEngineLabel,
+                    activeVoiceId = if (it.active) updatedPlan.voiceId else it.activeVoiceId,
+                    activeVoiceLabel = if (it.active) updatedPlan.voiceLabel else it.activeVoiceLabel,
+                    fallbackNotice = if (it.active) updatedPlan.fallbackNotice else it.fallbackNotice,
                 )
+            }
+            if (snap.active) {
+                publishMediaSnapshot()
             }
         }
     }
@@ -719,6 +740,7 @@ internal class EntangleTtsController internal constructor(
                                         spokenText = chunk.spokenText,
                                         alignmentMapper = chunk.mapper,
                                         voiceId = plan.voiceId,
+                                        locale = plan.voiceLocale,
                                         speakingRate = chunk.effectiveRate,
                                         profile = profile,
                                         leadSilenceMs = chunk.leadSilenceMs,
@@ -946,6 +968,7 @@ internal class EntangleTtsController internal constructor(
                             spokenText = chunk.spokenText,
                             alignmentMapper = chunk.mapper,
                             voiceId = plan.voiceId,
+                            locale = plan.voiceLocale,
                             speakingRate = chunk.effectiveRate,
                             profile = profile,
                         ),
@@ -1065,18 +1088,24 @@ internal class EntangleTtsController internal constructor(
             } else {
                 desiredVoice
             }
+        val voiceLocale =
+            resolveVoiceLocale(
+                voiceId = resolvedVoice,
+                availableVoices = installed?.availableVoices.orEmpty(),
+            )
         val voiceLabel =
             installed?.availableVoices?.firstOrNull { it.id == resolvedVoice }?.displayName
                 ?: NeuralSpeechEngine.formatVoiceName(
                     resolvedVoice,
                     "",
-                    if (resolvedVoice.startsWith("b", ignoreCase = true)) "en-GB" else "en-US",
+                    voiceLocale,
                 )
         return EnginePlan(
             engineKind = variant.engineKind,
             variant = variant,
             modelPath = modelPath,
             voiceId = resolvedVoice,
+            voiceLocale = voiceLocale,
             voiceLabel = voiceLabel,
             displayLabel = variant.engineKind.displayName,
             fallbackNotice = fallbackNotice,
@@ -1089,6 +1118,7 @@ internal class EntangleTtsController internal constructor(
             variant = null,
             modelPath = null,
             voiceId = null,
+            voiceLocale = "en-US",
             voiceLabel = "System Default",
             displayLabel = SpeechEngineKind.SYSTEM.displayName,
             fallbackNotice = notice,

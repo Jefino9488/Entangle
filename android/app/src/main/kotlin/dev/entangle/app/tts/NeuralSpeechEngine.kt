@@ -99,10 +99,11 @@ internal class NeuralSpeechEngine(
                 val voices =
                     runCatching {
                         created.listVoices().map { info ->
+                            val normalizedLocale = normalizeVoiceLocale(info.locale) ?: resolveVoiceLocale(info.voiceId)
                             SpeechVoice(
                                 id = info.voiceId,
-                                displayName = formatVoiceName(info.voiceId, info.displayName, info.locale),
-                                locale = info.locale,
+                                displayName = formatVoiceName(info.voiceId, info.displayName, normalizedLocale),
+                                locale = normalizedLocale,
                                 engineKind = variant.engineKind,
                             )
                         }
@@ -128,10 +129,11 @@ internal class NeuralSpeechEngine(
             current
                 .listVoices()
                 .map { info ->
+                    val normalizedLocale = normalizeVoiceLocale(info.locale) ?: resolveVoiceLocale(info.voiceId)
                     SpeechVoice(
                         id = info.voiceId,
-                        displayName = formatVoiceName(info.voiceId, info.displayName, info.locale),
-                        locale = info.locale,
+                        displayName = formatVoiceName(info.voiceId, info.displayName, normalizedLocale),
+                        locale = normalizedLocale,
                         engineKind = kind,
                     )
                 }.also { cachedVoices = it }
@@ -142,11 +144,7 @@ internal class NeuralSpeechEngine(
             withContext(nativeDispatcher) {
                 val current = engine ?: throw NeuralEngineUnavailableException("Neural speech engine is not loaded.")
                 val engineKind = activeConfig?.variant?.engineKind ?: SpeechEngineKind.PHONON_31M
-                val synthOptions =
-                    SynthesisOptions(
-                        voiceId = request.voiceId,
-                        locale = request.locale,
-                    )
+                val synthOptions = buildSynthesisOptions(request, cachedVoices)
                 var scaler: PitchPreservingSpeedScaler? = null
                 var scalerFlushed = false
                 var pendingOverlapTail: FloatArray? = null
@@ -314,6 +312,22 @@ internal class NeuralSpeechEngine(
         private const val KOKORO_CLOSING_CHARS = "\"'\u201D\u2019)]"
         private val NON_TERMINAL_DOT_WORDS =
             setOf("dr.", "mr.", "mrs.", "ms.", "prof.", "st.", "jr.", "sr.", "rev.", "vs.", "e.g.", "i.e.")
+
+        internal fun buildSynthesisOptions(
+            request: SynthesisRequest,
+            availableVoices: List<SpeechVoice>,
+        ): SynthesisOptions {
+            val resolvedLocale =
+                resolveVoiceLocale(
+                    voiceId = request.voiceId,
+                    availableVoices = availableVoices,
+                    requestedLocale = request.locale,
+                )
+            return SynthesisOptions(
+                voiceId = request.voiceId,
+                locale = resolvedLocale,
+            )
+        }
 
         private fun mapWord(
             wt: com.google.mediapipe.tasks.audio.texttospeech.WordTimestamp,

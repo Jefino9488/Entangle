@@ -18,6 +18,7 @@ import dev.entangle.app.tts.ContextualPronunciationResolver
 import dev.entangle.app.tts.EnginePronunciationAdapter
 import dev.entangle.app.tts.EntanglePlaybackService
 import dev.entangle.app.tts.ExceptionStore
+import dev.entangle.app.tts.InstalledTtsModel
 import dev.entangle.app.tts.NarrationProfile
 import dev.entangle.app.tts.NaturalTextNormalizer
 import dev.entangle.app.tts.NeuralSpeechEngine
@@ -33,6 +34,7 @@ import dev.entangle.app.tts.TextAlignmentMapper
 import dev.entangle.app.tts.TtsMediaControlHandler
 import dev.entangle.app.tts.TtsMediaSnapshot
 import dev.entangle.app.tts.TtsModelManager
+import dev.entangle.app.tts.TtsModelManagerState
 import dev.entangle.app.tts.TtsModelVariant
 import dev.entangle.app.tts.TtsPlaybackBridge
 import kotlinx.coroutines.CoroutineScope
@@ -494,6 +496,165 @@ class TtsRuntimeInstrumentedTest {
                 }
             } finally {
                 neural.shutdown()
+                TtsPlaybackBridge.update(TtsMediaSnapshot(active = false, playing = false))
+                ctx.stopService(serviceIntent)
+            }
+        }
+
+    @Test
+    fun kokoroControllerAndEnginePropagateUsAndUkLocalesAcrossVoiceSwitchesOnDevice() =
+        runBlocking {
+            val ctx = ApplicationProvider.getApplicationContext<Context>()
+            val manager = TtsModelManager(ctx)
+            val staged = File(ctx.cacheDir, "entangle_kokoro_gpu_test.litertlm")
+            val installedModel =
+                manager.readInstalledVariant(TtsModelVariant.KOKORO_82M_GPU)
+                    ?: staged
+                        .takeIf { it.isFile && it.length() > 1_000_000L }
+                        ?.let {
+                            InstalledTtsModel(
+                                variant = TtsModelVariant.KOKORO_82M_GPU,
+                                filePath = it.absolutePath,
+                                fileSizeBytes = it.length(),
+                                sha256Hex = TtsModelVariant.KOKORO_82M_GPU.sha256Hex,
+                                licenseName = TtsModelVariant.KOKORO_82M_GPU.licenseName,
+                                installedAtEpochMs = 0L,
+                                gpuVerified = true,
+                            )
+                        }
+            assumeTrue("Kokoro GPU model not installed or staged on device", installedModel != null)
+
+            val serviceIntent = Intent(ctx, EntanglePlaybackService::class.java)
+            val neural = NeuralSpeechEngine(ctx)
+            val system = SystemSpeechEngine(ctx)
+            val sampleText = "Small habits compound remarkably well over time."
+            val capturedVoiceSamples = mutableMapOf<String, Int>()
+            val sink =
+                object : StreamingAudioSink {
+                    override var onWordTimingCallback: ((SpokenWordTiming?) -> Unit)? = null
+                    override var onPassageActivatedCallback: ((String, Int) -> Unit)? = null
+                    override var onFocusPauseRequestedCallback: (() -> Unit)? = null
+
+                    override fun prepare(rateHz: Int): Boolean = true
+
+                    override fun markPassageStart(
+                        passageId: String,
+                        passageOrdinal: Int,
+                    ) = Unit
+
+                    override fun writeChunk(
+                        samples: FloatArray,
+                        sampleRateHz: Int,
+                        wordTimings: List<SpokenWordTiming>,
+                        streamAudioBaseSec: Float,
+                    ): Boolean {
+                        val voice = activeVoiceInSink ?: return true
+                        capturedVoiceSamples[voice] = (capturedVoiceSamples[voice] ?: 0) + samples.size
+                        return true
+                    }
+
+                    override fun writeSilence(durationMs: Long) = Unit
+
+                    override suspend fun awaitDrain(isCancelled: () -> Boolean) = Unit
+
+                    override fun pause() = Unit
+
+                    override fun resume() = Unit
+
+                    override fun flushAndStop() = Unit
+
+                    @Volatile
+                    var activeVoiceInSink: String? = null
+                }
+
+            val controller =
+                EntangleTtsController(
+                    modelStateProvider = {
+                        TtsModelManagerState(
+                            installedModels = mapOf(TtsModelVariant.KOKORO_82M_GPU to installedModel!!),
+                        )
+                    },
+                    neuralEngine = neural,
+                    systemEngine = system,
+                    audioSink = sink,
+                    prosodyPlanner = ProsodyPlanner(),
+                    thermalStatusProvider = { 0 },
+                    mediaSnapshotPublisher = {},
+                    idleUnloadDelayMs = 60_000L,
+                )
+            try {
+                TtsPlaybackBridge.update(
+                    TtsMediaSnapshot(
+                        active = true,
+                        playing = true,
+                        bookTitle = "A1 Locale Verify",
+                        passageLabel = "Passage 1",
+                        passageOrdinal = 0,
+                        totalPassages = 1,
+                        engineLabel = "Kokoro-82M",
+                    ),
+                )
+                ctx.startForegroundService(serviceIntent)
+
+                val voicesToVerify = listOf("am_adam", "bf_emma", "am_michael", "bm_fable", "am_adam")
+                for ((idx, voiceId) in voicesToVerify.withIndex()) {
+                    val runKey = "$idx-$voiceId"
+                    sink.activeVoiceInSink = runKey
+                    val passage =
+                        SourcePassage(
+                            id = "a1-$idx-$voiceId",
+                            documentId = "a1-doc",
+                            documentTitle = "A1 Verify",
+                            editionId = "",
+                            section = "Ch 1",
+                            pageNumber = 1,
+                            ordinal = 0,
+                            text = sampleText,
+                            startOffset = 0,
+                            endOffset = sampleText.length,
+                            extractionMethod = "test",
+                            processingVersion = "1",
+                        )
+                    controller.updateSettings(
+                        ReadingSettings(
+                            ttsEnginePreference = SpeechEngineKind.KOKORO_82M.id,
+                            ttsKokoroVoiceId = voiceId,
+                        ),
+                    )
+                    var observedVoiceId: String? = null
+                    var observedEngineId: String? = null
+                    var observedFallbackNotice: String? = null
+                    withTimeout(45_000L) {
+                        controller.start(listOf(passage), 0, documentTitle = "A1 Verify")
+                        observedVoiceId = controller.state.value.activeVoiceId
+                        observedEngineId = controller.state.value.activeEngineId
+                        observedFallbackNotice = controller.state.value.fallbackNotice
+                        while (controller.state.value.active) {
+                            val snap = controller.state.value
+                            if (snap.activeVoiceId != null) observedVoiceId = snap.activeVoiceId
+                            if (snap.activeEngineId.isNotEmpty()) observedEngineId = snap.activeEngineId
+                            if (snap.fallbackNotice != null) observedFallbackNotice = snap.fallbackNotice
+                            if (snap.error != null) break
+                            kotlinx.coroutines.delay(25L)
+                        }
+                    }
+                    assertNull(controller.state.value.error)
+                    assertNull("Unexpected fallback on $voiceId: $observedFallbackNotice", observedFallbackNotice)
+                    assertEquals(SpeechEngineKind.KOKORO_82M.id, observedEngineId)
+                    assertEquals(voiceId, observedVoiceId)
+                    assertTrue("Expected PCM output for $runKey", (capturedVoiceSamples[runKey] ?: 0) > 12_000)
+                }
+
+                // Also confirm direct NeuralSpeechEngine listVoices() normalized locales & synthesis for all 4 voices.
+                val listed = neural.listVoices()
+                assertEquals("en-US", listed.first { it.id == "am_adam" }.locale)
+                assertEquals("en-US", listed.first { it.id == "am_michael" }.locale)
+                assertEquals("en-GB", listed.first { it.id == "bf_emma" }.locale)
+                assertEquals("en-GB", listed.first { it.id == "bm_fable" }.locale)
+            } finally {
+                controller.shutdown()
+                neural.shutdown()
+                system.unload()
                 TtsPlaybackBridge.update(TtsMediaSnapshot(active = false, playing = false))
                 ctx.stopService(serviceIntent)
             }

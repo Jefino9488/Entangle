@@ -162,16 +162,26 @@ internal class MediaPipeTtsRuntimeProbe : TtsRuntimeProbe {
             val voices =
                 runCatching {
                     tts.listVoices().map { v ->
+                        val normalizedLocale = normalizeVoiceLocale(v.locale) ?: resolveVoiceLocale(v.voiceId)
                         SpeechVoice(
                             id = v.voiceId,
-                            displayName = NeuralSpeechEngine.formatVoiceName(v.voiceId, v.displayName, v.locale),
-                            locale = v.locale,
+                            displayName = NeuralSpeechEngine.formatVoiceName(v.voiceId, v.displayName, normalizedLocale),
+                            locale = normalizedLocale,
                             engineKind = variant.engineKind,
                         )
                     }
                 }.getOrDefault(emptyList())
             // Step 2: Short synthesis.
-            val result = tts.synthesize("Probe check.", SynthesisOptions(voiceId = variant.defaultVoiceId))
+            val probeLocale =
+                resolveVoiceLocale(
+                    voiceId = variant.defaultVoiceId,
+                    availableVoices = voices,
+                )
+            val result =
+                tts.synthesize(
+                    "Probe check.",
+                    SynthesisOptions(voiceId = variant.defaultVoiceId, locale = probeLocale),
+                )
             // Step 3: Valid finite, non-silent PCM output.
             val samples = result.samples
             if (samples.isEmpty()) {
@@ -678,7 +688,7 @@ internal class TtsModelManager internal constructor(
                 val obj = m.value
                 val id = extractJsonString(obj, "id").orEmpty()
                 val displayName = extractJsonString(obj, "displayName").orEmpty()
-                val locale = extractJsonString(obj, "locale") ?: "en-US"
+                val locale = resolveVoiceLocale(id, requestedLocale = extractJsonString(obj, "locale"))
                 SpeechVoice(id = id, displayName = displayName, locale = locale, engineKind = engineKind)
             }.filter { it.id.isNotEmpty() }
             .toList()

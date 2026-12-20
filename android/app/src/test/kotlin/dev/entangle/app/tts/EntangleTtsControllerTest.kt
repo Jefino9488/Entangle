@@ -25,6 +25,7 @@ class EntangleTtsControllerTest {
     ) : SpeechEngine {
         val initializedVariants = mutableListOf<TtsModelVariant>()
         val spokenTexts = mutableListOf<String>()
+        val spokenRequests = mutableListOf<SynthesisRequest>()
         var unloadCount = 0
 
         override var kind: SpeechEngineKind = SpeechEngineKind.PHONON_31M
@@ -47,6 +48,7 @@ class EntangleTtsControllerTest {
         override fun synthesizeStream(request: SynthesisRequest): Flow<SynthesizedAudioChunk> =
             flow {
                 spokenTexts += request.spokenText
+                spokenRequests += request
                 val word = request.spokenText.substringBefore(' ').ifBlank { request.spokenText }
                 val timing =
                     request.alignmentMapper.mapWordTimestamp(
@@ -636,4 +638,143 @@ class EntangleTtsControllerTest {
                 controller.shutdown()
             }
         }
+
+    @Test
+    fun kokoroLocalePropagatesForUsAndUkVoicesAndUpdatesCleanlyAcrossVoiceSwitches() =
+        runBlocking {
+            val neural = FakeNeuralEngine()
+            val system = FakeDirectSystemEngine()
+            val sink = FakeAudioSink()
+            val modelState =
+                TtsModelManagerState(
+                    installedModels =
+                        mapOf(
+                            TtsModelVariant.KOKORO_82M_GPU to
+                                installed(TtsModelVariant.KOKORO_82M_GPU).copy(
+                                    availableVoices =
+                                        listOf(
+                                            SpeechVoice("am_adam", "Adam (US)", "en-us", SpeechEngineKind.KOKORO_82M),
+                                            SpeechVoice("am_michael", "Michael (US)", "en-US", SpeechEngineKind.KOKORO_82M),
+                                            SpeechVoice("bf_emma", "Emma (UK)", "en-gb", SpeechEngineKind.KOKORO_82M),
+                                            SpeechVoice("bm_fable", "Fable (UK)", "en-GB", SpeechEngineKind.KOKORO_82M),
+                                        ),
+                                ),
+                        ),
+                )
+            val controller =
+                EntangleTtsController(
+                    modelStateProvider = { modelState },
+                    neuralEngine = neural,
+                    systemEngine = system,
+                    audioSink = sink,
+                    prosodyPlanner = ProsodyPlanner(),
+                    thermalStatusProvider = { 0 },
+                    mediaSnapshotPublisher = {},
+                    scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
+                    idleUnloadDelayMs = 10_000L,
+                )
+            val passage = listOf(samplePassages().first())
+
+            suspend fun synthesizeAndCapture(voiceId: String): Pair<String?, String?> {
+                neural.spokenRequests.clear()
+                controller.updateSettings(
+                    ReadingSettings(
+                        ttsEnginePreference = SpeechEngineKind.KOKORO_82M.id,
+                        ttsKokoroVoiceId = voiceId,
+                    ),
+                )
+                controller.start(passage, 0, documentTitle = "Test Book")
+                repeat(40) {
+                    if (neural.spokenRequests.isNotEmpty() && !controller.state.value.active) return@repeat
+                    delay(20L)
+                }
+                val req = neural.spokenRequests.last()
+                return req.voiceId to req.locale
+            }
+
+            try {
+                // Verify each required voice propagates its canonical locale cleanly.
+                assertEquals("am_adam" to "en-US", synthesizeAndCapture("am_adam"))
+                assertEquals("bf_emma" to "en-GB", synthesizeAndCapture("bf_emma"))
+                assertEquals("am_michael" to "en-US", synthesizeAndCapture("am_michael"))
+                assertEquals("bm_fable" to "en-GB", synthesizeAndCapture("bm_fable"))
+                assertEquals("am_adam" to "en-US", synthesizeAndCapture("am_adam"))
+
+                // Also verify live voice switch while playing does not retain prior voice's locale.
+                sink.drainGate = CompletableDeferred()
+                neural.spokenRequests.clear()
+                controller.updateSettings(
+                    ReadingSettings(
+                        ttsEnginePreference = SpeechEngineKind.KOKORO_82M.id,
+                        ttsKokoroVoiceId = "bf_emma",
+                    ),
+                )
+                controller.start(samplePassages(), 0, documentTitle = "Test Book")
+                repeat(30) {
+                    if (neural.spokenRequests.isNotEmpty()) return@repeat
+                    delay(20L)
+                }
+                assertEquals("bf_emma" to "en-GB", neural.spokenRequests.last().let { it.voiceId to it.locale })
+
+                // Pause playback, switch voice from bf_emma (en-GB) to am_adam (en-US), then resume.
+                controller.togglePlayPause()
+                assertFalse(controller.state.value.playing)
+                neural.spokenRequests.clear()
+                controller.updateSettings(
+                    ReadingSettings(
+                        ttsEnginePreference = SpeechEngineKind.KOKORO_82M.id,
+                        ttsKokoroVoiceId = "am_adam",
+                    ),
+                )
+                assertEquals("am_adam", controller.state.value.activeVoiceId)
+                controller.togglePlayPause()
+                repeat(30) {
+                    if (neural.spokenRequests.isNotEmpty()) return@repeat
+                    delay(20L)
+                }
+                assertEquals("am_adam" to "en-US", neural.spokenRequests.last().let { it.voiceId to it.locale })
+            } finally {
+                sink.drainGate?.complete(Unit)
+                controller.shutdown()
+            }
+        }
+
+    @Test
+    fun neuralEngineBuildSynthesisOptionsDerivesLocaleFromCatalogAndVoicePrefixWithoutStaleState() {
+        val catalog =
+            listOf(
+                SpeechVoice("am_adam", "Adam (US)", "en-us", SpeechEngineKind.KOKORO_82M),
+                SpeechVoice("am_michael", "Michael (US)", "en-US", SpeechEngineKind.KOKORO_82M),
+                SpeechVoice("bf_emma", "Emma (UK)", "en-gb", SpeechEngineKind.KOKORO_82M),
+                SpeechVoice("bm_fable", "Fable (UK)", "en-GB", SpeechEngineKind.KOKORO_82M),
+            )
+        val mapper = TextAlignmentMapper.identity("Hello world.")
+
+        fun opts(
+            voiceId: String,
+            staleLocale: String? = null,
+            voices: List<SpeechVoice> = catalog,
+        ) = NeuralSpeechEngine.buildSynthesisOptions(
+            SynthesisRequest(
+                passageId = "p1",
+                rawText = "Hello world.",
+                spokenText = "Hello world.",
+                alignmentMapper = mapper,
+                voiceId = voiceId,
+                locale = staleLocale,
+            ),
+            availableVoices = voices,
+        )
+
+        assertEquals("en-US", opts("am_adam").locale)
+        assertEquals("en-US", opts("am_michael").locale)
+        assertEquals("en-GB", opts("bf_emma").locale)
+        assertEquals("en-GB", opts("bm_fable").locale)
+        // Stale US locale passed on UK voice (and vice-versa) must not leak into SynthesisOptions.
+        assertEquals("en-GB", opts("bf_emma", staleLocale = "en-US").locale)
+        assertEquals("en-US", opts("am_adam", staleLocale = "en-GB").locale)
+        // Even with empty catalog fallback, prefix resolution handles UK/US cleanly.
+        assertEquals("en-GB", opts("bm_fable", voices = emptyList()).locale)
+        assertEquals("en-US", opts("am_adam", voices = emptyList()).locale)
+    }
 }

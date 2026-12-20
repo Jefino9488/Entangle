@@ -139,6 +139,10 @@ internal class SystemSpeechEngine(
             runCatching {
                 engine.voices?.firstOrNull { it.name == id }?.let { engine.voice = it }
             }
+        } ?: run {
+            normalizeVoiceLocale(request.locale)?.let { tag ->
+                runCatching { engine.language = Locale.forLanguageTag(tag) }
+            }
         }
         val rc = engine.speak(request.spokenText, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
         if (rc != TextToSpeech.SUCCESS) {
