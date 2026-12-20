@@ -329,7 +329,7 @@ internal fun ReaderCarouselPeekCards(
             ) {
                 Image(
                     bitmap = centerBitmap.asImageBitmap(),
-                    contentDescription = "Page ${currentPage + 1}",
+                    contentDescription = stringResource(R.string.cd_page, currentPage + 1),
                     contentScale = ContentScale.Fit,
                     colorFilter = pdfColorFilter,
                     modifier = Modifier.fillMaxSize(),
@@ -384,7 +384,7 @@ private fun CarouselSideCard(
         if (bitmap != null) {
             Image(
                 bitmap = bitmap.asImageBitmap(),
-                contentDescription = "Page $pageNum preview",
+                contentDescription = stringResource(R.string.cd_page_preview, pageNum),
                 contentScale = ContentScale.Fit,
                 colorFilter = pdfColorFilter,
                 modifier = Modifier.fillMaxSize(),
@@ -446,7 +446,7 @@ internal fun ReaderOverviewTopBar(
                 onClick = onBack,
                 modifier = Modifier.size(40.dp),
             ) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.cd_back))
             }
             TextButton(
                 onClick = onOpenBookSwitch,
@@ -467,7 +467,7 @@ internal fun ReaderOverviewTopBar(
                 onClick = onSearch,
                 modifier = Modifier.size(40.dp).testTag("readerSearch"),
             ) {
-                Icon(Icons.Default.Search, contentDescription = "Search in book")
+                Icon(Icons.Default.Search, contentDescription = stringResource(R.string.cd_search_in_book))
             }
             IconButton(
                 onClick = onToggleBookmark,
@@ -503,7 +503,7 @@ internal fun ReaderOverviewTopBar(
                     onClick = onOpenMenu,
                     modifier = Modifier.size(40.dp).testTag("readerMenu"),
                 ) {
-                    Icon(Icons.Default.MoreVert, contentDescription = "More options")
+                    Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.cd_more_options))
                 }
                 androidx.compose.material3.DropdownMenu(
                     expanded = menuExpanded,
@@ -570,7 +570,7 @@ internal fun ReaderOverviewBottomBar(
                     onClick = onOpenContents,
                     modifier = Modifier.testTag("readerContents"),
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.List, contentDescription = "Contents, bookmarks and quotes")
+                    Icon(Icons.AutoMirrored.Filled.List, contentDescription = stringResource(R.string.cd_contents_bookmarks_quotes))
                 }
                 ReaderScrubberTrack(
                     pageIndex = displayPage,
@@ -977,7 +977,7 @@ internal fun ReaderAppearanceCardSheet(
                 // Clean side-by-side steppers for Font Size & Line Spacing (uncongested!)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     StepperControlBox(
-                        label = "FONT SIZE",
+                        label = stringResource(R.string.reader_font_size_label),
                         valueText = "${settings.fontSize.toInt()}",
                         canDecrement = settings.fontSize > 12f,
                         canIncrement = settings.fontSize < 32f,
@@ -986,7 +986,7 @@ internal fun ReaderAppearanceCardSheet(
                         modifier = Modifier.weight(1f),
                     )
                     StepperControlBox(
-                        label = "LINE SPACING",
+                        label = stringResource(R.string.reader_line_spacing_label),
                         valueText = "${(settings.lineSpacing * 100f).roundToInt()}%",
                         canDecrement = settings.lineSpacing > 1.05f,
                         canIncrement = settings.lineSpacing < 2.15f,

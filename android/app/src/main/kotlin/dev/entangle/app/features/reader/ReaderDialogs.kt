@@ -223,7 +223,7 @@ internal fun ReaderNavigationSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = onDismiss) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close navigation")
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.cd_close_navigation))
                 }
                 Text(
                     title,
@@ -384,7 +384,7 @@ internal fun ReaderNavigationSheet(
                                             onClick = { onDeleteAnnotation(bm.id) },
                                             modifier = Modifier.testTag("delete-${bm.id}"),
                                         ) {
-                                            Icon(Icons.Default.Delete, contentDescription = "Remove bookmark")
+                                            Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.cd_remove_bookmark))
                                         }
                                     }
                                 }
@@ -450,7 +450,7 @@ internal fun ReaderNavigationSheet(
                                             onClick = { onDeleteAnnotation(ann.id) },
                                             modifier = Modifier.align(Alignment.Top).testTag("delete-${ann.id}"),
                                         ) {
-                                            Icon(Icons.Default.Delete, contentDescription = "Delete quote")
+                                            Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.cd_delete_quote))
                                         }
                                     }
                                 }
@@ -477,7 +477,7 @@ internal fun ReaderContentsDialog(
     onSection: (DocumentSection) -> Unit,
     onDismiss: () -> Unit,
 ) = ReaderNavigationSheet(
-    title = "Contents",
+    title = stringResource(R.string.dialog_contents_title),
     sections = sections,
     currentPageIndex = 0,
     annotations = emptyList(),
@@ -495,7 +495,7 @@ internal fun ReaderAnnotationsDialog(
     onDelete: (String) -> Unit,
     onDismiss: () -> Unit,
 ) = ReaderNavigationSheet(
-    title = "Bookmarks & Quotes",
+    title = stringResource(R.string.dialog_bookmarks_quotes_title),
     sections = emptyList(),
     currentPageIndex = 0,
     annotations = annotations,

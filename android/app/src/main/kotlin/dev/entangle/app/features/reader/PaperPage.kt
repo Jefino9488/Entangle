@@ -399,6 +399,7 @@ internal fun PaperPage(
                 )
             }
             if (ready && curl == null) {
+                val passageDescription = stringResource(R.string.cd_passage_on_page, pageIndex + 1)
                 bounds.filter { it.bounds.isNotEmpty() }.forEach { passage ->
                     // Expose double-tap links to accessibility services without adding visible controls.
                     val rect = passage.bounds.first()
@@ -412,7 +413,7 @@ internal fun PaperPage(
                                 with(density) { (rect.width() * fitted.width).toDp() },
                                 with(density) { (rect.height() * fitted.height).toDp() },
                             ).semantics {
-                                contentDescription = "Passage on page ${pageIndex + 1}"
+                                contentDescription = passageDescription
                                 onClick("Open passage connections") {
                                     connectionAt(passage.passageId)
                                     true

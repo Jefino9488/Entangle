@@ -161,7 +161,7 @@ fun ReferencePanel(
             if (selected == null && sourcePassage != null && concepts.isNotEmpty()) {
                 Box {
                     IconButton(onClick = { showActions = true }) {
-                        Icon(Icons.Default.MoreVert, contentDescription = "Source actions")
+                        Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.cd_source_actions))
                     }
                     DropdownMenu(showActions, { showActions = false }) {
                         if (onOpenConcept != null) {
@@ -639,7 +639,7 @@ private fun RelatedPassage(
                     enabled = !feedbackSaving,
                     modifier = Modifier.testTag("helpful-${reference.id}"),
                 ) {
-                    Icon(Icons.Default.ThumbUp, contentDescription = "Helpful connection")
+                    Icon(Icons.Default.ThumbUp, contentDescription = stringResource(R.string.cd_helpful_connection))
                 }
                 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                 IconToggleButton(
@@ -650,7 +650,11 @@ private fun RelatedPassage(
                     enabled = !feedbackSaving,
                     modifier = Modifier.testTag("unhelpful-${reference.id}"),
                 ) {
-                    Icon(Icons.Default.ThumbUp, contentDescription = "Unhelpful connection", modifier = Modifier.rotate(180f))
+                    Icon(
+                        Icons.Default.ThumbUp,
+                        contentDescription = stringResource(R.string.cd_unhelpful_connection),
+                        modifier = Modifier.rotate(180f),
+                    )
                 }
             }
             val currentVote = reference.feedback

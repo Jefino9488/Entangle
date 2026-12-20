@@ -688,7 +688,7 @@ private fun BottomReaderSinglePdfPage(
             Column(Modifier.fillMaxWidth()) {
                 Image(
                     bitmap.asImageBitmap(),
-                    contentDescription = "Original PDF page ${pageIndex + 1}",
+                    contentDescription = stringResource(R.string.cd_original_pdf_page, pageIndex + 1),
                     contentScale = ContentScale.FillWidth,
                     colorFilter = pdfColorFilter,
                     modifier = Modifier.fillMaxWidth(),

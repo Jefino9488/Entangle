@@ -159,6 +159,26 @@
     <string name="common_on">on</string>
     <string name="common_off">off</string>
 
+    <!-- Content descriptions and section labels -->
+    <string name="cd_source_actions">Source actions</string>
+    <string name="cd_helpful_connection">Helpful connection</string>
+    <string name="cd_unhelpful_connection">Unhelpful connection</string>
+    <string name="cd_original_pdf_page">Original PDF page %1$d</string>
+    <string name="cd_close_navigation">Close navigation</string>
+    <string name="cd_remove_bookmark">Remove bookmark</string>
+    <string name="cd_delete_quote">Delete quote</string>
+    <string name="dialog_contents_title">Contents</string>
+    <string name="dialog_bookmarks_quotes_title">Bookmarks &amp; Quotes</string>
+    <string name="cd_passage_on_page">Passage on page %1$d</string>
+    <string name="cd_page">Page %1$d</string>
+    <string name="cd_page_preview">Page %1$d preview</string>
+    <string name="cd_back">Back</string>
+    <string name="cd_search_in_book">Search in book</string>
+    <string name="cd_more_options">More options</string>
+    <string name="cd_contents_bookmarks_quotes">Contents, bookmarks and quotes</string>
+    <string name="reader_font_size_label">FONT SIZE</string>
+    <string name="reader_line_spacing_label">LINE SPACING</string>
+
     <!-- Remaining reader and browser surfaces -->
     <string name="manga_no_pages">No comic/manga image pages found in this archive.</string>
     <string name="manga_decode_failed">Could not decode page %1$s</string>
