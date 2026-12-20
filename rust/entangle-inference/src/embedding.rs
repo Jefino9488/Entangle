@@ -8,7 +8,6 @@ use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::Path;
-use std::sync::OnceLock;
 
 const MODEL_ID: &str = "sentence-transformers/all-MiniLM-L6-v2";
 const MAX_PACKAGE_BYTES: u64 = 192 * 1024 * 1024;
@@ -326,30 +325,7 @@ impl EmbeddingSession {
 }
 
 fn embedding_environment() -> Result<ort::environment::Environment, EmbeddingError> {
-    static ENVIRONMENT: OnceLock<Result<ort::environment::Environment, String>> = OnceLock::new();
-    ENVIRONMENT
-        .get_or_init(|| {
-            #[cfg(target_os = "android")]
-            let runtime_path = std::path::PathBuf::from("libonnxruntime.so");
-            #[cfg(not(target_os = "android"))]
-            let runtime_path = std::env::var_os("ORT_DYLIB_PATH")
-                .map(std::path::PathBuf::from)
-                .unwrap_or_else(|| {
-                    format!(
-                        "{}onnxruntime{}",
-                        std::env::consts::DLL_PREFIX,
-                        std::env::consts::DLL_SUFFIX
-                    )
-                    .into()
-                });
-            ort::init_from(runtime_path)
-                .map_err(|error| error.to_string())?
-                .with_telemetry(false)
-                .build()
-                .map_err(|error| error.to_string())
-        })
-        .clone()
-        .map_err(runtime)
+    crate::ort_runtime::shared_ort_environment().map_err(runtime)
 }
 
 fn valid_vector(vector: &[f32], dimensions: usize) -> bool {

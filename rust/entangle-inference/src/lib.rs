@@ -3,7 +3,13 @@
 //! The runtime is a backend implementation, not a source of research evidence. Android
 //! supplies retrieved, numbered passages and retains their citations separately.
 mod embedding;
+pub mod kokoro;
+mod ort_runtime;
 pub use embedding::{EmbeddingBundle, EmbeddingError, EmbeddingSession};
+pub use kokoro::{
+    KokoroError, KokoroSession, KokoroSynthOutput, KokoroVoiceInfo, KokoroWordTiming,
+    KOKORO_SAMPLE_RATE_HZ,
+};
 
 use llama_cpp_2::context::params::LlamaContextParams;
 use llama_cpp_2::llama_backend::LlamaBackend;
