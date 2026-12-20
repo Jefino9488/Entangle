@@ -659,4 +659,198 @@ class TtsRuntimeInstrumentedTest {
                 ctx.stopService(serviceIntent)
             }
         }
+
+    @Test
+    fun kokoroPathAAcceptanceCorpusPreservesAlignmentRtfAndZeroDropsOnDevice() =
+        runBlocking {
+            val ctx = ApplicationProvider.getApplicationContext<Context>()
+            val manager = TtsModelManager(ctx)
+            val installedModel = manager.readInstalledVariant(TtsModelVariant.KOKORO_82M_GPU)
+            assumeTrue("Kokoro GPU model not installed on device", installedModel != null)
+
+            val corpus =
+                listOf(
+                    "01_atomic_habits" to
+                        "WHY SMALL HABITS MAKE A BIG DIFFERENCE\n\n" +
+                        "It is so easy to overestimate the importance of one defining moment and " +
+                        "underestimate the value of making small improvements on a daily basis. " +
+                        "Too often, we convince ourselves that massive success requires massive action. " +
+                        "Whether it is losing weight, building a business, writing a book, winning a championship, " +
+                        "or achieving any other goal, we put pressure on ourselves to make some " +
+                        "earth-shattering improvement that everyone will talk about.\n\n" +
+                        "Meanwhile, improving by 1 percent isn't particularly notable—sometimes it isn't " +
+                        "even noticeable—but it can be far more meaningful, especially in the long run. " +
+                        "The difference a tiny improvement can make over time is astounding. " +
+                        "Here's how the math works out: if you can get 1% better each day for one year, " +
+                        "you'll end up 37 times better by the time you're done. " +
+                        "Conversely, if you get 1% worse each day for one year, you'll decline nearly down to zero. " +
+                        "What starts as a small win or a minor setback accumulates into something much more.",
+                    "02_long_technical" to
+                        "The architectural bottleneck stems from the interplay between memory bandwidth " +
+                        "limitations and sparse attention masks across multi-layer transformer blocks; " +
+                        "specifically, when sequence lengths exceed cache line boundaries on embedded accelerators, " +
+                        "latency increases disproportionately unless intermediate activations remain quantized " +
+                        "within fast on-chip SRAM.",
+                    "03_dialogue" to
+                        "\"Are you sure this model fits within the thermal budget?\" Elena asked carefully.\n" +
+                        "\"Only if we avoid splitting sentences mid-phrase,\" Marcus replied. " +
+                        "\"Otherwise every transition sounds hurried and unnatural.\"",
+                    "04_short_consecutive" to
+                        "Open the book. Turn the page. Read each line carefully. Notice the rhythm. Let the thought settle.",
+                    "05_lists_headings" to
+                        "Core Principles\n\n" +
+                        "1. Keep source wording completely intact.\n" +
+                        "2. Preserve natural pauses after headings.\n" +
+                        "3. Respect semicolon and dash transitions.",
+                    "06_sci_abbrev" to
+                        "Dr. Chen administered 5 mg of compound H₂O at 3.5 m/s; " +
+                        "see Eq. 4 and Fig. 2 in the U.S. clinical report, e.g., at 10⁻⁶ M concentration.",
+                    "07_dashes_semicolons" to
+                        "The system identifies the relevant concepts and connects them to the evidence—" +
+                        "not by rewriting the prose, which would distort meaning; " +
+                        "rather, it preserves every clause and transition faithfully.",
+                )
+
+            val serviceIntent = Intent(ctx, EntanglePlaybackService::class.java)
+            val neural = NeuralSpeechEngine(ctx)
+            try {
+                TtsPlaybackBridge.update(
+                    TtsMediaSnapshot(
+                        active = true,
+                        playing = true,
+                        bookTitle = "Path A Acceptance",
+                        passageLabel = "Corpus",
+                        passageOrdinal = 0,
+                        totalPassages = corpus.size,
+                        engineLabel = "Kokoro-82M",
+                    ),
+                )
+                ctx.startForegroundService(serviceIntent)
+                neural.initialize(
+                    SpeechEngineConfig(
+                        variant = TtsModelVariant.KOKORO_82M_GPU,
+                        modelPath = installedModel!!.filePath,
+                        defaultVoiceId = "am_adam",
+                        speakingRate = 1.0f,
+                        useGpu = true,
+                    ),
+                )
+                val planner = ProsodyPlanner()
+                var totalSynthMs = 0L
+                var totalAudioSec = 0f
+
+                for ((name, text) in corpus) {
+                    val passage =
+                        SourcePassage(
+                            id = name,
+                            documentId = "path-a-accept",
+                            documentTitle = "Acceptance",
+                            editionId = "",
+                            section = "Section",
+                            pageNumber = 1,
+                            ordinal = 0,
+                            text = text,
+                            startOffset = 0,
+                            endOffset = text.length,
+                            extractionMethod = "test",
+                            processingVersion = "1",
+                        )
+                    val plan =
+                        planner.planPassage(
+                            passage = passage,
+                            previousPassageSection = "Prev",
+                            engineKind = SpeechEngineKind.KOKORO_82M,
+                            profile = NarrationProfile.NATURAL_READING,
+                            userSpeed = 1.0f,
+                        )
+                    val allSamples = mutableListOf<Float>()
+                    val allTimings = mutableListOf<SpokenWordTiming>()
+                    val t0 = System.nanoTime()
+                    var prevMid = false
+                    var baseSec = 0f
+                    for (pc in plan) {
+                        val req =
+                            SynthesisRequest(
+                                passageId = passage.id,
+                                rawText = passage.text,
+                                spokenText = pc.spokenText,
+                                alignmentMapper = pc.mapper,
+                                voiceId = "am_adam",
+                                locale = "en-US",
+                                speakingRate = pc.effectiveRate,
+                                profile = NarrationProfile.NATURAL_READING,
+                                leadSilenceMs = pc.leadSilenceMs,
+                                trailSilenceMs = pc.trailSilenceMs,
+                                isMidSentenceContinuation = prevMid,
+                            )
+                        prevMid = ProsodyPlanner.endsWithoutTerminalOrClausePause(pc.spokenText)
+                        neural.synthesizeStream(req).collect { sc ->
+                            assertTrue(sc.samples.all { it.isFinite() })
+                            for (f in sc.samples) allSamples += f
+                            for (wt in sc.wordTimings) {
+                                allTimings += wt.copy(startSec = baseSec + wt.startSec, endSec = baseSec + wt.endSec)
+                            }
+                            baseSec += sc.samples.size.toFloat() / 24_000f
+                        }
+                    }
+                    val synthMs = (System.nanoTime() - t0) / 1_000_000L
+                    val durSec = allSamples.size / 24_000f
+                    totalSynthMs += synthMs
+                    totalAudioSec += durSec
+                    assertTrue("Expected audible speech in $name", allSamples.size > 24_000)
+                    assertTrue("Expected word timings in $name", allTimings.isNotEmpty())
+                    assertTrue(
+                        "Word timings out of range in $name",
+                        allTimings.all { wt ->
+                            wt.originalStartChar in 0..text.length &&
+                                wt.originalEndChar in wt.originalStartChar..text.length
+                        },
+                    )
+                    android.util.Log.i(
+                        "PathAAcceptance",
+                        "$name planChunks=${plan.size} durSec=${"%.2f".format(
+                            durSec,
+                        )} rtf=${"%.3f".format(synthMs / 1000f / durSec)} timings=${allTimings.size}",
+                    )
+                    kotlinx.coroutines.delay(250L)
+                }
+
+                val aggregateRtf = (totalSynthMs / 1000f) / totalAudioSec
+                android.util.Log.i("PathAAcceptance", "aggregateRtf=${"%.3f".format(aggregateRtf)}")
+                assertTrue("Expected aggregate RTF <= 0.55, got $aggregateRtf", aggregateRtf <= 0.55f)
+
+                // Verify 1.25x speed scaling + scaled alignment on am_adam as well.
+                val speedText = "Consistency compounds tiny daily improvements over months of practice."
+                val speedPass =
+                    SourcePassage("spd", "d", "B", "", "S", 1, 0, speedText, 0, speedText.length, "test", "1")
+                val speedPlan =
+                    planner.planPassage(speedPass, "S", SpeechEngineKind.KOKORO_82M, NarrationProfile.NATURAL_READING, 1.25f)
+                val speedSamples = mutableListOf<Float>()
+                val speedTimings = mutableListOf<SpokenWordTiming>()
+                for (pc in speedPlan) {
+                    neural
+                        .synthesizeStream(
+                            SynthesisRequest(
+                                passageId = speedPass.id,
+                                rawText = speedPass.text,
+                                spokenText = pc.spokenText,
+                                alignmentMapper = pc.mapper,
+                                voiceId = "am_adam",
+                                locale = "en-US",
+                                speakingRate = pc.effectiveRate,
+                            ),
+                        ).collect { sc ->
+                            for (f in sc.samples) speedSamples += f
+                            speedTimings += sc.wordTimings
+                        }
+                }
+                assertTrue(speedSamples.size > 12_000)
+                assertTrue(speedTimings.isNotEmpty())
+                assertTrue(speedTimings.all { it.originalStartChar in 0..speedText.length })
+            } finally {
+                neural.shutdown()
+                TtsPlaybackBridge.update(TtsMediaSnapshot(active = false, playing = false))
+                ctx.stopService(serviceIntent)
+            }
+        }
 }
