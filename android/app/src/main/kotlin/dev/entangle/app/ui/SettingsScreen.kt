@@ -69,6 +69,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.work.WorkInfo
 import dev.entangle.app.BuildConfig
+import dev.entangle.app.R
 import dev.entangle.app.core.AppState
 import dev.entangle.app.core.EntangleViewModel
 import dev.entangle.app.data.UserProfileStatsStore
@@ -96,7 +97,8 @@ internal fun SettingsScreen(
     var activeSheet by rememberSaveable { mutableStateOf<String?>(null) }
     var removingCatId by rememberSaveable { mutableStateOf<String?>(null) }
     var cacheNotice by rememberSaveable { mutableStateOf<String?>(null) }
-    var telemetryNotice by rememberSaveable { mutableStateOf<String?>(null) }
+    var telemetryNoticeRes by rememberSaveable { mutableStateOf<Int?>(null) }
+    var telemetryNoticeArg by rememberSaveable { mutableStateOf<String?>(null) }
     var testerAliasInput by rememberSaveable(state.telemetryStatus?.testerAlias) {
         mutableStateOf(state.telemetryStatus?.testerAlias ?: BuildConfig.TELEMETRY_TESTER_ALIAS)
     }
@@ -120,7 +122,9 @@ internal fun SettingsScreen(
                                 }
                             }.isSuccess
                         }
-                    telemetryNotice = if (saved) "Saved evaluation feedback JSON (no source text)." else "Could not write feedback export."
+                    telemetryNoticeRes =
+                        if (saved) R.string.privacy_feedback_saved else R.string.privacy_feedback_failed
+                    telemetryNoticeArg = null
                 }
             }
         }
@@ -151,7 +155,7 @@ internal fun SettingsScreen(
                         .padding(horizontal = 20.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Text("Appearance & Dimensions", style = MaterialTheme.typography.titleLarge)
+                    Text(stringResource(R.string.settings_appearance), style = MaterialTheme.typography.titleLarge)
                     val themeLabels = ReaderTheme.entries.map { it to stringResource(it.labelRes) }.toMap()
                     EntangleConnectedToggleGroup(
                         items = ReaderTheme.entries,
@@ -165,25 +169,36 @@ internal fun SettingsScreen(
                         contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Text("Font size · ${settings.fontSize.toInt()} pt", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        stringResource(R.string.appearance_font_size, settings.fontSize.toInt()),
+                        style = MaterialTheme.typography.titleSmall,
+                    )
                     Slider(
                         settings.fontSize,
                         { viewModel.updateReadingSettings(settings.copy(fontSize = it)) },
                         valueRange = ReadingSettings.FONT_SIZE_RANGE,
                         steps = 13,
                     )
-                    Text("Line spacing · ${"%.1f".format(settings.lineSpacing)}", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        stringResource(R.string.appearance_line_spacing, "%.1f".format(settings.lineSpacing)),
+                        style = MaterialTheme.typography.titleSmall,
+                    )
                     Slider(
                         settings.lineSpacing,
                         { viewModel.updateReadingSettings(settings.copy(lineSpacing = it)) },
                         valueRange = ReadingSettings.LINE_SPACING_RANGE,
                         steps = 7,
                     )
+                    val serifLabels =
+                        mapOf(
+                            true to stringResource(R.string.appearance_serif),
+                            false to stringResource(R.string.appearance_sans_serif),
+                        )
                     EntangleConnectedToggleGroup(
-                        items = listOf(true to "Serif", false to "Sans serif"),
-                        selected = { (serif, _) -> settings.serif == serif },
-                        label = { (_, label) -> label },
-                        onSelect = { (serif, _) ->
+                        items = listOf(true, false),
+                        selected = { settings.serif == it },
+                        label = { serifLabels.getValue(it) },
+                        onSelect = { serif ->
                             haptics.tap()
                             viewModel.updateReadingSettings(
                                 settings.copy(
@@ -195,7 +210,7 @@ internal fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Text(
-                        "A quiet page. A little room to think, and a connection when you need it.",
+                        stringResource(R.string.appearance_preview),
                         style =
                             MaterialTheme.typography.bodyLarge.copy(
                                 fontSize = settings.fontSize.sp,
@@ -204,25 +219,53 @@ internal fun SettingsScreen(
                             ),
                     )
                     HorizontalDivider()
-                    SettingSwitch("Justified text", "Even margins for novels and HTML books.", settings.justifyText) {
+                    SettingSwitch(
+                        stringResource(R.string.appearance_justified_title),
+                        stringResource(R.string.appearance_justified_desc),
+                        settings.justifyText,
+                    ) {
                         viewModel.updateReadingSettings(settings.copy(justifyText = it))
                     }
-                    SettingSwitch("Paper fold", "A gentle fold when you turn a page.", settings.pageFold) {
+                    SettingSwitch(
+                        stringResource(R.string.appearance_paper_fold_title),
+                        stringResource(R.string.appearance_paper_fold_desc),
+                        settings.pageFold,
+                    ) {
                         viewModel.updateReadingSettings(settings.copy(pageFold = it))
                     }
-                    SettingSwitch("Keep screen awake", "While a book is open.", settings.keepScreenOn) {
+                    SettingSwitch(
+                        stringResource(R.string.appearance_keep_awake_title),
+                        stringResource(R.string.appearance_keep_awake_desc),
+                        settings.keepScreenOn,
+                    ) {
                         viewModel.updateReadingSettings(settings.copy(keepScreenOn = it))
                     }
-                    SettingSwitch("Original PDF pages", "Open PDFs with complete printed layout.", settings.originalPdf) {
+                    SettingSwitch(
+                        stringResource(R.string.appearance_original_pdf_title),
+                        stringResource(R.string.appearance_original_pdf_desc),
+                        settings.originalPdf,
+                    ) {
                         viewModel.updateReadingSettings(settings.copy(originalPdf = it))
                     }
-                    SettingSwitch("Night mode PDF invert", "Soft dark pages when Night theme is active.", settings.pdfNightInvert) {
+                    SettingSwitch(
+                        stringResource(R.string.appearance_pdf_invert_title),
+                        stringResource(R.string.appearance_pdf_invert_desc),
+                        settings.pdfNightInvert,
+                    ) {
                         viewModel.updateReadingSettings(settings.copy(pdfNightInvert = it))
                     }
-                    SettingSwitch("Connection underlines", "Mark connected passages while reading.", settings.showConnections) {
+                    SettingSwitch(
+                        stringResource(R.string.appearance_connections_title),
+                        stringResource(R.string.appearance_connections_desc),
+                        settings.showConnections,
+                    ) {
                         viewModel.updateReadingSettings(settings.copy(showConnections = it))
                     }
-                    SettingSwitch("Haptic feedback", "Subtle vibrations on selection, page turns, and holds.", settings.hapticsEnabled) {
+                    SettingSwitch(
+                        stringResource(R.string.appearance_haptics_title),
+                        stringResource(R.string.appearance_haptics_desc),
+                        settings.hapticsEnabled,
+                    ) {
                         viewModel.updateReadingSettings(settings.copy(hapticsEnabled = it))
                     }
                 }
@@ -238,14 +281,14 @@ internal fun SettingsScreen(
                     Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text("Library Locations", style = MaterialTheme.typography.titleLarge)
+                    Text(stringResource(R.string.settings_library_locations), style = MaterialTheme.typography.titleLarge)
                     Text(
-                        "Entangle scans these folders recursively for PDF, EPUB, TXT, Markdown, HTML, and DOCX books.",
+                        stringResource(R.string.folders_description),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     if (state.bookFolders.isEmpty()) {
-                        Text("No folders configured yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(stringResource(R.string.folders_empty), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } else {
                         state.bookFolders.forEach { folder ->
                             Surface(
@@ -263,7 +306,9 @@ internal fun SettingsScreen(
                                             maxLines = 1,
                                         )
                                     }
-                                    TextButton(onClick = { viewModel.removeBookFolder(folder.uri) }) { Text("Remove") }
+                                    TextButton(
+                                        onClick = { viewModel.removeBookFolder(folder.uri) },
+                                    ) { Text(stringResource(R.string.action_remove)) }
                                 }
                             }
                         }
@@ -272,7 +317,7 @@ internal fun SettingsScreen(
                         Button(
                             onClick = { folderPicker.launch(null) },
                             modifier = Modifier.weight(1f).testTag("settingsAddFolder"),
-                        ) { Text("+ Add folder") }
+                        ) { Text(stringResource(R.string.folders_add)) }
                         OutlinedButton(
                             onClick = {
                                 haptics.tap()
@@ -280,7 +325,7 @@ internal fun SettingsScreen(
                             },
                             enabled = state.bookFolders.isNotEmpty() && !state.folderScanning,
                             modifier = Modifier.weight(1f),
-                        ) { Text(if (state.folderScanning) "Scanning…" else "Scan now") }
+                        ) { Text(stringResource(if (state.folderScanning) R.string.folders_scanning else R.string.folders_scan_now)) }
                     }
                 }
             }
@@ -300,8 +345,8 @@ internal fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     SettingSwitch(
-                        "AI connection proposals",
-                        "Suggest potential connections for manual confirmation.",
+                        stringResource(R.string.ai_proposals_title),
+                        stringResource(R.string.ai_proposals_desc),
                         settings.aiOptInEnabled,
                     ) {
                         viewModel.setAiOptIn(it)
@@ -325,12 +370,12 @@ internal fun SettingsScreen(
                         .padding(horizontal = 20.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text("Knowledge & Retrieval Engine", style = MaterialTheme.typography.titleLarge)
+                    Text(stringResource(R.string.retrieval_title), style = MaterialTheme.typography.titleLarge)
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("Terminology glossary", style = MaterialTheme.typography.titleSmall)
+                            Text(stringResource(R.string.retrieval_glossary), style = MaterialTheme.typography.titleSmall)
                             Text(
-                                "${state.terminologyEntryCount} glossary entries loaded",
+                                stringResource(R.string.retrieval_glossary_count, state.terminologyEntryCount),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -340,7 +385,7 @@ internal fun SettingsScreen(
                                 terminologyPicker.launch(arrayOf("application/json", "text/tab-separated-values", "text/plain", "*/*"))
                             },
                             modifier = Modifier.testTag("importTerminologyButton"),
-                        ) { Text("Import JSON/TSV") }
+                        ) { Text(stringResource(R.string.retrieval_import)) }
                     }
                     state.terminologyNotice?.let { notice ->
                         Text(notice, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
@@ -348,15 +393,14 @@ internal fun SettingsScreen(
                     HorizontalDivider()
                     SemanticIndexSettings(state, viewModel)
                     HorizontalDivider()
-                    Text("Semantic Retrieval Mode", style = MaterialTheme.typography.titleSmall)
+                    Text(stringResource(R.string.retrieval_mode), style = MaterialTheme.typography.titleSmall)
+                    val retrievalModes =
+                        listOf(
+                            "FP32_EXACT" to stringResource(R.string.retrieval_mode_fp32),
+                            "HYBRID_BINARY_INT8" to stringResource(R.string.retrieval_mode_hybrid),
+                        )
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(
-                            listOf(
-                                "FP32_EXACT" to "FP32 Exact",
-                                "HYBRID_BINARY_INT8" to "Hybrid Binary + INT8",
-                            ),
-                            key = { it.first },
-                        ) { (mode, label) ->
+                        items(retrievalModes, key = { it.first }) { (mode, label) ->
                             EntangleExpressiveFilterPill(
                                 selected = settings.semanticRetrievalMode == mode,
                                 label = label,
@@ -370,21 +414,24 @@ internal fun SettingsScreen(
                     }
                     val weights = state.retrievalWeights
                     Text(
-                        "Hybrid ranking · L ${"%.2f".format(weights.lexicalWeight)} · " +
-                            "C ${"%.2f".format(weights.conceptWeight)} · " +
-                            "R ${"%.2f".format(weights.relationWeight)} · " +
-                            "V ${"%.2f".format(weights.vectorWeight)}",
+                        stringResource(
+                            R.string.retrieval_weights,
+                            "%.2f".format(weights.lexicalWeight),
+                            "%.2f".format(weights.conceptWeight),
+                            "%.2f".format(weights.relationWeight),
+                            "%.2f".format(weights.vectorWeight),
+                        ),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Text("Relation weight", style = MaterialTheme.typography.labelSmall)
+                    Text(stringResource(R.string.retrieval_relation_weight), style = MaterialTheme.typography.labelSmall)
                     Slider(
                         weights.relationWeight.toFloat(),
                         { viewModel.updateRetrievalWeights(weights.copy(relationWeight = it.toDouble())) },
                         valueRange =
                             0f..1f,
                     )
-                    Text("Vector similarity weight", style = MaterialTheme.typography.labelSmall)
+                    Text(stringResource(R.string.retrieval_vector_weight), style = MaterialTheme.typography.labelSmall)
                     Slider(
                         weights.vectorWeight.toFloat(),
                         { viewModel.updateRetrievalWeights(weights.copy(vectorWeight = it.toDouble())) },
@@ -410,18 +457,18 @@ internal fun SettingsScreen(
                         .padding(horizontal = 20.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text("Privacy & Diagnostics", style = MaterialTheme.typography.titleLarge)
+                    Text(stringResource(R.string.privacy_title), style = MaterialTheme.typography.titleLarge)
                     Text(
                         if (BuildConfig.DEBUG) {
-                            "Debug build: anonymous telemetry starts enabled to evaluate cross-book connections and troubleshoot Drive/PDF errors. You can turn it off anytime."
+                            stringResource(R.string.privacy_debug_note)
                         } else {
-                            "Release build: telemetry is disabled by default unless you explicitly opt in below."
+                            stringResource(R.string.privacy_release_note)
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        "Never collected: book text, excerpts, document filenames, file paths, emails, Google accounts, advertising IDs, or OAuth tokens.",
+                        stringResource(R.string.privacy_never_collected),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary,
                     )
@@ -431,9 +478,9 @@ internal fun SettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text("Share anonymous diagnostics", style = MaterialTheme.typography.titleSmall)
+                            Text(stringResource(R.string.privacy_share_diagnostics), style = MaterialTheme.typography.titleSmall)
                             Text(
-                                "Connection relevance feedback, latency, dictionary stats, and Drive/PDF failure categories.",
+                                stringResource(R.string.privacy_share_diagnostics_desc),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -443,7 +490,9 @@ internal fun SettingsScreen(
                             onCheckedChange = {
                                 haptics.tap()
                                 viewModel.setTelemetryEnabled(it)
-                                telemetryNotice = if (it) "Diagnostics collection enabled." else "Diagnostics collection paused."
+                                telemetryNoticeRes =
+                                    if (it) R.string.privacy_enabled_notice else R.string.privacy_paused_notice
+                                telemetryNoticeArg = null
                             },
                             modifier = Modifier.testTag("telemetryOptInSwitch"),
                         )
@@ -455,20 +504,25 @@ internal fun SettingsScreen(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("Install ID: ${s.installId}", style = MaterialTheme.typography.labelSmall)
+                                Text(stringResource(R.string.privacy_install_id, s.installId), style = MaterialTheme.typography.labelSmall)
                                 Text(
-                                    "Tester alias: ${s.testerAlias} · Mode: ${s.activeRetrievalMode}",
+                                    stringResource(R.string.privacy_tester_alias, s.testerAlias, s.activeRetrievalMode),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 Text(
-                                    "Queued events: ${s.queuedEventCount} · Rated connections: ${s.feedbackRecordCount} · PostHog SDK: ${if (s.sdkConfigured) "connected" else "local queue only"}",
+                                    stringResource(
+                                        R.string.privacy_queue_stats,
+                                        s.queuedEventCount,
+                                        s.feedbackRecordCount,
+                                        stringResource(if (s.sdkConfigured) R.string.privacy_sdk_connected else R.string.privacy_sdk_local),
+                                    ),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 s.lastFlushError?.let { err ->
                                     Text(
-                                        "Last sync note: $err",
+                                        stringResource(R.string.privacy_last_sync, err),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.error,
                                     )
@@ -477,7 +531,7 @@ internal fun SettingsScreen(
                         }
                     }
                     if (BuildConfig.DEBUG) {
-                        Text("Debug tester alias", style = MaterialTheme.typography.titleSmall)
+                        Text(stringResource(R.string.privacy_debug_alias), style = MaterialTheme.typography.titleSmall)
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(TelemetrySchema.TESTER_ALIAS_PRESETS, key = { it }) { preset ->
                                 EntangleExpressiveFilterPill(
@@ -486,7 +540,8 @@ internal fun SettingsScreen(
                                     onClick = {
                                         testerAliasInput = preset
                                         viewModel.setTesterAlias(preset)
-                                        telemetryNotice = "Tester alias set to $preset"
+                                        telemetryNoticeRes = R.string.privacy_alias_set
+                                        telemetryNoticeArg = preset
                                     },
                                     modifier = Modifier.testTag("testerAliasChip-$preset"),
                                 )
@@ -500,7 +555,7 @@ internal fun SettingsScreen(
                             OutlinedTextField(
                                 value = testerAliasInput,
                                 onValueChange = { testerAliasInput = it },
-                                label = { Text("Custom tester alias") },
+                                label = { Text(stringResource(R.string.privacy_custom_alias)) },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f).testTag("customTesterAliasInput"),
                             )
@@ -508,15 +563,21 @@ internal fun SettingsScreen(
                             OutlinedButton(
                                 onClick = {
                                     viewModel.setTesterAlias(testerAliasInput)
-                                    telemetryNotice = "Tester alias updated."
+                                    telemetryNoticeRes = R.string.privacy_alias_updated
+                                    telemetryNoticeArg = null
                                 },
                                 shapes = ButtonDefaults.shapes(),
                                 modifier = Modifier.testTag("applyTesterAliasButton"),
-                            ) { Text("Apply") }
+                            ) { Text(stringResource(R.string.action_apply)) }
                         }
                     }
-                    telemetryNotice?.let { msg ->
-                        Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    telemetryNoticeRes?.let { res ->
+                        val arg = telemetryNoticeArg
+                        Text(
+                            if (arg != null) stringResource(res, arg) else stringResource(res),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
                     }
                     @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                     val telemetryShapes = ButtonDefaults.shapes()
@@ -528,27 +589,29 @@ internal fun SettingsScreen(
                             },
                             shapes = telemetryShapes,
                             modifier = Modifier.weight(1f).testTag("exportFeedbackJsonButton"),
-                        ) { Text("Export Feedback JSON") }
+                        ) { Text(stringResource(R.string.privacy_export_feedback)) }
                         @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                         OutlinedButton(
                             onClick = {
                                 viewModel.flushTelemetryNow()
-                                telemetryNotice = "Requested telemetry sync."
+                                telemetryNoticeRes = R.string.privacy_requested_sync
+                                telemetryNoticeArg = null
                             },
                             shapes = telemetryShapes,
                             enabled = telemetryEnabled,
                             modifier = Modifier.weight(1f),
-                        ) { Text("Sync Now") }
+                        ) { Text(stringResource(R.string.privacy_sync_now)) }
                     }
                     @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                     OutlinedButton(
                         onClick = {
                             viewModel.clearTelemetryData()
-                            telemetryNotice = "Cleared local telemetry queue & feedback ledger."
+                            telemetryNoticeRes = R.string.privacy_cleared_telemetry
+                            telemetryNoticeArg = null
                         },
                         shapes = telemetryShapes,
                         modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Clear Local Telemetry Data") }
+                    ) { Text(stringResource(R.string.privacy_clear_telemetry)) }
                 }
             }
         }
@@ -563,13 +626,12 @@ internal fun SettingsScreen(
                     contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    item { Text("Collections & Catalog", style = MaterialTheme.typography.titleLarge) }
+                    item { Text(stringResource(R.string.collections_title), style = MaterialTheme.typography.titleLarge) }
                     item {
                         SettingSwitch(
-                            title = "Online book catalog lookup",
+                            title = stringResource(R.string.collections_online_lookup),
                             description =
-                                "Automatically categorize imports using Google Books and Open Library metadata " +
-                                    "(title, author, or ISBN only).",
+                                stringResource(R.string.collections_online_lookup_desc),
                             enabled = state.readingSettings.onlineCatalogLookup,
                         ) { viewModel.updateReadingSettings(state.readingSettings.copy(onlineCatalogLookup = it)) }
                     }
@@ -583,11 +645,15 @@ internal fun SettingsScreen(
                             enabled = !state.organizingLibrary && state.documents.isNotEmpty(),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(if (state.organizingLibrary) "Organizing…" else "Auto-organize uncategorized books")
+                            Text(
+                                stringResource(
+                                    if (state.organizingLibrary) R.string.collections_organizing else R.string.collections_auto_organize,
+                                ),
+                            )
                         }
                     }
                     if (state.categories.isEmpty()) {
-                        item { Text("No collections created yet.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        item { Text(stringResource(R.string.collections_empty), color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     } else {
                         items(state.categories, key = { it.id }) { cat ->
                             val confirming = removingCatId == cat.id
@@ -599,7 +665,7 @@ internal fun SettingsScreen(
                                 Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Text(cat.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
                                     if (confirming) {
-                                        TextButton(onClick = { removingCatId = null }) { Text("Keep") }
+                                        TextButton(onClick = { removingCatId = null }) { Text(stringResource(R.string.action_keep)) }
                                         Button(
                                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                                             onClick = {
@@ -607,9 +673,9 @@ internal fun SettingsScreen(
                                                 viewModel.removeCategory(cat.id)
                                                 removingCatId = null
                                             },
-                                        ) { Text("Remove") }
+                                        ) { Text(stringResource(R.string.action_remove)) }
                                     } else {
-                                        TextButton(onClick = { removingCatId = cat.id }) { Text("Remove") }
+                                        TextButton(onClick = { removingCatId = cat.id }) { Text(stringResource(R.string.action_remove)) }
                                     }
                                 }
                             }
@@ -663,20 +729,26 @@ internal fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         item {
-            Text("Settings", style = MaterialTheme.typography.headlineLarge.copy(fontFamily = FontFamily.Serif))
+            Text(
+                stringResource(R.string.settings_title),
+                style = MaterialTheme.typography.headlineLarge.copy(fontFamily = FontFamily.Serif),
+            )
         }
 
         item {
             val profile = state.userProfile
             val stats = state.readingStats
-            SettingsGroup("READER PROFILE") {
+            SettingsGroup(stringResource(R.string.settings_group_reader_profile)) {
                 SettingsRow(
                     icon = Icons.Default.Person,
-                    title = profile.displayName.ifBlank { "Set up reader profile" },
+                    title = profile.displayName.ifBlank { stringResource(R.string.settings_profile_setup) },
                     subtitle =
-                        "ID: ${profile.profileId.ifBlank { "reader" }} · " +
-                            "${UserProfileStatsStore.formatReadingDuration(stats.totalReadingMs)} read · " +
-                            "${stats.currentStreakDays}d streak",
+                        stringResource(
+                            R.string.settings_profile_summary,
+                            profile.profileId.ifBlank { "reader" },
+                            UserProfileStatsStore.formatReadingDuration(stats.totalReadingMs),
+                            stats.currentStreakDays,
+                        ),
                     onClick = {
                         haptics.tap()
                         activeSheet = "profile"
@@ -687,7 +759,7 @@ internal fun SettingsScreen(
         }
 
         item {
-            SettingsGroup("READ ALOUD") {
+            SettingsGroup(stringResource(R.string.settings_group_read_aloud)) {
                 val phononReady = state.ttsModels.isInstalled(dev.entangle.app.tts.TtsModelVariant.PHONON_31M_CPU)
                 val kokoroReady =
                     state.ttsModels.installedForKind(
@@ -696,17 +768,28 @@ internal fun SettingsScreen(
                     ) != null
                 val activeVoiceLabel =
                     when {
-                        settings.ttsEnginePreference == "system" -> "System voice"
+                        settings.ttsEnginePreference == "system" -> stringResource(R.string.settings_system_voice)
                         kokoroReady && settings.ttsEnginePreference != "phonon_31m" ->
-                            "Kokoro · ${settings.ttsKokoroVoiceId}"
+                            stringResource(R.string.settings_kokoro_voice, settings.ttsKokoroVoiceId)
                         phononReady ->
-                            "Phonon · ${settings.ttsPhononVoiceId.replaceFirstChar { it.uppercase() }}"
-                        else -> "Freya voice pack (~${formatBinarySize(TtsModelVariant.PHONON_31M_CPU.sizeBytes)})"
+                            stringResource(R.string.settings_phonon_voice, settings.ttsPhononVoiceId.replaceFirstChar { it.uppercase() })
+                        else ->
+                            stringResource(
+                                R.string.settings_voice_pack_missing,
+                                formatBinarySize(TtsModelVariant.PHONON_31M_CPU.sizeBytes),
+                            )
                     }
                 SettingsRow(
                     icon = Icons.Default.Info,
-                    title = "Read aloud voices",
-                    subtitle = "$activeVoiceLabel · ${dev.entangle.app.tts.NarrationProfile.fromId(settings.ttsNarrationProfile).label}",
+                    title = stringResource(R.string.settings_read_aloud_voices),
+                    subtitle =
+                        stringResource(
+                            R.string.settings_voice_subtitle,
+                            activeVoiceLabel,
+                            dev.entangle.app.tts.NarrationProfile
+                                .fromId(settings.ttsNarrationProfile)
+                                .label,
+                        ),
                     onClick = {
                         haptics.tap()
                         activeSheet = "tts"
@@ -715,11 +798,11 @@ internal fun SettingsScreen(
                 )
             }
 
-            SettingsGroup("AESTHETICS & LAYOUT") {
+            SettingsGroup(stringResource(R.string.settings_group_aesthetics)) {
                 SettingsRow(
                     icon = Icons.Default.Settings,
-                    title = "Appearance & Dimensions",
-                    subtitle = "Themes, font, spacing, page fold, and haptic vibrations",
+                    title = stringResource(R.string.settings_appearance),
+                    subtitle = stringResource(R.string.settings_appearance_subtitle),
                     onClick = {
                         haptics.tap()
                         activeSheet = "appearance"
@@ -729,12 +812,15 @@ internal fun SettingsScreen(
                 HorizontalDivider(Modifier.padding(start = 56.dp))
                 SettingsRow(
                     icon = Icons.Default.Search,
-                    title = "Library Locations",
+                    title = stringResource(R.string.settings_library_locations),
                     subtitle =
                         if (state.bookFolders.isEmpty()) {
-                            "Configure book scan folders"
+                            stringResource(R.string.settings_configure_folders)
                         } else {
-                            "${state.bookFolders.size} ${if (state.bookFolders.size == 1) "folder" else "folders"} linked"
+                            stringResource(
+                                if (state.bookFolders.size == 1) R.string.settings_folder_linked else R.string.settings_folders_linked,
+                                state.bookFolders.size,
+                            )
                         },
                     onClick = {
                         haptics.tap()
@@ -746,13 +832,16 @@ internal fun SettingsScreen(
         }
 
         item {
-            SettingsGroup("KNOWLEDGE & RETRIEVAL") {
+            SettingsGroup(stringResource(R.string.settings_group_knowledge)) {
                 SettingsRow(
                     icon = Icons.Default.Build,
-                    title = "Terminology & Embeddings",
+                    title = stringResource(R.string.settings_terminology),
                     subtitle =
-                        "${state.terminologyEntryCount} glossary entries · " +
-                            "${state.semanticProgress?.embeddedPassages ?: 0u} embedded passages",
+                        stringResource(
+                            R.string.settings_terminology_summary,
+                            state.terminologyEntryCount,
+                            (state.semanticProgress?.embeddedPassages ?: 0u).toInt(),
+                        ),
                     onClick = {
                         haptics.tap()
                         activeSheet = "retrieval"
@@ -762,8 +851,13 @@ internal fun SettingsScreen(
                 HorizontalDivider(Modifier.padding(start = 56.dp))
                 SettingsRow(
                     icon = Icons.Default.Settings,
-                    title = "OpenRouter & AI Proposals",
-                    subtitle = if (state.openRouter.enabled) "Connected · ${state.openRouter.modelId}" else "Optional cited passage review",
+                    title = stringResource(R.string.settings_openrouter),
+                    subtitle =
+                        if (state.openRouter.enabled) {
+                            stringResource(R.string.settings_openrouter_connected, state.openRouter.modelId)
+                        } else {
+                            stringResource(R.string.settings_openrouter_optional)
+                        },
                     onClick = {
                         haptics.tap()
                         activeSheet = "openrouter"
@@ -773,8 +867,8 @@ internal fun SettingsScreen(
                 HorizontalDivider(Modifier.padding(start = 56.dp))
                 SettingsRow(
                     icon = Icons.Default.Search,
-                    title = "Collections",
-                    subtitle = "${state.categories.size} collections",
+                    title = stringResource(R.string.settings_collections),
+                    subtitle = stringResource(R.string.settings_collections_count, state.categories.size),
                     onClick = {
                         haptics.tap()
                         activeSheet = "collections"
@@ -785,14 +879,18 @@ internal fun SettingsScreen(
 
         item {
             val cloud = state.cloudSettings
-            val streamText = if (cloud.remotePdfStreamingEnabled) "on" else "off"
-            SettingsGroup("DRIVE & STORAGE") {
+            val streamText = stringResource(if (cloud.remotePdfStreamingEnabled) R.string.common_on else R.string.common_off)
+            SettingsGroup(stringResource(R.string.settings_group_drive)) {
                 SettingsRow(
                     icon = Icons.Default.Build,
-                    title = "Storage & offline reading",
-                    subtitle = "${formatBinarySize(
-                        state.localPdfCacheBytes,
-                    )} cached · Budget ${cloud.cacheBudget.label} · Streaming $streamText",
+                    title = stringResource(R.string.settings_storage),
+                    subtitle =
+                        stringResource(
+                            R.string.settings_storage_summary,
+                            formatBinarySize(state.localPdfCacheBytes),
+                            cloud.cacheBudget.label,
+                            streamText,
+                        ),
                     onClick = {
                         haptics.tap()
                         activeSheet = "cloudLifecycle"
@@ -802,7 +900,7 @@ internal fun SettingsScreen(
                 HorizontalDivider(Modifier.padding(start = 56.dp))
                 SettingsRow(
                     icon = Icons.Default.Settings,
-                    title = "Google Drive",
+                    title = stringResource(R.string.settings_google_drive),
                     subtitle = driveConnectionStatus(cloud),
                     onClick = {
                         haptics.tap()
@@ -813,8 +911,8 @@ internal fun SettingsScreen(
                 HorizontalDivider(Modifier.padding(start = 56.dp))
                 SettingsRow(
                     icon = Icons.Default.Info,
-                    title = "Recovery files",
-                    subtitle = "Export or import an encrypted library snapshot",
+                    title = stringResource(R.string.settings_recovery),
+                    subtitle = stringResource(R.string.settings_recovery_subtitle),
                     onClick = {
                         haptics.tap()
                         activeSheet = "knowledgeVault"
@@ -825,15 +923,16 @@ internal fun SettingsScreen(
         }
 
         item {
-            SettingsGroup("STORAGE & CACHE") {
+            SettingsGroup(stringResource(R.string.settings_group_storage)) {
+                val clearedNotice = stringResource(R.string.settings_cache_cleared)
                 SettingsRow(
                     icon = Icons.Default.Delete,
-                    title = "Clear Cache",
-                    subtitle = cacheNotice ?: "Temporary Cache · ${formatBinarySize(state.cacheBytes)}",
+                    title = stringResource(R.string.settings_clear_cache),
+                    subtitle = cacheNotice ?: stringResource(R.string.settings_cache_summary, formatBinarySize(state.cacheBytes)),
                     onClick = {
                         haptics.confirm()
                         viewModel.clearAppCache()
-                        cacheNotice = "Temporary cache cleared"
+                        cacheNotice = clearedNotice
                     },
                 )
             }
@@ -842,15 +941,19 @@ internal fun SettingsScreen(
         item {
             val status = state.telemetryStatus
             val enabled = status?.telemetryEnabled ?: BuildConfig.TELEMETRY_DEFAULT_ENABLED
-            SettingsGroup("PRIVACY & DIAGNOSTICS") {
+            SettingsGroup(stringResource(R.string.settings_group_privacy)) {
                 SettingsRow(
                     icon = Icons.Default.Lock,
-                    title = "Telemetry & Diagnostics",
+                    title = stringResource(R.string.settings_telemetry),
                     subtitle =
                         if (enabled) {
-                            "Opted in · ${status?.testerAlias ?: BuildConfig.TELEMETRY_TESTER_ALIAS} · ${status?.queuedEventCount ?: 0} queued"
+                            stringResource(
+                                R.string.settings_telemetry_opted_in,
+                                status?.testerAlias ?: BuildConfig.TELEMETRY_TESTER_ALIAS,
+                                status?.queuedEventCount ?: 0,
+                            )
                         } else {
-                            "Disabled · Anonymous diagnostics off by default"
+                            stringResource(R.string.settings_telemetry_disabled)
                         },
                     onClick = {
                         haptics.tap()
@@ -863,30 +966,35 @@ internal fun SettingsScreen(
 
         item {
             val update = state.appUpdate
-            SettingsGroup("APPLICATION INFO") {
+            SettingsGroup(stringResource(R.string.settings_group_about)) {
                 SettingsRow(
                     icon = Icons.Default.Info,
-                    title = "About Entangle",
+                    title = stringResource(R.string.settings_about),
                     subtitle =
-                        "v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE}) · " +
-                            "${state.documents.size} books · ${state.documents.sumOf { it.indexedPassages }} indexed passages",
+                        stringResource(
+                            R.string.settings_about_summary,
+                            BuildConfig.VERSION_NAME,
+                            BuildConfig.VERSION_CODE,
+                            state.documents.size,
+                            state.documents.sumOf { it.indexedPassages },
+                        ),
                     showChevron = false,
                     onClick = {},
                 )
                 HorizontalDivider(Modifier.padding(start = 56.dp))
                 SettingsRow(
                     icon = Icons.Default.Info,
-                    title = "App Updates",
+                    title = stringResource(R.string.settings_app_updates),
                     subtitle =
                         when {
                             update.downloading ->
-                                "Downloading v${update.availableRelease?.versionName ?: ""}…"
+                                stringResource(R.string.settings_update_downloading, update.availableRelease?.versionName ?: "")
                             update.readyApkVersion != null ->
-                                "Update v${update.readyApkVersion} verified & ready to install"
+                                stringResource(R.string.settings_update_ready, update.readyApkVersion)
                             update.availableRelease != null ->
-                                "Update available: v${update.availableRelease.versionName}"
+                                stringResource(R.string.settings_update_available, update.availableRelease.versionName)
                             else ->
-                                update.statusNotice ?: "Current: v${BuildConfig.VERSION_NAME} · Check GitHub Releases"
+                                update.statusNotice ?: stringResource(R.string.settings_update_current, BuildConfig.VERSION_NAME)
                         },
                     onClick = {
                         haptics.tap()
@@ -898,7 +1006,7 @@ internal fun SettingsScreen(
                 HorizontalDivider(Modifier.padding(start = 56.dp))
                 SettingsRow(
                     icon = Icons.Default.Build,
-                    title = "Local Knowledge Engine",
+                    title = stringResource(R.string.settings_local_engine),
                     subtitle = state.engineSummary,
                     showChevron = false,
                     onClick = {},
@@ -1040,25 +1148,35 @@ internal fun SemanticIndexSection(
     val fraction = if (total == 0u) 0f else (embedded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
     val modelStatus =
         when {
-            model == null -> "No model imported"
-            !model.filesAvailable -> "Model files missing"
-            else -> "Ready"
+            model == null -> stringResource(R.string.semantic_no_model)
+            !model.filesAvailable -> stringResource(R.string.semantic_model_files_missing)
+            else -> stringResource(R.string.semantic_ready)
         }
     val indexStatus =
         when {
-            workState == WorkInfo.State.RUNNING && working -> "Indexing"
-            working -> "Queued"
-            model?.lastError != null -> "Indexing failed"
-            model == null || embedded == 0u && !model.autoIndex -> "Waiting to start"
-            total == embedded && total != 0u -> "Complete"
-            !model.autoIndex -> "Paused"
-            else -> "Ready to resume"
+            workState == WorkInfo.State.RUNNING && working -> stringResource(R.string.semantic_status_indexing)
+            working -> stringResource(R.string.semantic_status_queued)
+            model?.lastError != null -> stringResource(R.string.semantic_status_indexing_failed)
+            model == null || embedded == 0u && !model.autoIndex -> stringResource(R.string.semantic_status_waiting)
+            total == embedded && total != 0u -> stringResource(R.string.semantic_status_complete)
+            !model.autoIndex -> stringResource(R.string.semantic_status_paused)
+            else -> stringResource(R.string.semantic_status_ready_resume)
         }
-    Text("Semantic indexing", style = MaterialTheme.typography.titleSmall)
-    if (model != null) Text("${model.modelId} · ${model.modelVersion}", style = MaterialTheme.typography.bodyMedium)
+    Text(stringResource(R.string.semantic_indexing_title), style = MaterialTheme.typography.titleSmall)
+    if (model !=
+        null
+    ) {
+        Text(
+            stringResource(R.string.semantic_model_summary, model.modelId, model.modelVersion),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+    }
     Text(modelStatus, style = MaterialTheme.typography.bodySmall)
     if (model != null) {
-        Text("$indexStatus · $embedded of $total passages · ${(fraction * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
+        Text(
+            stringResource(R.string.semantic_progress, indexStatus, embedded.toInt(), total.toInt(), (fraction * 100).toInt()),
+            style = MaterialTheme.typography.bodySmall,
+        )
         LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
     }
     (actionError ?: model?.lastError)?.let { error ->
@@ -1072,16 +1190,16 @@ internal fun SemanticIndexSection(
         ) {
             Text(
                 if (busy) {
-                    "Working…"
+                    stringResource(R.string.semantic_working)
                 } else if (model == null) {
-                    "Import ZIP"
+                    stringResource(R.string.semantic_import_zip)
                 } else {
-                    "Replace ZIP"
+                    stringResource(R.string.semantic_replace_zip)
                 },
             )
         }
         if (model != null) {
-            TextButton(onClick = onRemove, enabled = !busy) { Text("Remove model") }
+            TextButton(onClick = onRemove, enabled = !busy) { Text(stringResource(R.string.semantic_remove_model)) }
         }
     }
     if (model != null) {
@@ -1090,7 +1208,7 @@ internal fun SemanticIndexSection(
                 onClick = onPause,
                 enabled = !busy,
                 modifier = Modifier.testTag("cancelSemanticIndexButton"),
-            ) { Text("Cancel indexing") }
+            ) { Text(stringResource(R.string.semantic_cancel_indexing)) }
         } else {
             Button(
                 onClick = onStart,
@@ -1099,9 +1217,9 @@ internal fun SemanticIndexSection(
             ) {
                 Text(
                     when {
-                        total != 0u && total == embedded -> "Check index"
-                        embedded != 0u || model.lastError != null -> "Resume indexing"
-                        else -> "Start indexing"
+                        total != 0u && total == embedded -> stringResource(R.string.semantic_check_index)
+                        embedded != 0u || model.lastError != null -> stringResource(R.string.semantic_resume_indexing)
+                        else -> stringResource(R.string.semantic_start_indexing)
                     },
                 )
             }
