@@ -8,6 +8,36 @@
     <string name="nav_history">History</string>
     <string name="nav_settings">Settings</string>
 
+    <!-- Profile and reading stats -->
+    <string name="profile_avatar">Profile</string>
+    <string name="profile_reader_avatar">Reader profile</string>
+    <string name="profile_title">Reader Profile &amp; Stats</string>
+    <string name="profile_unique_id">Unique ID: %1$s</string>
+    <string name="profile_today_goal">Today\'s reading goal</string>
+    <string name="profile_goal_progress">%1$d / %2$d min</string>
+    <string name="profile_goal_minutes">%1$dm</string>
+    <string name="profile_week_summary">This week: %1$s · Current streak: %2$dd (best %3$dd)</string>
+    <string name="profile_total_read">Total read</string>
+    <string name="profile_sessions">%1$d sessions</string>
+    <string name="profile_pages_turned">Pages turned</string>
+    <string name="profile_books_opened">%1$d books opened</string>
+    <string name="profile_connections_explored">Connections explored</string>
+    <string name="profile_votes_given">%1$d votes given</string>
+    <string name="profile_words_looked_up">Words looked up</string>
+    <string name="profile_long_press_dictionary">Long-press dictionary</string>
+    <string name="profile_reading_time_by_book">Reading time by book</string>
+    <string name="profile_book_time">%1$s · %2$dp</string>
+    <string name="profile_edit">Edit profile</string>
+    <string name="profile_display_name">Display name</string>
+    <string name="profile_display_name_hint">e.g. Alex</string>
+    <string name="profile_daily_goal">Daily reading goal</string>
+    <string name="profile_privacy_note">Your name and reading metrics stay local on this device. Only the pseudonymous ID (%1$s) is used to distinguish installs in diagnostics.</string>
+    <string name="profile_saved">Saved profile (%1$s).</string>
+    <string name="profile_save">Save profile</string>
+    <string name="profile_stats_reset">Reading stats reset.</string>
+    <string name="profile_confirm_reset">Confirm reset</string>
+    <string name="profile_reset_stats">Reset stats</string>
+
     <!-- Reading history -->
     <string name="history_title">Reading history</string>
     <string name="history_empty_hint">Books you open will appear here with your last reading position.</string>

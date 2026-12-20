@@ -47,11 +47,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.entangle.app.R
 import dev.entangle.app.data.UserProfileStatsStore
 import dev.entangle.app.domain.ReadingStatsSummary
 import dev.entangle.app.domain.UserProfile
@@ -86,7 +88,7 @@ internal fun ProfileMonogramBadge(
         } else {
             Icon(
                 Icons.Default.Person,
-                contentDescription = "Profile",
+                contentDescription = stringResource(R.string.profile_avatar),
                 tint = MaterialTheme.colorScheme.onPrimaryContainer,
                 modifier = Modifier.size(18.dp),
             )
@@ -135,7 +137,7 @@ internal fun ProfileCornerAvatar(
             } else {
                 Icon(
                     Icons.Default.Person,
-                    contentDescription = "Reader profile",
+                    contentDescription = stringResource(R.string.profile_reader_avatar),
                     tint = MaterialTheme.colorScheme.onPrimaryContainer,
                     modifier = Modifier.size(20.dp),
                 )
@@ -184,11 +186,11 @@ internal fun ProfileStatsSheet(
                 ProfileMonogramBadge(nameInput, modifier = Modifier.size(44.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        "Reader Profile & Stats",
+                        stringResource(R.string.profile_title),
                         style = MaterialTheme.typography.titleLarge.copy(fontFamily = FontFamily.Serif),
                     )
                     Text(
-                        "Unique ID: $previewId",
+                        stringResource(R.string.profile_unique_id, previewId),
                         style = EntangleMonoTextStyle,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.testTag("profileUniqueIdText"),
@@ -203,9 +205,13 @@ internal fun ProfileStatsSheet(
             ) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Today's reading goal", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
                         Text(
-                            "$todayMinutes / $selectedGoal min",
+                            stringResource(R.string.profile_today_goal),
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            stringResource(R.string.profile_goal_progress, todayMinutes, selectedGoal),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary,
                         )
@@ -215,8 +221,12 @@ internal fun ProfileStatsSheet(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Text(
-                        "This week: ${UserProfileStatsStore.formatReadingDuration(stats.thisWeekReadingMs)} · " +
-                            "Current streak: ${stats.currentStreakDays}d (best ${stats.longestStreakDays}d)",
+                        stringResource(
+                            R.string.profile_week_summary,
+                            UserProfileStatsStore.formatReadingDuration(stats.thisWeekReadingMs),
+                            stats.currentStreakDays,
+                            stats.longestStreakDays,
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -225,39 +235,39 @@ internal fun ProfileStatsSheet(
 
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 StatTile(
-                    label = "Total read",
+                    label = stringResource(R.string.profile_total_read),
                     value = UserProfileStatsStore.formatReadingDuration(stats.totalReadingMs),
-                    detail = "${stats.sessionsCount} sessions",
+                    detail = stringResource(R.string.profile_sessions, stats.sessionsCount),
                     modifier = Modifier.weight(1f),
                     tag = "statTotalRead",
                 )
                 StatTile(
-                    label = "Pages turned",
+                    label = stringResource(R.string.profile_pages_turned),
                     value = stats.pagesTurned.toString(),
-                    detail = "${stats.booksOpenedCount} books opened",
+                    detail = stringResource(R.string.profile_books_opened, stats.booksOpenedCount),
                     modifier = Modifier.weight(1f),
                     tag = "statPagesTurned",
                 )
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 StatTile(
-                    label = "Connections explored",
+                    label = stringResource(R.string.profile_connections_explored),
                     value = stats.connectionsExplored.toString(),
-                    detail = "${stats.feedbackSubmitted} votes given",
+                    detail = stringResource(R.string.profile_votes_given, stats.feedbackSubmitted),
                     modifier = Modifier.weight(1f),
                     tag = "statConnectionsExplored",
                 )
                 StatTile(
-                    label = "Words looked up",
+                    label = stringResource(R.string.profile_words_looked_up),
                     value = stats.dictionaryLookups.toString(),
-                    detail = "Long-press dictionary",
+                    detail = stringResource(R.string.profile_long_press_dictionary),
                     modifier = Modifier.weight(1f),
                     tag = "statLookups",
                 )
             }
 
             if (stats.topBooks.isNotEmpty()) {
-                Text("Reading time by book", style = MaterialTheme.typography.titleSmall)
+                Text(stringResource(R.string.profile_reading_time_by_book), style = MaterialTheme.typography.titleSmall)
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -279,7 +289,11 @@ internal fun ProfileStatsSheet(
                                     modifier = Modifier.weight(1f),
                                 )
                                 Text(
-                                    "${UserProfileStatsStore.formatReadingDuration(book.readingMs)} · ${book.pagesVisited}p",
+                                    stringResource(
+                                        R.string.profile_book_time,
+                                        UserProfileStatsStore.formatReadingDuration(book.readingMs),
+                                        book.pagesVisited,
+                                    ),
                                     style = EntangleMonoTextStyle,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -290,27 +304,28 @@ internal fun ProfileStatsSheet(
             }
 
             HorizontalDivider()
-            Text("Edit profile", style = MaterialTheme.typography.titleSmall)
+            Text(stringResource(R.string.profile_edit), style = MaterialTheme.typography.titleSmall)
             OutlinedTextField(
                 value = nameInput,
                 onValueChange = { nameInput = it.take(40) },
-                label = { Text("Display name") },
-                placeholder = { Text("e.g. Alex") },
+                label = { Text(stringResource(R.string.profile_display_name)) },
+                placeholder = { Text(stringResource(R.string.profile_display_name_hint)) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().testTag("profileNameInput"),
             )
-            Text("Daily reading goal", style = MaterialTheme.typography.labelLarge)
+            Text(stringResource(R.string.profile_daily_goal), style = MaterialTheme.typography.labelLarge)
+            val goalLabels = GOAL_PRESETS_MINUTES.map { it to stringResource(R.string.profile_goal_minutes, it) }.toMap()
             EntangleConnectedToggleGroup(
                 items = GOAL_PRESETS_MINUTES,
                 selected = { selectedGoal == it },
-                label = { "${it}m" },
+                label = { goalLabels.getValue(it) },
                 itemTag = { "profileGoalChip-$it" },
                 onSelect = { selectedGoal = it },
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                 modifier = Modifier.fillMaxWidth(),
             )
             Text(
-                "Your name and reading metrics stay local on this device. Only the pseudonymous ID ($previewId) is used to distinguish installs in diagnostics.",
+                stringResource(R.string.profile_privacy_note, previewId),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -319,17 +334,19 @@ internal fun ProfileStatsSheet(
             }
             @OptIn(ExperimentalMaterial3ExpressiveApi::class)
             val buttonShapes = ButtonDefaults.shapes()
+            val savedNotice = stringResource(R.string.profile_saved, previewId)
+            val resetNotice = stringResource(R.string.profile_stats_reset)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                 Button(
                     onClick = {
                         onSaveProfile(nameInput, selectedGoal)
-                        notice = "Saved profile ($previewId)."
+                        notice = savedNotice
                     },
                     shapes = buttonShapes,
                     modifier = Modifier.weight(1f).testTag("saveProfileButton"),
                 ) {
-                    Text("Save profile")
+                    Text(stringResource(R.string.profile_save))
                 }
                 if (confirmReset) {
                     @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -337,13 +354,13 @@ internal fun ProfileStatsSheet(
                         onClick = {
                             onResetStats()
                             confirmReset = false
-                            notice = "Reading stats reset."
+                            notice = resetNotice
                         },
                         shapes = buttonShapes,
                         modifier = Modifier.weight(1f),
-                    ) { Text("Confirm reset") }
+                    ) { Text(stringResource(R.string.profile_confirm_reset)) }
                 } else {
-                    TextButton(onClick = { confirmReset = true }) { Text("Reset stats") }
+                    TextButton(onClick = { confirmReset = true }) { Text(stringResource(R.string.profile_reset_stats)) }
                 }
             }
         }
