@@ -35,9 +35,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.entangle.app.R
 import dev.entangle.app.domain.SourcePassage
 import dev.entangle.app.domain.WordLookupState
 
@@ -59,7 +61,11 @@ internal fun WordLookupSheet(
         Column(Modifier.fillMaxHeight(0.68f)) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 22.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("Word meaning", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    Text(
+                        stringResource(R.string.lookup_word_meaning),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
                     val heading = state.headword.ifBlank { "Look up a word" }
                     Text(
                         heading,
@@ -67,7 +73,7 @@ internal fun WordLookupSheet(
                         modifier = Modifier.testTag("lookupHeadword"),
                     )
                 }
-                TextButton(onDismiss) { Text("Close") }
+                TextButton(onDismiss) { Text(stringResource(R.string.action_close)) }
             }
             LazyColumn(
                 contentPadding = PaddingValues(22.dp),
@@ -78,10 +84,10 @@ internal fun WordLookupSheet(
                 } else {
                     state.notice?.let { item { Text(it) } }
                     if (state.term.isNotBlank() && !state.headword.equals(state.term, ignoreCase = true)) {
-                        item { Text("Looked up “${state.term}” as “${state.headword}”.") }
+                        item { Text(stringResource(R.string.lookup_result, state.term, state.headword)) }
                     }
                     if (state.notice == null && state.definitions.isEmpty()) {
-                        item { Text("No dictionary definition found. Context from your books may help.") }
+                        item { Text(stringResource(R.string.lookup_no_definition)) }
                     }
                     itemsIndexed(state.definitions) { index, definition ->
                         val rank = index + 1
@@ -159,7 +165,7 @@ internal fun WordLookupSheet(
                         }
                     }
                     if (state.citations.isNotEmpty()) {
-                        item { Text("Usage in your books", style = MaterialTheme.typography.titleMedium) }
+                        item { Text(stringResource(R.string.lookup_usage), style = MaterialTheme.typography.titleMedium) }
                         items(state.citations, key = { it.id }) { passage ->
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(passage.documentTitle, style = MaterialTheme.typography.titleSmall)
@@ -177,7 +183,7 @@ internal fun WordLookupSheet(
                                 OutlinedButton(
                                     onClick = { onRead(passage) },
                                     shapes = ButtonDefaults.shapes(),
-                                ) { Text("Read book") }
+                                ) { Text(stringResource(R.string.lookup_read_book)) }
                             }
                         }
                     }

@@ -28,7 +28,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import dev.entangle.app.R
 import dev.entangle.app.domain.KnowledgeConcept
 import dev.entangle.app.domain.KnowledgeRelation
 import dev.entangle.app.domain.ReaderRelationship
@@ -69,8 +71,8 @@ internal fun ReaderRelationshipDialog(
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text("Save a relationship", style = MaterialTheme.typography.titleLarge)
-            Text("Choose two concepts and cite the words that support your interpretation.")
+            Text(stringResource(R.string.relationship_save_title), style = MaterialTheme.typography.titleLarge)
+            Text(stringResource(R.string.relationship_hint))
             RelationshipPicker(source?.label ?: "Choose source concept", concepts.filter { it.id != targetId }, { it.label }) {
                 sourceId = it.id
             }
@@ -78,28 +80,28 @@ internal fun ReaderRelationshipDialog(
             RelationshipPicker(target?.label ?: "Choose target concept", concepts.filter { it.id != sourceId }, { it.label }) {
                 targetId = it.id
             }
-            TextButton(onClick = { quote = passage.text }, enabled = !saving) { Text("Quote this passage") }
+            TextButton(onClick = { quote = passage.text }, enabled = !saving) { Text(stringResource(R.string.relationship_quote_passage)) }
             OutlinedTextField(
                 quote,
                 { quote = it },
-                label = { Text("Exact quote") },
+                label = { Text(stringResource(R.string.relationship_exact_quote)) },
                 maxLines = 4,
                 isError = quote.isNotBlank() && !quoteValid,
-                supportingText = { if (quote.isNotBlank() && !quoteValid) Text("Use exact wording from the passage.") },
+                supportingText = { if (quote.isNotBlank() && !quoteValid) Text(stringResource(R.string.relationship_exact_warning)) },
                 modifier = Modifier.fillMaxWidth().testTag("relationshipQuote"),
                 enabled = !saving,
             )
             OutlinedTextField(
                 interpretation,
                 { interpretation = it.take(500) },
-                label = { Text("Your interpretation") },
+                label = { Text(stringResource(R.string.relationship_interpretation)) },
                 maxLines = 3,
                 modifier = Modifier.fillMaxWidth().testTag("relationshipInterpretation"),
                 enabled = !saving,
             )
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onDismiss, enabled = !saving) { Text("Cancel") }
+                TextButton(onDismiss, enabled = !saving) { Text(stringResource(R.string.action_cancel)) }
                 Button(
                     onClick = {
                         if (source != null && target != null && relation != null) {

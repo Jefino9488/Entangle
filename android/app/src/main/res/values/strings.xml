@@ -159,6 +159,27 @@
     <string name="common_on">on</string>
     <string name="common_off">off</string>
 
+    <!-- Remaining reader and browser surfaces -->
+    <string name="bottom_connections">Connections</string>
+    <string name="bottom_page_range">1 to %1$d</string>
+    <string name="bottom_reset_zoom">Reset zoom</string>
+    <string name="bottom_indexed_text">Indexed text</string>
+    <string name="relationship_save_title">Save a relationship</string>
+    <string name="relationship_hint">Choose two concepts and cite the words that support your interpretation.</string>
+    <string name="relationship_quote_passage">Quote this passage</string>
+    <string name="relationship_exact_quote">Exact quote</string>
+    <string name="relationship_exact_warning">Use exact wording from the passage.</string>
+    <string name="relationship_interpretation">Your interpretation</string>
+    <string name="lookup_word_meaning">Word meaning</string>
+    <string name="lookup_result">Looked up “%1$s” as “%2$s”.</string>
+    <string name="lookup_no_definition">No dictionary definition found. Context from your books may help.</string>
+    <string name="lookup_usage">Usage in your books</string>
+    <string name="lookup_read_book">Read book</string>
+    <string name="browser_load_books">Load books</string>
+    <string name="browser_hide">Hide</string>
+    <string name="browser_open_origin">Open %1$s</string>
+    <string name="browser_refresh_grid">Refresh grid</string>
+
     <!-- Novel details and catalogue -->
     <string name="novel_open_page">Open page</string>
     <string name="novel_fast_download">Fast download (skip heavy indexing)</string>

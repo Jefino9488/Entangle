@@ -82,6 +82,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -515,7 +516,7 @@ internal fun BottomBookReaderDock(
                             enabled = current != null,
                             contentPadding = PaddingValues(horizontal = 10.dp),
                             modifier = Modifier.testTag("sheetConnections"),
-                        ) { Text("Connections", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                        ) { Text(stringResource(R.string.bottom_connections), maxLines = 1, overflow = TextOverflow.Ellipsis) }
                         IconButton(
                             onClick = { navigateTo(position + 1) },
                             enabled = position + 1 < count && (pdfVisible || openingError != null || !isPdf),
@@ -537,7 +538,7 @@ internal fun BottomBookReaderDock(
                 OutlinedTextField(
                     value = input,
                     onValueChange = { input = it.take(9) },
-                    label = { Text("1 to $count") },
+                    label = { Text(stringResource(R.string.bottom_page_range, count)) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 )
@@ -546,9 +547,9 @@ internal fun BottomBookReaderDock(
                 TextButton(enabled = destination != null, onClick = {
                     jumpOpen = false
                     destination?.let { navigateTo(it - 1) }
-                }) { Text("Go") }
+                }) { Text(stringResource(R.string.reader_go)) }
             },
-            dismissButton = { TextButton(onClick = { jumpOpen = false }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { jumpOpen = false }) { Text(stringResource(R.string.action_cancel)) } },
         )
     }
 }
@@ -649,7 +650,7 @@ private fun ZoomableBottomPdfPages(
                 tonalElevation = 3.dp,
             ) {
                 TextButton(onClick = { onTransform(1f, Offset.Zero) }, modifier = Modifier.testTag("resetDockZoom")) {
-                    Text("Reset zoom")
+                    Text(stringResource(R.string.bottom_reset_zoom))
                 }
             }
         }
@@ -715,8 +716,8 @@ private fun IndexedDockPage(
     // Later pages can fail individually inside the original PDF's scrolling list.
     Column(Modifier.fillMaxWidth().heightIn(min = 144.dp).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(message, style = MaterialTheme.typography.bodyMedium)
-        if (retry != null) TextButton(onClick = retry) { Text("Retry") }
-        if (passages.isNotEmpty()) Text("Indexed text", style = MaterialTheme.typography.titleSmall)
+        if (retry != null) TextButton(onClick = retry) { Text(stringResource(R.string.novel_reader_retry)) }
+        if (passages.isNotEmpty()) Text(stringResource(R.string.bottom_indexed_text), style = MaterialTheme.typography.titleSmall)
         passages.forEach { PassageText(it, settings) }
     }
 }
