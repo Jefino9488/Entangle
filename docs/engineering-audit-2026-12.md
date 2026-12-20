@@ -24,8 +24,8 @@ The lint report is the machine-readable baseline:
 
 ## Prioritised findings
 
-28 findings: 0 **S1**, 12 **S2**, 16 **S3**. Twenty-one were addressed in this pass
-(seventeen fully, four partially); the rest are listed with a proposed solution and
+28 findings: 0 **S1**, 12 **S2**, 16 **S3**. Twenty-two were addressed in this pass
+(eighteen fully, four partially); the rest are listed with a proposed solution and
 acceptance criteria. U-03 (small touch targets) was investigated and withdrawn:
 Material 3 `IconButton` applies `minimumInteractiveComponentSize()` after the
 caller modifier, so the 36-40 dp visuals still get 48 dp touch targets, which is
@@ -44,7 +44,7 @@ quality, **S3** maintainability or performance without immediate breakage.
 | A-02 | S2 | `rust/entangle-core/src/lib.rs` | Migration ladder was a hand-written `if version < N` chain, and each migration SQL file stamped `PRAGMA user_version` itself while the opener stamped it again. | Incremental migration history. | Single ordered `apply_migrations()` dispatch with data repairs beside their schema change, and one stamping site in the opener; tests now set the version they construct explicitly (**implemented**). | All migration/upgrade tests pass; adding v19 touches one dispatch arm; no migration file writes `user_version`. |
 | A-03 | S2 | `ui/EntangleApp.kt:357` | `LaunchedEffect(Unit) { delay(300); visitedTabs = Destination.entries.toSet() }` composes all four tabs (including the 1,821-line Home and 1,113-line Settings screens) 300 ms after launch. | Pre-warming to make first tab switch instant. | Compose tabs on demand (already done on navigation); if pre-warm is kept, gate it on idle and measure it. | Macrobenchmark shows lower startup compose/CPU with no regression in first-switch frame time. |
 | A-04 | S2 | `ui/EntangleApp.kt:191-199` | `visitedTabs` used `remember`, while `selectedTab` used `rememberSaveable`; after process death the two could disagree. | Mixed state-restoration choices. | `rememberSaveable` with a `listSaver` of destination names (**implemented**). | State restoration test after simulated process death. |
-| A-05 | S2 | `ui/EntangleTheme.kt` (was 403-442) | `EntangleFormatting` (filename cleanup and acronym casing) lived inside the theme file and hardcodes domain-specific prefixes and acronyms. | Utility accumulated where it was first needed. | Moved to `ui/EntangleFormatting.kt` (**implemented**); remaining: source prefix/acronym rules from configuration or the active domain profile. | Existing `EntangleFormattingTest` cases pass; theme file contains only theme concerns. |
+| A-05 | S2 | `ui/EntangleTheme.kt` (was 403-442) | `EntangleFormatting` (filename cleanup and acronym casing) lived inside the theme file and hardcodes domain-specific prefixes and acronyms. | Utility accumulated where it was first needed. | Moved to `ui/EntangleFormatting.kt` and the prefix/minor-word/acronym lists became an injectable `BookTitleRules` data class with defaults (**implemented**). | Existing `EntangleFormattingTest` cases pass; theme file contains only theme concerns. |
 | A-06 | S2 | `ui/EntangleApp.kt` navigation | The set of immersive routes is repeated four times in transition lambdas (fixed in this pass as `IMMERSIVE_ROUTES`). | Copy-paste. | Named route set. | One definition; transitions read from it. |
 
 ### UI, design system and accessibility
@@ -166,9 +166,9 @@ positive: the continuation is enqueued through `.fold(...).enqueue()`),
 
 ## Change report
 
-- **Completed and verified:** 17 findings fully (A-02, A-04, A-06, U-01, U-05,
-  U-06, U-07, U-09, U-10, U-11, C-01, C-02, C-03, R-02, R-03, D-01, D-02) and 4
-  partially (A-01, A-05, U-02).
+- **Completed and verified:** 18 findings fully (A-02, A-04, A-05, A-06, U-01,
+  U-05, U-06, U-07, U-09, U-10, U-11, C-01, C-02, C-03, R-02, R-03, D-01, D-02)
+  and 4 partially (A-01, U-02).
 - **Remaining:** the findings listed above, in priority order A-01 (ViewModel
   split), U-02 (string resources), A-03/D-03 (startup measurement and baseline
   profile), R-01 (device-scaled SQLite cache).
