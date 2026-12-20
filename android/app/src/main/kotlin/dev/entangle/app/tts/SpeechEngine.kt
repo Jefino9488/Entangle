@@ -94,6 +94,10 @@ enum class TtsModelVariant(
     ),
 }
 
+/** Playback-rate window after the narration profile multiplier is applied. */
+const val MIN_EFFECTIVE_SPEECH_RATE: Float = 0.65f
+const val MAX_EFFECTIVE_SPEECH_RATE: Float = 2.2f
+
 data class SpeechVoice(
     val id: String,
     val displayName: String,

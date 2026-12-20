@@ -2727,7 +2727,7 @@ class EntangleViewModel(
     }
 
     fun setTtsSpeed(speed: Float) {
-        updateReadingSettings(mutableState.value.readingSettings.copy(ttsSpeed = speed.coerceIn(0.65f, 2.0f)))
+        updateReadingSettings(mutableState.value.readingSettings.copy(ttsSpeed = speed.coerceIn(ReadingSettings.TTS_SPEED_RANGE)))
     }
 
     fun setAllowKokoroCpuAdvanced(enabled: Boolean) {

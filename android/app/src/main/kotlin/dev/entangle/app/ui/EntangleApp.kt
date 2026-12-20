@@ -9,6 +9,7 @@ import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
@@ -99,6 +100,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -142,18 +144,18 @@ private const val RESEARCH_READER = "ResearchReader"
 private val IMMERSIVE_ROUTES = setOf(READER, RESEARCH_READER, KNOWLEDGE, ASSISTANT)
 
 private enum class Destination(
-    val label: String,
+    @StringRes val labelRes: Int,
     val selectedIcon: @Composable () -> ImageVector,
     val unselectedIcon: @Composable () -> ImageVector,
 ) {
-    Library("Home", { Icons.Filled.Home }, { Icons.Outlined.Home }),
-    Discover("Discover", { Icons.Filled.Search }, { Icons.Outlined.Search }),
+    Library(R.string.nav_library, { Icons.Filled.Home }, { Icons.Outlined.Home }),
+    Discover(R.string.nav_discover, { Icons.Filled.Search }, { Icons.Outlined.Search }),
     History(
-        "History",
+        R.string.nav_history,
         { ImageVector.vectorResource(R.drawable.ic_history) },
         { ImageVector.vectorResource(R.drawable.ic_history) },
     ),
-    Settings("Settings", { Icons.Filled.Settings }, { Icons.Outlined.Settings }),
+    Settings(R.string.nav_settings, { Icons.Filled.Settings }, { Icons.Outlined.Settings }),
 }
 
 @Composable
@@ -325,7 +327,7 @@ fun EntangleApp(
                                                 Icon(vector, null)
                                             }
                                         },
-                                        label = { Text(item.label) },
+                                        label = { Text(stringResource(item.labelRes)) },
                                         modifier = Modifier.testTag("nav-${item.name}"),
                                     )
                                 }
@@ -945,7 +947,7 @@ private fun EntangleExpressiveNavBar(
                                     Icon(iconVector, contentDescription = null, tint = contentColor, modifier = iconModifier)
                                 }
                                 Text(
-                                    text = item.label,
+                                    text = stringResource(item.labelRes),
                                     style =
                                         MaterialTheme.typography.labelSmall.copy(
                                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,

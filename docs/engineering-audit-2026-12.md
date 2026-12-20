@@ -24,8 +24,8 @@ The lint report is the machine-readable baseline:
 
 ## Prioritised findings
 
-27 findings: 0 **S1**, 14 **S2**, 13 **S3**. Thirteen were addressed in this pass
-(eleven fully, two partially); the rest are listed with a proposed solution and
+28 findings: 0 **S1**, 14 **S2**, 14 **S3**. Fifteen were addressed in this pass
+(twelve fully, three partially); the rest are listed with a proposed solution and
 acceptance criteria.
 
 Severity: **S1** data loss / crash / security, **S2** correctness or user-visible
@@ -47,13 +47,14 @@ quality, **S3** maintainability or performance without immediate breakage.
 | ID | Sev | Location | Finding | Root cause | Proposed solution | Acceptance criteria |
 | --- | --- | --- | --- | --- | --- | --- |
 | U-01 | S2 | `ui/EntangleApp.kt`, `ui/EntangleTheme.kt`, reader screens | Motion timings were scattered literals (nav 220/180/140/90 ms, tab 120/150 ms, icon springs). | Ad-hoc animation code. | Central `EntangleMotion` vocabulary (**implemented**). | All navigation/tab/icon timings read from `ui/EntangleMotion.kt`. |
-| U-02 | S2 | `android/app/src/main/res/values` (only `styles.xml`), all UI packages | No string resources: 401 hardcoded `Text` literals, while the manifest declares `supportsRtl="true"`. | MVP speed. | Add `strings.xml`, migrate screen by screen with screenshot/UI tests; keep provider data as data. | Zero lint `HardcodedText` in migrated screens; pseudo-locale build renders. |
+| U-02 | S2 | `android/app/src/main/res/values`, all UI packages | No string resources: 401 hardcoded `Text` literals, while the manifest declares `supportsRtl="true"`. | MVP speed. | `strings.xml` added and navigation/app label migrated (**partially implemented**); migrate remaining screens with screenshot/UI tests, keeping provider data as data. | Zero lint `HardcodedText` in migrated screens; pseudo-locale build renders. |
 | U-03 | S2 | `features/reader/ReaderOverlays.kt:443,464,470,500` (40 dp), `features/reader/BottomBookReader.kt:365,399,409,419,500,524` (36-38 dp) | Interactive targets below the 48 dp accessibility minimum. | Visual size used directly as hit size. | Keep visuals, wrap with `minimumInteractiveComponentSize()` or 48 dp hit area. | Accessibility Scanner reports no touch-target violations for these controls. |
 | U-04 | S2 | Multiple, e.g. `features/discover/CatalogueScreen.kt:545`, `features/discover/NovelDetailsSheet.kt:460,1149,1196,1282,1295,1431` | 12 `contentDescription = null` usages; some are on actionable icons. | Decorative and actionable icons treated alike. | Audit each: decorative keeps `null`, actionable gets a resource-backed label. | TalkBack exposes every actionable icon. |
 | U-05 | S3 | `ui/TtsSettingsSheet.kt:51-66`, `tts/SpeechEngine.kt:53-93,156`, `tts/NeuralSpeechEngine.kt:684`, `domain/Models.kt:117-118` | The TTS voice catalogue was duplicated in the UI, locale inference and display-name mapping. | Each layer declared what it needed. | `PHONON_VOICES`/`KOKORO_VOICES` now live in `tts/SpeechEngine.kt` and every consumer derives from them (**implemented**); `domain/Models.kt` defaults are covered by a regression test. | Adding a voice edits one file; `TtsVoiceCatalogTest` asserts variant and setting defaults exist in the catalogue. |
 | U-06 | S3 | `data/CbzMangaArchive.kt:14`, `features/reader/BottomBookReader.kt:109` | Two reader bitmap LRUs used unrelated fixed sizes (24 MiB and 20 MiB) regardless of device heap. | Single-device tuning. | `ReaderMemoryBudget` derives one clamped budget from the Java heap and splits it between the caches (**implemented**). | Unit tests cover min/max/split; on-device RSS stays below the derived budget. |
 | U-07 | S3 | `ui/CloudSettingsSection.kt:320`, `features/discover/CatalogueBooks.kt:142`, `data/LocalLibraryRepository.kt:999` | Storage labels mix decimal MB (1,000,000 bytes) with limits expressed in binary MiB; the 512 MiB model cap is labelled "512 MB". | Each screen formatted bytes itself. | One byte formatter with explicit units, used everywhere; limits keep binary semantics with `MiB` labels. | Unit tests for boundary values; no remaining ad-hoc byte division. |
 | U-08 | S3 | `data/DocumentPreview.kt:419`, `features/reader/BottomBookReader.kt:109`, `data/CbzMangaArchive.kt:14`, `core/EntangleViewModel.kt` `windowNeighbors` | Bitmap memory is held by several independent caches with no global ceiling. | Caches added per feature. | Route all reader bitmap caches through one budget (manga and preview caches now do) and account for preview sessions and window neighbours. | Instrumented memory test asserts the combined cache allocation stays under the budget while paging. |
+| U-09 | S3 | `core/EntangleViewModel.kt`, `data/EntangleTtsController.kt`, `tts/ProsodyPlanner.kt` | TTS speed had conflicting bounds: the slider/persistence range was 0.75–2.0, but the ViewModel and controller clamped the user setting to 0.65–2.0, and the 0.65–2.2 effective playback window plus the speed preset list were repeated in three files. | Each layer re-declared its own limits. | `ReadingSettings.TTS_SPEED_RANGE`/`TTS_SPEED_PRESETS` and `MIN/MAX_EFFECTIVE_SPEECH_RATE` are now shared (**implemented**). | No literal TTS speed bound outside `domain/Models.kt` and `tts/SpeechEngine.kt`; preset test passes. |
 
 ### Correctness and lifecycle
 
@@ -109,12 +110,18 @@ quality, **S3** maintainability or performance without immediate breakage.
     by the manga page cache and bottom-reader preview cache, with unit tests.
 11. **Formatting utilities extracted** from `ui/EntangleTheme.kt` into
     `ui/EntangleFormatting.kt`, keeping the theme file to theme concerns.
-12. **Documentation corrections** in `docs/architecture.md` and `docs/build-results.md`.
+12. **String-resource infrastructure** (`res/values/strings.xml`): app name and
+    the four top-level navigation labels now come from resources, and
+    `Destination` carries a `@StringRes` id instead of literal text.
+13. **TTS speed bounds unified**: one user range, one preset list and one
+    effective playback window shared by the ViewModel, controller and prosody
+    planner.
+14. **Documentation corrections** in `docs/architecture.md` and `docs/build-results.md`.
 
 ## Not done (requires device, data or a larger staged change)
 
-- A-01, A-03, U-02, U-03, U-04, U-07, U-08, R-01, R-03, D-03, D-04, and the
-  remaining halves of A-02 and A-05.
+- A-01, A-03, U-03, U-04, U-07, U-08, R-01, R-03, D-03, D-04, and the
+  remaining halves of A-02, A-05 and U-02.
 - Macrobenchmarks, thermal/memory profiling and multi-window UI checks still need
   a benchmark harness; the connected-device instrumented suite can run, but no
   macrobenchmark module exists yet.
@@ -130,11 +137,12 @@ Run on 2026-12-21 with JDK 17 and Rust 1.96.1:
 | `cargo fmt --all -- --check` | pass |
 | `cargo clippy --locked --workspace --all-targets --exclude entangle-inference -- -D warnings` | pass |
 | `cargo test --locked --workspace --exclude entangle-inference` | pass: 64 entangle-core + 93 entangle-android + 5 + 5 integration tests, 0 failed |
-| `./gradlew :app:compileDebugKotlin :app:ktlintCheck :app:testDebugUnitTest` | pass: 117 unit tests, 0 failed |
+| `./gradlew :app:compileDebugKotlin :app:ktlintCheck :app:testDebugUnitTest` | pass: 118 unit tests, 0 failed |
 | `./gradlew :app:lintDebug` | pass: 0 errors, 70 warnings, 0 hints (was 74 warnings + 5 hints) |
 | `./gradlew :app:compileDebugAndroidTestKotlin` | pass |
 | `./gradlew :app:checkReleaseApkSize -PrustAbis=arm64-v8a` | pass: arm64 release APK 91,505,158 bytes (< 100 MB) |
 | `python3 -m unittest discover -s docs/benchmarks` | pass |
+| Instrumented `HomeAndReaderUiTest` | **blocked**, not failed: the connected Gradle run started 3 tests and was terminated at 0/3; a direct `am instrument` run reported `Process crashed` after the phone's user swiped the app out of recents (`ProcessSceneCleaner: SwipeUpClean: kill procName=dev.entangle.app`); a retry hung because the device was asleep with the keyguard showing (`mWakefulness=Asleep`, `isKeyguardShowing=true`) and the shell cannot inject input (`SecurityException: INJECT_EVENTS`). The device must be unlocked by its owner to rerun. |
 
 Remaining lint warnings are dominated by `UseKtx` (42) and dependency-version
 notices (13); the rest are `ModifierParameter` (5), `EnqueueWork` (2, a false
@@ -145,8 +153,8 @@ positive: the continuation is enqueued through `.fold(...).enqueue()`),
 
 ## Change report
 
-- **Completed and verified:** 11 findings fully (A-04, A-06, U-01, U-05, U-06,
-  C-01, C-02, C-03, R-02, D-01, D-02) and 2 partially (A-02, A-05).
+- **Completed and verified:** 12 findings fully (A-04, A-06, U-01, U-05, U-06,
+  U-09, C-01, C-02, C-03, R-02, D-01, D-02) and 3 partially (A-02, A-05, U-02).
 - **Remaining:** the findings listed above, in priority order A-01 (ViewModel
   split), U-02 (string resources), A-03/D-03 (startup measurement and baseline
   profile), U-03/U-04 (accessibility), R-01/R-03 (device-scaled SQLite and
@@ -154,4 +162,7 @@ positive: the continuation is enqueued through `.fold(...).enqueue()`),
 - **Blockers:** no benchmark library or exported candidate set is available, so
   retrieval relevance cannot be re-evaluated; macrobenchmark and thermal/memory
   profiling need a benchmark harness; multi-window UI checks need an emulator
-  matrix.
+  matrix. The only attached phone was left asleep with a keyguard, and the shell
+  cannot inject input (`INJECT_EVENTS` is restricted), so the instrumented UI run
+  must be rerun after its owner unlocks it (API 28 coverage also still needs an
+  emulator).

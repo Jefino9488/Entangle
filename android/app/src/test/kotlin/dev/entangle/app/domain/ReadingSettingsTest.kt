@@ -33,6 +33,13 @@ class ReadingSettingsTest {
     }
 
     @Test
+    fun ttsSpeedPresetsAreSortedAndInRange() {
+        val presets = ReadingSettings.TTS_SPEED_PRESETS
+        assertEquals(presets.sorted(), presets)
+        presets.forEach { assertTrue(it in ReadingSettings.TTS_SPEED_RANGE) }
+    }
+
+    @Test
     fun normalizedPreservesUnboundedSettings() {
         val settings = ReadingSettings(theme = "sepia", fontFace = "merriweather", ttsKokoroVoiceId = "af_heart")
 
