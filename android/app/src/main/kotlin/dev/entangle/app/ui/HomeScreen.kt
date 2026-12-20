@@ -978,7 +978,7 @@ internal fun HomeScreen(
                                                         style = MaterialTheme.typography.titleSmall,
                                                     )
                                                     Text(
-                                                        state.organizeStatus
+                                                        state.organizeStatus?.resolve()
                                                             ?: stringResource(R.string.home_categorize_hint),
                                                         style = MaterialTheme.typography.bodySmall,
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -21,6 +21,7 @@ import dev.entangle.app.data.AppUpdateManager
 import dev.entangle.app.data.BookCatalogCache
 import dev.entangle.app.data.BookCatalogClient
 import dev.entangle.app.data.BookCatalogEntry
+import dev.entangle.app.data.CatalogLookupResult
 import dev.entangle.app.data.CbzMangaArchive
 import dev.entangle.app.data.DiscoverCatalogHint
 import dev.entangle.app.data.DocumentPreview
@@ -192,7 +193,7 @@ data class AppState(
     val readingStats: ReadingStatsSummary = ReadingStatsSummary(),
     val catalogMetadata: Map<String, BookCatalogEntry> = emptyMap(),
     val organizingLibrary: Boolean = false,
-    val organizeStatus: String? = null,
+    val organizeStatus: NoticeText? = null,
     val appUpdate: AppUpdateState =
         AppUpdateState(
             currentVersionName = BuildConfig.VERSION_NAME,
@@ -265,6 +266,46 @@ class EntangleViewModel(
                 )
             },
         )
+    private val organizeCoordinator =
+        OrganizeCoordinator(
+            scope = viewModelScope,
+            organizer =
+                object : LibraryOrganizer {
+                    override suspend fun resolveCatalog(
+                        document: LibraryDocument,
+                        hint: DiscoverCatalogHint?,
+                        onlineLookupEnabled: Boolean,
+                    ): CatalogLookupResult? {
+                        val localFile = document.localPath.takeIf { it.isNotBlank() }?.let(::File)
+                        return BookCatalogClient.resolveBookCatalog(
+                            title = document.title,
+                            localFile = localFile,
+                            mediaType = document.mediaType,
+                            discoverHint = hint,
+                            onlineLookupEnabled = onlineLookupEnabled,
+                        )
+                    }
+
+                    override fun cachedEntry(documentId: String): BookCatalogEntry? = catalogCache.get(documentId)
+
+                    override fun cacheEntry(
+                        documentId: String,
+                        entry: BookCatalogEntry,
+                    ) = catalogCache.put(documentId, entry)
+
+                    override suspend fun resolveOrCreateCategory(name: String): String = repository.resolveOrCreateCategory(name).id
+
+                    override suspend fun assignCategory(
+                        documentId: String,
+                        categoryId: String,
+                    ): Boolean = repository.setCatalogCategory(documentId, categoryId)
+                },
+            now = { System.currentTimeMillis() },
+            onOrganizing = { organizing -> mutableState.update { it.copy(organizingLibrary = organizing) } },
+            onStatus = { status -> mutableState.update { it.copy(organizeStatus = status) } },
+            onLibraryChanged = { refreshLibrary() },
+            onCatalogMetadataChanged = { mutableState.update { it.copy(catalogMetadata = catalogCache.all()) } },
+        )
     private var conceptJob: Job? = null
     private val searchController =
         LibrarySearchController(
@@ -292,7 +333,6 @@ class EntangleViewModel(
             onLensResults = { result -> mutableState.update { it.copy(multiLensResult = result) } },
             onError = { error -> handleErrors { throw error } },
         )
-    private var organizeJob: Job? = null
     private var assistantJob: Job? = null
     private var linksJob: Job? = null
     private var cachedBoundsKey: Pair<String, Int>? = null
@@ -913,68 +953,11 @@ class EntangleViewModel(
         targets: List<Pair<LibraryDocument, DiscoverCatalogHint?>>,
         showBanner: Boolean,
     ) {
-        if (targets.isEmpty()) return
-        val onlineEnabled = mutableState.value.readingSettings.onlineCatalogLookup
-        if (showBanner) organizeJob?.cancel()
-        val job =
-            viewModelScope.launch {
-                if (showBanner) {
-                    mutableState.update {
-                        it.copy(organizingLibrary = true, organizeStatus = "Matching books with catalog…")
-                    }
-                }
-                try {
-                    var changed = false
-                    targets.forEachIndexed { index, (doc, hint) ->
-                        currentCoroutineContext().ensureActive()
-                        if (showBanner) {
-                            mutableState.update {
-                                it.copy(organizeStatus = "Checking ${index + 1} of ${targets.size}: ${doc.title}…")
-                            }
-                        }
-                        val localFile = doc.localPath.takeIf { it.isNotBlank() }?.let(::File)
-                        val result =
-                            runCatching {
-                                BookCatalogClient.resolveBookCatalog(
-                                    title = doc.title,
-                                    localFile = localFile,
-                                    mediaType = doc.mediaType,
-                                    discoverHint = hint,
-                                    onlineLookupEnabled = onlineEnabled,
-                                )
-                            }.getOrNull()
-                        val entry =
-                            BookCatalogEntry(
-                                author = result?.author ?: catalogCache.get(doc.id)?.author,
-                                primaryCategory = result?.primaryCategory,
-                                subjects = result?.subjects.orEmpty(),
-                                isbn = result?.isbn ?: catalogCache.get(doc.id)?.isbn,
-                                source = result?.source ?: "checked",
-                                updatedAtMs = System.currentTimeMillis(),
-                            )
-                        catalogCache.put(doc.id, entry)
-                        val categoryName = result?.primaryCategory
-                        if (!categoryName.isNullOrBlank()) {
-                            runCatching {
-                                val category = repository.resolveOrCreateCategory(categoryName)
-                                if (repository.setCatalogCategory(doc.id, category.id)) {
-                                    changed = true
-                                }
-                            }
-                        }
-                    }
-                    if (changed) {
-                        refreshLibrary()
-                    } else {
-                        mutableState.update { it.copy(catalogMetadata = catalogCache.all()) }
-                    }
-                } finally {
-                    if (showBanner) {
-                        mutableState.update { it.copy(organizingLibrary = false, organizeStatus = null) }
-                    }
-                }
-            }
-        if (showBanner) organizeJob = job
+        organizeCoordinator.organize(
+            targets = targets,
+            showBanner = showBanner,
+            onlineLookupEnabled = mutableState.value.readingSettings.onlineCatalogLookup,
+        )
     }
 
     private fun loadPassageLinks() {

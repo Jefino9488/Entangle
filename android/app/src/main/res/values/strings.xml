@@ -159,6 +159,10 @@
     <string name="common_on">on</string>
     <string name="common_off">off</string>
 
+    <!-- Library organization -->
+    <string name="organize_matching">Matching books with catalog…</string>
+    <string name="organize_checking">Checking %1$d of %2$d: %3$s…</string>
+
     <!-- Home actions -->
     <string name="home_organize">Organize</string>
     <string name="home_categorize_hint">Categorize automatically via Google Books &amp; Open Library</string>
