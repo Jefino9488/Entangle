@@ -1,5 +1,7 @@
 package dev.entangle.app.domain
 
+import androidx.annotation.StringRes
+
 data class LibraryDocument(
     val id: String,
     val title: String,
@@ -407,7 +409,7 @@ data class WordLookupState(
     val definitions: List<WordDefinition> = emptyList(),
     val citations: List<SourcePassage> = emptyList(),
     val loading: Boolean = true,
-    val notice: String? = null,
+    @param:StringRes val noticeRes: Int? = null,
     val lookupId: String = "",
     val detectedDomain: String = "general",
     val bookSubject: String = "Uncategorized",

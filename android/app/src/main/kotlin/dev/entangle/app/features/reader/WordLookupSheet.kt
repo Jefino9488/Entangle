@@ -82,11 +82,11 @@ internal fun WordLookupSheet(
                 if (state.loading) {
                     item { LoadingIndicator() }
                 } else {
-                    state.notice?.let { item { Text(it) } }
+                    state.noticeRes?.let { item { Text(stringResource(it)) } }
                     if (state.term.isNotBlank() && !state.headword.equals(state.term, ignoreCase = true)) {
                         item { Text(stringResource(R.string.lookup_result, state.term, state.headword)) }
                     }
-                    if (state.notice == null && state.definitions.isEmpty()) {
+                    if (state.noticeRes == null && state.definitions.isEmpty()) {
                         item { Text(stringResource(R.string.lookup_no_definition)) }
                     }
                     itemsIndexed(state.definitions) { index, definition ->

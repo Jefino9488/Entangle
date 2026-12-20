@@ -159,6 +159,13 @@
     <string name="common_on">on</string>
     <string name="common_off">off</string>
 
+    <!-- Notices -->
+    <string name="lookup_open_text_view">Open Text view to look up words on this Android version.</string>
+    <string name="lookup_hold_word">Hold directly on a printed word. Scanned pages need selectable text.</string>
+    <string name="lookup_failed">Could not look up this word.</string>
+    <string name="reference_passage_missing">This passage is no longer in the index.</string>
+    <string name="reference_context_failed">Could not load the surrounding passages.</string>
+
     <!-- More content descriptions and labels -->
     <string name="cd_clear_search">Clear search</string>
     <string name="cd_dismiss_update_banner">Dismiss update banner</string>

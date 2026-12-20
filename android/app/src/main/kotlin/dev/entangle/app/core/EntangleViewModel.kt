@@ -16,6 +16,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import dev.entangle.app.BuildConfig
+import dev.entangle.app.R
 import dev.entangle.app.data.AppUpdateManager
 import dev.entangle.app.data.BookCatalogCache
 import dev.entangle.app.data.BookCatalogClient
@@ -1656,7 +1657,7 @@ class EntangleViewModel(
             if (Build.VERSION.SDK_INT < 35) {
                 WordLookupState(
                     loading = false,
-                    notice = "Open Text view to look up words on this Android version.",
+                    noticeRes = R.string.lookup_open_text_view,
                     lookupId = lookupId,
                     detectedDomain = domain,
                     bookSubject = subject,
@@ -1683,7 +1684,7 @@ class EntangleViewModel(
                     )
                     WordLookupState(
                         loading = false,
-                        notice = "Hold directly on a printed word. Scanned pages need selectable text.",
+                        noticeRes = R.string.lookup_hold_word,
                         lookupId = lookupId,
                         detectedDomain = domain,
                         bookSubject = subject,
@@ -1758,7 +1759,7 @@ class EntangleViewModel(
                         WordLookupState(
                             term = term.orEmpty(),
                             loading = false,
-                            notice = "Could not look up this word.",
+                            noticeRes = R.string.lookup_failed,
                             lookupId = lookupId,
                             detectedDomain = activeDomain,
                             bookSubject = bookSubject,
