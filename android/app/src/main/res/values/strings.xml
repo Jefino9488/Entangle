@@ -159,6 +159,24 @@
     <string name="common_on">on</string>
     <string name="common_off">off</string>
 
+    <!-- Selection actions and Discover -->
+    <string name="reader_highlight_selection">Highlight</string>
+    <string name="reader_add_note">Add note</string>
+    <string name="reader_define">Define</string>
+    <string name="reader_speak">Speak</string>
+    <string name="reader_listen_here">Listen here</string>
+    <string name="reader_add_word">+Word</string>
+    <string name="reader_all">All</string>
+    <string name="action_dismiss">Dismiss</string>
+    <string name="action_download">Download</string>
+    <string name="discover_catalogue">Catalogue</string>
+    <string name="discover_download_link">Download from link</string>
+    <string name="discover_import_file">Import a file from device</string>
+    <string name="discover_add_to_library">Add to library</string>
+    <string name="discover_direct_link">Direct HTTPS file link</string>
+    <string name="discover_direct_link_hint">For links requiring sign-in or a queue, download in the catalogue.</string>
+    <string name="discover_file_name">File name with extension</string>
+
     <!-- Reader dialogs and updates -->
     <string name="reader_search_title">Search in book</string>
     <string name="reader_search_hint">Words or phrase</string>

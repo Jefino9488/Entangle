@@ -36,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -43,6 +44,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import dev.entangle.app.R
 import dev.entangle.app.data.LocalLibraryRepository
 import dev.entangle.app.ui.LocalEntangleBottomBarPadding
 import kotlinx.coroutines.delay
@@ -134,21 +136,21 @@ internal fun DiscoverScreen(
                     Modifier.weight(1f),
                     style = MaterialTheme.typography.headlineMedium.copy(fontFamily = FontFamily.Serif),
                 )
-                TextButton(onClick = { downloads = false }) { Text("Catalogue") }
+                TextButton(onClick = { downloads = false }) { Text(stringResource(R.string.discover_catalogue)) }
             }
         }
         state.notice?.let { notice ->
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(notice, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                    TextButton(onClick = { model.showNotice(null) }) { Text("Dismiss") }
+                    TextButton(onClick = { model.showNotice(null) }) { Text(stringResource(R.string.action_dismiss)) }
                 }
             }
         }
         item {
-            TextButton(enabled = !state.queueing, onClick = { addLink = true }) { Text("Download from link") }
+            TextButton(enabled = !state.queueing, onClick = { addLink = true }) { Text(stringResource(R.string.discover_download_link)) }
         }
-        item { TextButton(enabled = !importing, onClick = onPickFile) { Text("Import a file from device") } }
+        item { TextButton(enabled = !importing, onClick = onPickFile) { Text(stringResource(R.string.discover_import_file)) } }
         if (state.downloads.isEmpty()) item { Text(if (state.queueing) "Queuing download…" else "No Entangle downloads yet.") }
         items(state.downloads, key = { it.id }) { file ->
             Column(Modifier.fillMaxWidth()) {
@@ -170,7 +172,9 @@ internal fun DiscoverScreen(
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (file.canImport) {
-                    TextButton(enabled = !importing, onClick = { model.addToLibrary(file, onImport) }) { Text("Add to library") }
+                    TextButton(enabled = !importing, onClick = {
+                        model.addToLibrary(file, onImport)
+                    }) { Text(stringResource(R.string.discover_add_to_library)) }
                 }
             }
         }
@@ -197,7 +201,7 @@ private fun DirectDownloadDialog(
             Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("Download from link", style = MaterialTheme.typography.titleLarge)
+            Text(stringResource(R.string.discover_download_link), style = MaterialTheme.typography.titleLarge)
             OutlinedTextField(
                 link,
                 {
@@ -212,11 +216,11 @@ private fun DirectDownloadDialog(
                                 .orEmpty()
                     }
                 },
-                label = { Text("Direct HTTPS file link") },
+                label = { Text(stringResource(R.string.discover_direct_link)) },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 isError = link.isNotBlank() && uri == null,
-                supportingText = { Text("For links requiring sign-in or a queue, download in the catalogue.") },
+                supportingText = { Text(stringResource(R.string.discover_direct_link_hint)) },
                 modifier = Modifier.fillMaxWidth().testTag("directFileLink"),
             )
             OutlinedTextField(
@@ -225,14 +229,17 @@ private fun DirectDownloadDialog(
                     name = it
                     manuallyNamed = it.isNotBlank()
                 },
-                label = { Text("File name with extension") },
+                label = { Text(stringResource(R.string.discover_file_name)) },
                 singleLine = true,
                 isError = name.isNotEmpty() && !validName,
                 modifier = Modifier.fillMaxWidth().testTag("downloadFilename"),
             )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = onDismiss) { Text("Cancel") }
-                Button(enabled = uri != null && validName, onClick = { onDownload(link, name) }) { Text("Download") }
+                TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
+                Button(
+                    enabled = uri != null && validName,
+                    onClick = { onDownload(link, name) },
+                ) { Text(stringResource(R.string.action_download)) }
             }
         }
     }
