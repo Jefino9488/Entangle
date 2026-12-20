@@ -24,20 +24,50 @@ internal data class RemoteChapter(
     val title: String,
     val url: String,
     val number: String = "",
+    val dateOfRelease: String = "",
+)
+
+internal data class NovelReview(
+    val username: String,
+    val body: String,
+    val date: String = "",
+    val rating: Float? = null,
+    val avatarUrl: String? = null,
+    val containsSpoilers: Boolean = false,
 )
 
 internal data class NovelDetails(
     val novelId: String,
     val description: String,
     val chapters: List<RemoteChapter>,
+    val author: String = "",
+    val coverUrl: String? = null,
+    val status: String = "",
+    val rating: Float? = null,
+    val ratingCount: Int = 0,
+    val views: Int? = null,
+    val tags: List<String> = emptyList(),
+    val reviewsKey: String = "",
 )
 
-private const val USER_AGENT = "Entangle/1.0 (Android Book & Manga Reader)"
+private const val USER_AGENT =
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 private val HTML_MIME_SET = setOf("text/html", "application/xhtml+xml")
 
 internal suspend fun fetchCataloguePage(request: CatalogueRequest): CataloguePage =
     when (request.provider) {
         ArchiveCatalogue.InternetArchive -> archiveBooks(request)
+        ArchiveCatalogue.Gutenberg -> fetchGutenbergCatalogue(request)
+        ArchiveCatalogue.Chikari -> fetchChikariCatalogue(request)
+        ArchiveCatalogue.NovelBuddy -> fetchNovelBuddyCatalogue(request)
+        ArchiveCatalogue.MVLEMPYR -> fetchMvlempyrCatalogue(request)
+        ArchiveCatalogue.NovelBin -> fetchNovelBinCatalogue(request)
+        ArchiveCatalogue.FreeWebNovel -> fetchFreeWebNovelCatalogue(request)
+        ArchiveCatalogue.LibRead -> fetchLibReadCatalogue(request)
+        ArchiveCatalogue.BrightNovel -> fetchBrightNovelCatalogue(request)
+        ArchiveCatalogue.WuxiaClick -> fetchWuxiaClickCatalogue(request)
+        ArchiveCatalogue.PawRead -> fetchPawReadCatalogue(request)
+        ArchiveCatalogue.ReadNovelFreeBook -> fetchReadNovelFreeBookCatalogue(request)
         ArchiveCatalogue.MangaDex -> fetchMangaDexCatalogue(request)
         ArchiveCatalogue.ReadNovelFull -> fetchReadNovelFullCatalogue(request)
         ArchiveCatalogue.RoyalRoad -> fetchRoyalRoadCatalogue(request)
@@ -128,13 +158,7 @@ internal suspend fun loadReadNovelFullDetails(novelUrl: String): NovelDetails =
                 ?.groupValues
                 ?.get(1)
                 ?: throw IOException("Could not find novel ID for $novelUrl")
-        val descRaw =
-            Regex("""<div class="desc-text"[^>]*>(.*?)</div>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
-                .find(html)
-                ?.groupValues
-                ?.get(1)
-                .orEmpty()
-        val description = htmlToPlainText(descRaw)
+        val meta = extractAllNovelMetadata(html, baseHost = "https://readnovelfull.com")
         val archiveHtml = readHttpText("https://readnovelfull.com/ajax/chapter-archive?novelId=$novelId")
         val chapters =
             Regex("""<a\s+[^>]*href=["']([^"']+)["'][^>]*title=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
@@ -151,7 +175,17 @@ internal suspend fun loadReadNovelFullDetails(novelUrl: String): NovelDetails =
                         number = "${idx + 1}",
                     )
                 }.toList()
-        NovelDetails(novelId, description, chapters)
+        NovelDetails(
+            novelId = novelId,
+            description = meta.description,
+            chapters = chapters,
+            author = meta.author,
+            coverUrl = meta.coverUrl,
+            status = meta.status,
+            rating = meta.rating,
+            ratingCount = meta.ratingCount,
+            tags = meta.tags,
+        )
     }
 
 internal suspend fun downloadNovelChaptersAsHtml(
@@ -171,12 +205,7 @@ internal suspend fun downloadNovelChaptersAsHtml(
         chapters.forEachIndexed { idx, chapter ->
             onProgress("Downloading ${idx + 1} / ${chapters.size}: ${chapter.title}")
             if (source == ArchiveCatalogue.RoyalRoad && idx > 0) kotlinx.coroutines.delay(400)
-            val content =
-                if (source == ArchiveCatalogue.RoyalRoad) {
-                    fetchRoyalRoadChapterBody(chapter.id)
-                } else {
-                    extractReadNovelFullChapterBody(readHttpText(chapter.url))
-                }
+            val content = fetchNovelChapterBody(source, chapter)
             val anchor = "ch-$idx"
             tocBuilder.append("""<li><a href="#$anchor">${escapeHtml(chapter.title)}</a></li>""")
             bodyBuilder.append("""<section id="$anchor"><h2>${escapeHtml(chapter.title)}</h2>$content</section><hr/>""")
@@ -360,10 +389,33 @@ internal suspend fun loadRoyalRoadDetails(book: CatalogueBook): NovelDetails =
                     ?.toLongOrNull()
                 ?: throw IOException("Could not find Royal Road fiction ID.")
         val fiction = JSONObject(royalRoadGuard(readHttpText("$ROYAL_ROAD_API/fiction/$fictionId")))
+        val tagsArr = fiction.optJSONArray("tags")
+        val parsedTags =
+            buildList {
+                if (tagsArr != null) {
+                    for (i in 0 until tagsArr.length()) {
+                        val t = tagsArr.optString(i).trim()
+                        if (t.isNotBlank()) add(t)
+                    }
+                }
+            }
+        val ratingVal = fiction.optDouble("averageRating", 0.0).takeIf { it > 0.0 }?.toFloat()
         NovelDetails(
             novelId = fictionId.toString(),
             description = htmlToPlainText(fiction.optString("description")),
             chapters = parseRoyalRoadChapters(fiction),
+            author =
+                fiction
+                    .optJSONObject("authorInfo")
+                    ?.optString("username")
+                    .orEmpty()
+                    .ifBlank { book.author },
+            coverUrl = fiction.optString("cover").ifBlank { book.cover },
+            status = fiction.optString("status").trim().replaceFirstChar { it.uppercase() },
+            rating = ratingVal,
+            ratingCount = fiction.optInt("ratingCount", fiction.optInt("ratingsCount", 0)),
+            views = fiction.optInt("views", 0).takeIf { it > 0 },
+            tags = parsedTags,
         )
     }
 
@@ -402,11 +454,29 @@ internal suspend fun fetchNovelChapterBody(
     source: ArchiveCatalogue,
     chapter: RemoteChapter,
 ): String =
-    if (source == ArchiveCatalogue.RoyalRoad) {
-        fetchRoyalRoadChapterBody(chapter.id)
-    } else {
-        withContext(Dispatchers.IO) { extractReadNovelFullChapterBody(readHttpText(chapter.url)) }
+    when (source) {
+        ArchiveCatalogue.RoyalRoad -> fetchRoyalRoadChapterBody(chapter.id)
+        ArchiveCatalogue.ReadNovelFull, ArchiveCatalogue.NovelBin ->
+            withContext(Dispatchers.IO) { extractReadNovelFullChapterBody(readHttpText(chapter.url)) }
+        else -> fetchQuickNovelChapterBody(source, chapter)
     }
+
+internal suspend fun loadNovelDetailsForProvider(
+    source: ArchiveCatalogue,
+    book: CatalogueBook,
+): NovelDetails =
+    when (source) {
+        ArchiveCatalogue.ReadNovelFull -> loadReadNovelFullDetails(book.url)
+        ArchiveCatalogue.RoyalRoad -> loadRoyalRoadDetails(book)
+        else -> loadQuickNovelDetails(source, book)
+    }
+
+internal suspend fun loadNovelReviewsForProvider(
+    source: ArchiveCatalogue,
+    book: CatalogueBook,
+    details: NovelDetails?,
+    page: Int = 1,
+): List<NovelReview> = loadQuickNovelReviews(source, book, details, page)
 
 internal suspend fun loadStandardEbooksFiles(bookUrl: String): List<CatalogueFile> =
     withContext(Dispatchers.IO) {
@@ -441,13 +511,15 @@ internal suspend fun loadStandardEbooksFiles(bookUrl: String): List<CatalogueFil
 internal suspend fun loadOpenLibraryFiles(book: CatalogueBook): List<CatalogueFile> =
     withContext(Dispatchers.IO) {
         val collected = mutableListOf<CatalogueFile>()
-        for (iaId in book.iaIdentifiers.take(3)) {
+        for (iaId in book.iaIdentifiers.take(5)) {
             runCatching { archiveFilesForId(iaId, book.title) }.getOrNull()?.let { files ->
                 collected += files
             }
-            if (collected.isNotEmpty()) break
+            if (collected.any { it.filename.endsWith(".epub", ignoreCase = true) }) break
         }
-        collected.distinctBy { it.url }
+        collected.distinctBy { it.url }.sortedBy { f ->
+            if (f.filename.endsWith(".epub", ignoreCase = true)) 0 else 1
+        }
     }
 
 internal suspend fun downloadDirectFileToTemp(
@@ -835,9 +907,9 @@ private fun parseArxivAtom(xml: String): List<CatalogueBook> {
     return items
 }
 
-private fun extractReadNovelFullChapterBody(html: String): String {
+internal fun extractReadNovelFullChapterBody(html: String): String {
     val startMarker =
-        Regex("""<div[^>]*id=["']chr-content["'][^>]*>""", RegexOption.IGNORE_CASE).find(html)
+        Regex("""<div[^>]*(?:id=["']chr-content["']|id=["']chapter-content["'])[^>]*>""", RegexOption.IGNORE_CASE).find(html)
             ?: return "<p>Unable to extract chapter text.</p>"
     val afterStart = html.substring(startMarker.range.last + 1)
     val endIdx =
@@ -845,15 +917,32 @@ private fun extractReadNovelFullChapterBody(html: String): String {
             .find(afterStart)
             ?.range
             ?.first
-            ?: (afterStart.indexOf("</div>").takeIf { it >= 0 } ?: afterStart.length)
+            ?: findClosingDivOffset(afterStart)
     var body = afterStart.substring(0, endIdx)
     body = body.replace(Regex("""<ins\b[^>]*>.*?</ins>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)), "")
     return sanitizeNovelChapterBody(body)
+        .replace(
+            " If you find any errors ( broken links, non-standard content, etc.. ), " +
+                "Please let us know &lt; report chapter &gt; so we can fix it as soon as possible.",
+            " ",
+        ).replace("[Updated from F r e e w e b n o v e l. c o m]", "")
 }
 
-private fun decodeHtml(input: String): String = Html.fromHtml(input, Html.FROM_HTML_MODE_LEGACY).toString()
+internal fun decodeHtml(input: String): String =
+    runCatching { Html.fromHtml(input, Html.FROM_HTML_MODE_LEGACY).toString() }
+        .getOrElse {
+            // Pure-JVM unit tests run without Android framework Html.fromHtml stubbed reliably
+            input
+                .replace(Regex("<[^>]+>"), " ")
+                .replace("&amp;", "&")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .replace("&nbsp;", " ")
+        }
 
-private fun htmlToPlainText(input: String): String = decodeHtml(input).replace(Regex("""\s+"""), " ").trim()
+internal fun htmlToPlainText(input: String): String = decodeHtml(input).replace(Regex("""\s+"""), " ").trim()
 
 internal fun escapeHtml(input: String): String =
     input
@@ -862,13 +951,17 @@ internal fun escapeHtml(input: String): String =
         .replace(">", "&gt;")
         .replace("\"", "&quot;")
 
-private fun readHttpText(url: String): String = String(readHttpBytes(url), Charsets.UTF_8)
+internal fun readHttpText(
+    url: String,
+    headers: Map<String, String> = emptyMap(),
+): String = String(readHttpBytes(url, headers = headers), Charsets.UTF_8)
 
-private fun readHttpBytes(
+internal fun readHttpBytes(
     url: String,
     method: String = "GET",
     requestBody: ByteArray? = null,
     contentType: String? = null,
+    headers: Map<String, String> = emptyMap(),
 ): ByteArray {
     var currentUrl = url
     var redirects = 0
@@ -876,11 +969,12 @@ private fun readHttpBytes(
         val conn = URL(currentUrl).openConnection() as HttpURLConnection
         try {
             conn.instanceFollowRedirects = false
-            conn.connectTimeout = 10000
+            conn.connectTimeout = 12000
             conn.readTimeout = 25000
             conn.requestMethod = method
             conn.setRequestProperty("User-Agent", USER_AGENT)
             conn.setRequestProperty("Accept", "*/*")
+            headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
             if (requestBody != null) {
                 conn.doOutput = true
                 if (contentType != null) conn.setRequestProperty("Content-Type", contentType)

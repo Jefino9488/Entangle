@@ -121,7 +121,13 @@ internal fun archiveFiles(
         val path = file.optString("name")
         val name = path.substringAfterLast('/')
         val ext = name.substringAfterLast('.').lowercase()
+        val format = file.optString("format").lowercase()
+        val isDrmEncrypted =
+            name.endsWith("_lcp.epub", ignoreCase = true) ||
+                name.contains(".lcp.", ignoreCase = true) ||
+                "lcp" in format
         if (ext !in order ||
+            isDrmEncrypted ||
             file.optBoolean("private") ||
             !usableFilename(name) ||
             name.endsWith("_meta.txt") ||

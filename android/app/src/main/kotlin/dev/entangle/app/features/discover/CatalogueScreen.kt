@@ -6,8 +6,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,22 +13,16 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.ArrowDropDown
@@ -38,34 +30,23 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -79,7 +60,6 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -88,7 +68,6 @@ import androidx.core.net.toUri
 import coil.compose.AsyncImage
 import dev.entangle.app.R
 import dev.entangle.app.data.DiscoverCatalogHint
-import dev.entangle.app.data.LocalLibraryRepository
 import dev.entangle.app.data.NovelStreamStore
 import dev.entangle.app.domain.ReadingSettings
 import dev.entangle.app.ui.LocalEntangleBottomBarPadding
@@ -630,58 +609,112 @@ private fun BookDetails(
     val appContext = LocalContext.current.applicationContext
     val streamStore = remember(appContext) { NovelStreamStore(appContext) }
     var files by remember(book) { mutableStateOf<List<CatalogueFile>?>(null) }
+    var novelDetails by remember(book) { mutableStateOf<NovelDetails?>(null) }
     var chapters by remember(book) { mutableStateOf<List<RemoteChapter>?>(null) }
-    var description by remember(book) { mutableStateOf("") }
+    var loadingDetails by remember(book) { mutableStateOf(!provider.usesWebBrowser) }
     var failed by remember(book) { mutableStateOf(false) }
+    var detailAttempt by remember(book) { mutableIntStateOf(0) }
 
-    LaunchedEffect(book, provider) {
+    LaunchedEffect(book, provider, detailAttempt) {
         if (provider.usesWebBrowser) return@LaunchedEffect
+        loadingDetails = true
+        failed = false
         try {
-            when (provider) {
-                ArchiveCatalogue.InternetArchive -> files = archiveFiles(book)
-                ArchiveCatalogue.StandardEbooks -> files = loadStandardEbooksFiles(book.url)
-                ArchiveCatalogue.OpenLibrary -> files = loadOpenLibraryFiles(book)
-                ArchiveCatalogue.Arxiv -> files = listOfNotNull(book.directFile)
-                ArchiveCatalogue.MangaDex -> chapters = loadMangaDexChapters(book.providerId)
-                ArchiveCatalogue.ReadNovelFull -> {
-                    val details = loadReadNovelFullDetails(book.url)
-                    description = details.description
-                    chapters = details.chapters
+            when {
+                provider == ArchiveCatalogue.InternetArchive -> files = archiveFiles(book)
+                provider == ArchiveCatalogue.Gutenberg -> files = loadGutenbergFiles(book.url)
+                provider == ArchiveCatalogue.StandardEbooks -> files = loadStandardEbooksFiles(book.url)
+                provider == ArchiveCatalogue.OpenLibrary -> files = loadOpenLibraryFiles(book)
+                provider == ArchiveCatalogue.Arxiv -> files = listOfNotNull(book.directFile)
+                provider == ArchiveCatalogue.MangaDex -> chapters = loadMangaDexChapters(book.providerId)
+                provider.isNovelProvider -> {
+                    val loaded = loadNovelDetailsForProvider(provider, book)
+                    novelDetails = loaded
+                    chapters = loaded.chapters
                 }
-                ArchiveCatalogue.RoyalRoad -> {
-                    val details = loadRoyalRoadDetails(book)
-                    description = details.description
-                    chapters = details.chapters
-                }
-                ArchiveCatalogue.ZLibrary, ArchiveCatalogue.Anna -> Unit
             }
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (_: Exception) {
             failed = true
+        } finally {
+            loadingDetails = false
         }
     }
 
-    BookDetailsSheet(
+    if (provider.isNovelProvider || provider == ArchiveCatalogue.MangaDex) {
+        val resolvedDetails =
+            novelDetails ?: chapters?.let { list ->
+                NovelDetails(novelId = book.providerId, description = "", chapters = list)
+            }
+        NovelResultSheet(
+            provider = provider,
+            book = book,
+            details = resolvedDetails,
+            loading = loadingDetails,
+            failed = failed,
+            streamStore = streamStore,
+            onRetry = { detailAttempt++ },
+            onStreamChapter = { idx ->
+                val list = chapters
+                if (!list.isNullOrEmpty()) {
+                    onStreamNovel(NovelStreamRequest(book, provider, list, idx))
+                }
+            },
+            onDownloadNovel = { selectedChapters, skipIndexing ->
+                dismiss()
+                model.setPendingCatalogHint(
+                    book.title,
+                    DiscoverCatalogHint(
+                        author = resolvedDetails?.author?.ifBlank { book.author } ?: book.author.takeIf { it.isNotBlank() },
+                        category = resolvedDetails?.tags?.firstOrNull() ?: "Web Novels",
+                        subjects = resolvedDetails?.tags.orEmpty(),
+                    ),
+                )
+                model.downloadNovelChaptersAndImport(
+                    title = book.title,
+                    author = resolvedDetails?.author?.ifBlank { book.author } ?: book.author,
+                    chapters = selectedChapters,
+                    skipIndexing = skipIndexing,
+                    onImportLocal = onImportLocal,
+                    source = provider,
+                    coverUrl = resolvedDetails?.coverUrl ?: book.cover,
+                )
+            },
+            onDownloadManga = { selectedChapters ->
+                dismiss()
+                model.setPendingCatalogHint(
+                    book.title,
+                    DiscoverCatalogHint(
+                        author = book.author.takeIf { it.isNotBlank() },
+                        category = "Manga",
+                    ),
+                )
+                model.downloadMangaChaptersAndImport(
+                    title = book.title,
+                    chapters = selectedChapters,
+                    onImportLocal = onImportLocal,
+                )
+            },
+            dismiss = dismiss,
+        )
+        return
+    }
+
+    BookResultSheet(
         provider = provider,
         book = book,
         files = files,
-        chapters = chapters,
-        description = description,
+        description = novelDetails?.description.orEmpty(),
         failed = failed,
+        streamStore = streamStore,
+        onRetry = { detailAttempt++ },
         onDownloadFile = { file, skipIndexing ->
             dismiss()
-            val defaultCategory =
-                when (provider) {
-                    ArchiveCatalogue.MangaDex -> "Manga"
-                    ArchiveCatalogue.ReadNovelFull, ArchiveCatalogue.RoyalRoad -> "Web Novels"
-                    else -> null
-                }
             model.setPendingCatalogHint(
                 book.title,
                 DiscoverCatalogHint(
                     author = book.author.takeIf { it.isNotBlank() },
-                    category = defaultCategory,
                 ),
             )
             model.downloadAndAutoImport(
@@ -724,631 +757,12 @@ private fun BookDetails(
             }
         },
         onStreamWebUrl = onStreamWebUrl,
-        onDownloadManga = { selectedChapters ->
-            dismiss()
-            model.setPendingCatalogHint(
-                book.title,
-                DiscoverCatalogHint(
-                    author = book.author.takeIf { it.isNotBlank() },
-                    category = "Manga",
-                ),
-            )
-            model.downloadMangaChaptersAndImport(
-                title = book.title,
-                chapters = selectedChapters,
-                onImportLocal = onImportLocal,
-            )
-        },
-        onDownloadNovel = { selectedChapters, skipIndexing ->
-            dismiss()
-            model.setPendingCatalogHint(
-                book.title,
-                DiscoverCatalogHint(
-                    author = book.author.takeIf { it.isNotBlank() },
-                    category = "Web Novels",
-                ),
-            )
-            model.downloadNovelChaptersAndImport(
-                title = book.title,
-                author = book.author,
-                chapters = selectedChapters,
-                skipIndexing = skipIndexing,
-                onImportLocal = onImportLocal,
-                source = provider,
-                coverUrl = book.cover,
-            )
-        },
         onHintExtracted = { title, hint -> model.setPendingCatalogHint(title, hint) },
         dismiss = dismiss,
-        savedChapterIndex =
-            chapters
-                ?.let { list ->
-                    val saved = streamStore.load(novelStreamKey(provider, book))?.chapterIndex ?: 0
-                    saved.coerceIn(0, (list.size - 1).coerceAtLeast(0))
-                } ?: 0,
-        onStreamChapter = { idx ->
-            val list = chapters
-            if (!list.isNullOrEmpty()) {
-                onStreamNovel(NovelStreamRequest(book, provider, list, idx))
-            }
-        },
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
-@Composable
-private fun BookDetailsSheet(
-    provider: ArchiveCatalogue,
-    book: CatalogueBook,
-    files: List<CatalogueFile>?,
-    chapters: List<RemoteChapter>?,
-    description: String,
-    failed: Boolean,
-    onDownloadFile: (CatalogueFile, Boolean) -> Unit,
-    onStreamFile: (CatalogueFile) -> Unit,
-    onDownloadIntercepted: (title: String, InterceptedDownload, skipIndexing: Boolean, isStream: Boolean) -> Unit,
-    onStreamWebUrl: (title: String, url: String) -> Unit,
-    onDownloadManga: (List<RemoteChapter>) -> Unit,
-    onDownloadNovel: (List<RemoteChapter>, Boolean) -> Unit,
-    dismiss: () -> Unit,
-    savedChapterIndex: Int = 0,
-    onStreamChapter: (Int) -> Unit = {},
-    onHintExtracted: (String, DiscoverCatalogHint) -> Unit = { _, _ -> },
-) {
-    var skipIndexing by remember(book) {
-        mutableStateOf(
-            provider == ArchiveCatalogue.MangaDex ||
-                provider == ArchiveCatalogue.ReadNovelFull ||
-                provider == ArchiveCatalogue.RoyalRoad,
-        )
-    }
-    val selectedIds = remember(book) { mutableStateListOf<String>() }
-
-    // Background Z-Library / Anna's Archive book detail state (never auto-downloads).
-    var scraped by remember(book) { mutableStateOf<ProviderScrapedDetails?>(null) }
-    var bgLoading by remember(book) { mutableStateOf(provider.usesWebBrowser) }
-    var bgError by remember(book) { mutableStateOf<String?>(null) }
-    var websiteVisible by remember(book) { mutableStateOf(false) }
-    var downloadSeq by remember(book) { mutableLongStateOf(0L) }
-    var downloadCommand by remember(book) { mutableStateOf<ProviderDownloadCommand?>(null) }
-    var actionStatus by remember(book) { mutableStateOf<String?>(null) }
-
-    val displayTitle = scraped?.title?.ifBlank { book.title } ?: book.title
-    val displaySubtitle = scraped?.subtitle.orEmpty()
-    val displayAuthor = scraped?.author?.ifBlank { book.author } ?: book.author
-    val displayCover = scraped?.cover ?: book.cover
-    val displayDescription = scraped?.description?.ifBlank { description } ?: description
-    val displayRating = scraped?.rating?.ifBlank { book.rating } ?: book.rating
-
-    ModalBottomSheet(
-        onDismissRequest = dismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-    ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                verticalAlignment = Alignment.Top,
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-                    modifier = Modifier.width(86.dp).aspectRatio(0.68f),
-                ) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text(
-                            displayTitle.take(1).uppercase(),
-                            style = MaterialTheme.typography.headlineMedium.copy(fontFamily = FontFamily.Serif),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        if (displayCover != null) {
-                            AsyncImage(
-                                model = displayCover,
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                    }
-                }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        displayTitle,
-                        style = MaterialTheme.typography.titleLarge.copy(fontFamily = FontFamily.Serif),
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (displaySubtitle.isNotBlank()) {
-                        Text(
-                            displaySubtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    if (displayAuthor.isNotBlank()) {
-                        Text(displayAuthor, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                    }
-                    val quickBadges =
-                        listOfNotNull(
-                            displayRating.takeIf { it.isNotBlank() },
-                            book.formatLabel.takeIf { it.isNotBlank() },
-                            book.fileSizeLabel.takeIf { it.isNotBlank() },
-                            book.year.takeIf { it.isNotBlank() },
-                            book.language.takeIf { it.isNotBlank() },
-                        ).distinct()
-                    if (quickBadges.isNotEmpty()) {
-                        Text(
-                            quickBadges.joinToString(" · "),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else if (book.metadata.isNotBlank()) {
-                        Text(
-                            book.metadata,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-
-            if (provider.usesWebBrowser && bgLoading && scraped == null) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                    Text(
-                        "Loading details & formats from ${provider.label}…",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            val allProps = scraped?.properties.orEmpty()
-            val categoryValue =
-                allProps
-                    .firstOrNull { (k, _) ->
-                        k.contains("categor", ignoreCase = true) ||
-                            k.contains("subject", ignoreCase = true) ||
-                            k.contains("genre", ignoreCase = true)
-                    }?.second
-                    ?.substringAfter(" - ")
-                    ?.substringAfter(" / ")
-                    ?.trim()
-                    .orEmpty()
-            val compactMeta =
-                allProps
-                    .filterNot { (k, _) ->
-                        val lower = k.lowercase()
-                        "categor" in lower ||
-                            "subject" in lower ||
-                            "genre" in lower ||
-                            lower == "content type" ||
-                            lower == "year" ||
-                            lower == "language" ||
-                            lower == "file"
-                    }.take(4)
-                    .map { (k, v) -> "${k.replace("ISBN, ASIN, ISSN", "ID")}: $v" }
-            if (categoryValue.isNotBlank() || compactMeta.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (categoryValue.isNotBlank()) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
-                        ) {
-                            Text(
-                                categoryValue,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                    if (compactMeta.isNotEmpty()) {
-                        Text(
-                            compactMeta.joinToString(" · "),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-
-            if (displayDescription.isNotBlank()) {
-                var expanded by remember(book) { mutableStateOf(false) }
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("About this book", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                    Text(
-                        displayDescription,
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = if (expanded) Int.MAX_VALUE else 5,
-                        overflow = if (expanded) TextOverflow.Visible else TextOverflow.Ellipsis,
-                        modifier = Modifier.clickable { expanded = !expanded },
-                    )
-                    if (displayDescription.length > 220) {
-                        Text(
-                            if (expanded) "Show less" else "Show more",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.clickable { expanded = !expanded },
-                        )
-                    }
-                }
-            }
-
-            if (provider != ArchiveCatalogue.MangaDex) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Fast read (skip heavy indexing)", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            "Open immediately; index later from Home if needed",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(checked = skipIndexing, onCheckedChange = { skipIndexing = it })
-                }
-            }
-
-            HorizontalDivider()
-
-            when {
-                provider.usesWebBrowser -> {
-                    val details = scraped
-                    actionStatus?.let { status ->
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                            Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                        }
-                    }
-                    if (!details?.quotaMessage.isNullOrBlank()) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.errorContainer,
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                details!!.quotaMessage,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.padding(10.dp),
-                            )
-                        }
-                    }
-                    if (bgError != null && details == null) {
-                        Text(
-                            bgError.orEmpty(),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                    if (details != null && (details.needsLogin || details.needsChallenge) && details.formats.none { !it.requiresLogin }) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    if (details.needsChallenge) {
-                                        "${provider.label} requires quick browser verification."
-                                    } else {
-                                        "Sign in to ${provider.label} to unlock downloads & online reading."
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                )
-                                Button(
-                                    onClick = { websiteVisible = true },
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text(if (details.needsChallenge) "Verify in browser" else "Sign in to ${provider.label}")
-                                }
-                            }
-                        }
-                    }
-
-                    // Stream Reading (only shown when verified same-domain online reader works)
-                    details?.streamUrl?.let { sUrl ->
-                        FilledTonalButton(
-                            onClick = { onStreamWebUrl(displayTitle, sUrl) },
-                            modifier = Modifier.fillMaxWidth().height(46.dp),
-                            shape = RoundedCornerShape(14.dp),
-                        ) {
-                            Text(
-                                if (details.streamLabel.isNotBlank()) {
-                                    "${details.streamLabel} · Stream"
-                                } else {
-                                    "Read Online · Stream"
-                                },
-                            )
-                        }
-                    }
-
-                    // On-click Download buttons (HTML conversions filtered out; no fake Z-Library stream button)
-                    val formats = details?.formats.orEmpty()
-                    if (formats.isNotEmpty()) {
-                        val primary = formats.first()
-                        val primaryLabel =
-                            buildString {
-                                append("Download")
-                                if (primary.format.isNotBlank()) {
-                                    append(" ")
-                                    append(primary.format)
-                                }
-                                if (primary.size.isNotBlank()) {
-                                    append(" · ")
-                                    append(primary.size)
-                                } else if (primary.format.isBlank() && primary.label.isNotBlank()) {
-                                    append(" · ")
-                                    append(primary.label)
-                                }
-                            }
-                        Button(
-                            onClick = {
-                                actionStatus = "Downloading ${primary.format.ifBlank { "book" }}…"
-                                downloadCommand = ProviderDownloadCommand(++downloadSeq, primary, stream = false)
-                            },
-                            modifier = Modifier.fillMaxWidth().height(48.dp),
-                            shape = RoundedCornerShape(14.dp),
-                        ) {
-                            Text(primaryLabel, fontWeight = FontWeight.SemiBold)
-                        }
-                        if (formats.size > 1) {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                formats.drop(1).forEach { fmt ->
-                                    val chipText =
-                                        listOf(fmt.format, fmt.size)
-                                            .filter { it.isNotBlank() }
-                                            .joinToString(" · ")
-                                            .ifBlank { fmt.label }
-                                    OutlinedButton(
-                                        onClick = {
-                                            actionStatus = "Downloading ${fmt.format.ifBlank { "file" }}…"
-                                            downloadCommand = ProviderDownloadCommand(++downloadSeq, fmt, stream = false)
-                                        },
-                                        shape = RoundedCornerShape(12.dp),
-                                    ) {
-                                        Text(chipText)
-                                    }
-                                }
-                            }
-                        }
-                    } else if (!bgLoading && details != null && !details.needsLogin && !details.needsChallenge) {
-                        Text(
-                            "No direct download buttons were detected on this page. Open the webpage below to inspect.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-
-                    ProviderBackgroundBookLoader(
-                        bookTitle = displayTitle,
-                        bookUrl = book.url,
-                        fallbackHost =
-                            book.url
-                                .toUri()
-                                .host
-                                ?.removePrefix("www.")
-                                ?.takeIf { it.isNotBlank() } ?: provider.host,
-                        websiteVisible = websiteVisible,
-                        downloadCommand = downloadCommand,
-                        onToggleWebsite = { websiteVisible = it },
-                        onLoadingChanged = { bgLoading = it },
-                        onDetailsExtracted = { extracted ->
-                            val wasActing = actionStatus != null
-                            scraped = extracted
-                            actionStatus = null
-                            val resolvedTitle = extracted.title.ifBlank { book.title }
-                            val resolvedAuthor = extracted.author.ifBlank { book.author }
-                            onHintExtracted(
-                                resolvedTitle,
-                                extractCatalogHint(resolvedAuthor, extracted.properties),
-                            )
-                            if ((extracted.needsLogin || extracted.needsChallenge) && wasActing) {
-                                websiteVisible = true
-                            }
-                        },
-                        onDownloadIntercepted = { intercepted, stream ->
-                            actionStatus = null
-                            onHintExtracted(
-                                displayTitle,
-                                extractCatalogHint(displayAuthor, scraped?.properties.orEmpty()),
-                            )
-                            onDownloadIntercepted(displayTitle, intercepted, skipIndexing, stream)
-                        },
-                        onFailed = { err ->
-                            bgError = err
-                            actionStatus = null
-                        },
-                    )
-                }
-                failed -> Text("Couldn’t load available files or chapters from ${provider.label}.")
-                provider == ArchiveCatalogue.MangaDex ||
-                    provider == ArchiveCatalogue.ReadNovelFull ||
-                    provider == ArchiveCatalogue.RoyalRoad -> {
-                    when {
-                        chapters == null -> CircularProgressIndicator(Modifier.size(24.dp))
-                        chapters.isEmpty() -> Text("No readable chapters found.")
-                        else -> {
-                            val unitLabel = if (provider == ArchiveCatalogue.MangaDex) "CBZ Manga" else "HTML Novel"
-                            val selectionCap = if (provider == ArchiveCatalogue.MangaDex) 25 else 500
-                            Text("${chapters.size} chapters available · Pack as $unitLabel", style = MaterialTheme.typography.labelLarge)
-                            if (provider != ArchiveCatalogue.MangaDex) {
-                                Button(
-                                    onClick = { onStreamChapter(savedChapterIndex) },
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text(
-                                        if (savedChapterIndex > 0) {
-                                            "Read · Continue Chapter ${chapters
-                                                .getOrNull(savedChapterIndex)
-                                                ?.number ?: (savedChapterIndex + 1)}"
-                                        } else {
-                                            "Read now · stream chapters in-app"
-                                        },
-                                    )
-                                }
-                            }
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                val firstFive = chapters.take(5)
-                                Button(onClick = {
-                                    if (provider == ArchiveCatalogue.MangaDex) {
-                                        onDownloadManga(firstFive)
-                                    } else {
-                                        onDownloadNovel(chapters.take(15), skipIndexing)
-                                    }
-                                }) {
-                                    Text(
-                                        if (provider == ArchiveCatalogue.MangaDex) {
-                                            "Download First ${firstFive.size} Ch."
-                                        } else {
-                                            "Download Ch. 1–${chapters.take(15).size}"
-                                        },
-                                    )
-                                }
-                                if (provider != ArchiveCatalogue.MangaDex && chapters.size > 15) {
-                                    Button(onClick = { onDownloadNovel(chapters.take(selectionCap), skipIndexing) }) {
-                                        Text("Download All (${chapters.size})")
-                                    }
-                                }
-                                if (selectedIds.isNotEmpty()) {
-                                    val chosen = chapters.filter { it.id in selectedIds }
-                                    Button(onClick = {
-                                        if (provider == ArchiveCatalogue.MangaDex) {
-                                            onDownloadManga(chosen)
-                                        } else {
-                                            onDownloadNovel(chosen, skipIndexing)
-                                        }
-                                    }) {
-                                        Text("Download Selected (${chosen.size})")
-                                    }
-                                }
-                            }
-                            LazyColumn(
-                                Modifier.fillMaxWidth().heightIn(max = 260.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                itemsIndexed(chapters, key = { _, ch -> ch.id }) { chIndex, ch ->
-                                    val isChecked = ch.id in selectedIds
-                                    val isNovel = provider != ArchiveCatalogue.MangaDex
-                                    Row(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .clickable {
-                                                if (isNovel) {
-                                                    onStreamChapter(chIndex)
-                                                } else if (isChecked) {
-                                                    selectedIds.remove(ch.id)
-                                                } else if (selectedIds.size < selectionCap) {
-                                                    selectedIds.add(ch.id)
-                                                }
-                                            }.padding(vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Checkbox(
-                                            checked = isChecked,
-                                            onCheckedChange = { checked ->
-                                                if (checked && selectedIds.size < selectionCap) {
-                                                    selectedIds.add(ch.id)
-                                                } else {
-                                                    selectedIds.remove(ch.id)
-                                                }
-                                            },
-                                        )
-                                        Text(
-                                            ch.title,
-                                            Modifier.weight(1f),
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        TextButton(onClick = {
-                                            if (provider == ArchiveCatalogue.MangaDex) {
-                                                onDownloadManga(listOf(ch))
-                                            } else {
-                                                onDownloadNovel(listOf(ch), skipIndexing)
-                                            }
-                                        }) {
-                                            Text("Get")
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                else -> {
-                    when {
-                        files == null -> CircularProgressIndicator(Modifier.size(24.dp))
-                        files.isEmpty() -> Text("No directly downloadable EPUB or PDF formats found.")
-                        else -> {
-                            val primary = files.first()
-                            val primaryMedia = LocalLibraryRepository.documentTypeForName(primary.filename)
-                            if (primaryMedia in LocalLibraryRepository.supportedTypes) {
-                                FilledTonalButton(
-                                    onClick = { onStreamFile(primary) },
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text("Stream & Read · ${primary.filename.substringAfterLast('.').uppercase()}")
-                                }
-                            }
-                            files.forEachIndexed { idx, file ->
-                                val ext = file.filename.substringAfterLast('.').uppercase()
-                                val label = file.label.ifBlank { "Download & Read · $ext" }
-                                if (idx == 0) {
-                                    Button(
-                                        onClick = { onDownloadFile(file, skipIndexing) },
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) {
-                                        Text(label)
-                                    }
-                                } else {
-                                    OutlinedButton(
-                                        onClick = { onDownloadFile(file, skipIndexing) },
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) {
-                                        Text(label)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = if (provider.usesWebBrowser) Arrangement.SpaceBetween else Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (provider.usesWebBrowser) {
-                    TextButton(onClick = { websiteVisible = !websiteVisible }) {
-                        Text(if (websiteVisible) "Hide webpage" else "Open ${provider.label} page")
-                    }
-                }
-                TextButton(onClick = dismiss) { Text("Close") }
-            }
-        }
-    }
-}
-
-private fun extractCatalogHint(
+internal fun extractCatalogHint(
     author: String,
     properties: List<Pair<String, String>>,
 ): DiscoverCatalogHint {

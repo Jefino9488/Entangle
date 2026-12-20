@@ -29,7 +29,7 @@ internal data class EpubRendition(
  */
 internal object EpubHtml {
     private const val MAX_XHTML_BYTES = 64 * 1024 * 1024
-    private const val CACHE_VERSION = "v4"
+    private const val CACHE_VERSION = "v5"
 
     private val NON_VOID_SELF_CLOSING_REGEX =
         Regex(
@@ -275,6 +275,18 @@ internal object EpubHtml {
                     ?.get(1)
                     ?.let(::cleanTagText)
                     .orEmpty()
+            if (hasEncryptedChapters(zip)) {
+                val msg =
+                    """
+                    <!DOCTYPE html><html lang="en"><head><meta charset="utf-8"/>
+                    <title>${escapeHtml(title.ifBlank { "DRM-Protected EPUB" })}</title></head>
+                    <body><section class="entangle-chapter">
+                    <h2>DRM-Protected EPUB</h2>
+                    <p>This EPUB file is encrypted with Readium LCP or Adobe DRM and cannot be decrypted or read here. Try a DRM-free EPUB or PDF copy instead.</p>
+                    </section></body></html>
+                    """.trimIndent()
+                return ConvertedResult(msg, emptyList())
+            }
             val opfDir = opfPath.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
 
             // Locate cover image and TOC (EPUB 3 nav or EPUB 2 NCX) from manifest items.
@@ -362,6 +374,9 @@ internal object EpubHtml {
                         .replace(Regex("""</body\s*>""", RegexOption.IGNORE_CASE), "")
                 chapter = sanitizeNovelChapterBody(chapter)
                 chapter = expandSelfClosingHtmlTags(chapter)
+                if (isGarbledBinaryHtml(chapter)) {
+                    chapter = "<p><em>[This section could not be decoded — it may be DRM-encrypted.]</em></p>"
+                }
 
                 val chapterDir = resolved.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
                 chapter =
@@ -485,6 +500,30 @@ internal object EpubHtml {
         }
     }
 
+    private fun hasEncryptedChapters(zip: ZipFile): Boolean {
+        if (findZipEntry(zip, "META-INF/license.lcpl") != null || findZipEntry(zip, "META-INF/rights.xml") != null) {
+            return true
+        }
+        val encEntry = findZipEntry(zip, "META-INF/encryption.xml") ?: return false
+        val xml = runCatching { zip.getInputStream(encEntry).readBytes().decodeToString() }.getOrDefault("")
+        val cipherRefs =
+            Regex("""<CipherReference\b[^>]*URI\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                .findAll(xml)
+                .map { it.groupValues[1].lowercase() }
+                .toList()
+        if (cipherRefs.isEmpty()) return "xmlenc#" in xml
+        return cipherRefs.any { uri ->
+            !uri.endsWith(".ttf") && !uri.endsWith(".otf") && !uri.endsWith(".woff") && !uri.endsWith(".woff2")
+        }
+    }
+
+    private fun isGarbledBinaryHtml(html: String): Boolean {
+        val text = cleanTagText(html)
+        if (text.length < 40) return false
+        val bad = text.count { it == '\uFFFD' || (it.isISOControl() && it != '\n' && it != '\r' && it != '\t') }
+        return bad * 6 > text.length
+    }
+
     private fun decodeXmlBytes(bytes: ByteArray): String {
         val preview = String(bytes, 0, minOf(bytes.size, 256), Charsets.ISO_8859_1)
         val encodingName =
@@ -492,9 +531,20 @@ internal object EpubHtml {
                 .find(preview)
                 ?.groupValues
                 ?.get(1)
-        val charset =
-            encodingName?.let { runCatching { Charset.forName(it) }.getOrNull() } ?: Charsets.UTF_8
-        return String(bytes, charset).removePrefix("\uFEFF")
+        val explicit = encodingName?.let { runCatching { Charset.forName(it) }.getOrNull() }
+        if (explicit != null) {
+            return String(bytes, explicit).removePrefix("\uFEFF")
+        }
+        val utf8Decoder =
+            Charsets.UTF_8
+                .newDecoder()
+                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+        return runCatching {
+            utf8Decoder.decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+        }.getOrElse {
+            String(bytes, Charset.forName("windows-1252"))
+        }.removePrefix("\uFEFF")
     }
 
     private fun cleanTagText(rawHtml: String): String =

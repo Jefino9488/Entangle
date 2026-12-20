@@ -2,7 +2,7 @@ package dev.entangle.app.data
 
 import android.content.Context
 
-/** Persists streaming-reader position per web novel, independent of the library DB. */
+/** Persists streaming-reader position, read chapters, and bookmarks per web novel, independent of the library DB. */
 class NovelStreamStore(
     context: Context,
 ) {
@@ -30,12 +30,36 @@ class NovelStreamStore(
         chapterId: String,
         scrollY: Int,
     ) {
+        val readIds = readChapterIds(key).toMutableSet()
+        if (chapterId.isNotBlank()) readIds += chapterId
         preferences
             .edit()
             .putInt("idx:$key", chapterIndex)
             .putString("ch:$key", chapterId)
             .putInt("scroll:$key", scrollY)
+            .putStringSet("read:$key", readIds)
             .apply()
+    }
+
+    fun readChapterIds(key: String): Set<String> = preferences.getStringSet("read:$key", emptySet())?.toSet() ?: emptySet()
+
+    fun markChaptersRead(
+        key: String,
+        chapterIds: Collection<String>,
+        read: Boolean,
+    ) {
+        val updated = readChapterIds(key).toMutableSet()
+        if (read) updated.addAll(chapterIds) else updated.removeAll(chapterIds.toSet())
+        preferences.edit().putStringSet("read:$key", updated).apply()
+    }
+
+    fun isBookmarked(key: String): Boolean = preferences.getBoolean("bm:$key", false)
+
+    fun setBookmarked(
+        key: String,
+        bookmarked: Boolean,
+    ) {
+        preferences.edit().putBoolean("bm:$key", bookmarked).apply()
     }
 
     fun clear(key: String) {
@@ -44,6 +68,8 @@ class NovelStreamStore(
             .remove("idx:$key")
             .remove("ch:$key")
             .remove("scroll:$key")
+            .remove("read:$key")
+            .remove("bm:$key")
             .apply()
     }
 }

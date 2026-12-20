@@ -19,25 +19,31 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,6 +60,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -62,8 +69,10 @@ import dev.entangle.app.domain.ReadingSettings
 import dev.entangle.app.features.reader.HtmlBookReader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.roundToInt
 
 internal data class NovelStreamRequest(
     val book: CatalogueBook,
@@ -99,7 +108,14 @@ internal fun NovelStreamReader(
     var chapterFile by remember(key) { mutableStateOf<String?>(null) }
     var originalMode by remember(key) { mutableStateOf(false) }
     var showChapters by remember(key) { mutableStateOf(false) }
+    var showTypography by remember(key) { mutableStateOf(false) }
+    var readerSettings by remember(settings) { mutableStateOf(settings) }
+    var bookmarked by remember(key) { mutableStateOf(store.isBookmarked(key)) }
+    var readIds by remember(key) { mutableStateOf(store.readChapterIds(key)) }
+    var chapterQuery by remember(key) { mutableStateOf("") }
+    var sortDescending by remember(key) { mutableStateOf(false) }
     var failed by remember(key) { mutableStateOf(false) }
+    var errorMessage by remember(key, index) { mutableStateOf<String?>(null) }
     var attempt by remember(key, index) { mutableIntStateOf(0) }
     val lastY = remember(key) { mutableIntStateOf(0) }
     val lastSaveAt = remember(key) { mutableLongStateOf(0L) }
@@ -112,20 +128,27 @@ internal fun NovelStreamReader(
     fun saveNow() {
         val ch = chapters.getOrNull(index) ?: return
         store.save(key, index, ch.id, lastY.intValue)
+        if (ch.id.isNotBlank() && ch.id !in readIds) {
+            readIds = readIds + ch.id
+        }
     }
 
     BackHandler {
-        saveNow()
-        onClose()
+        if (showTypography) {
+            showTypography = false
+        } else {
+            saveNow()
+            onClose()
+        }
     }
     DisposableEffect(key) {
         onDispose { saveNow() }
     }
-    DisposableEffect(settings.keepScreenOn) {
+    DisposableEffect(readerSettings.keepScreenOn) {
         val activity = context.findActivity()
-        if (settings.keepScreenOn) activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (readerSettings.keepScreenOn) activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose {
-            if (settings.keepScreenOn) {
+            if (readerSettings.keepScreenOn) {
                 activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             }
         }
@@ -133,30 +156,27 @@ internal fun NovelStreamReader(
 
     LaunchedEffect(key, index, attempt, originalMode) {
         failed = false
+        errorMessage = null
         chapterFile = null
         if (originalMode) return@LaunchedEffect
         val ch = chapters.getOrNull(index) ?: return@LaunchedEffect
         try {
-            val body =
-                withContext(Dispatchers.IO) {
-                    fetchNovelChapterBody(request.provider, ch)
-                }
-            val dir = File(context.cacheDir, "novel_stream").apply { mkdirs() }
-            val safeKey = key.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
-            val file = File(dir, "${safeKey}_${ch.id.replace(Regex("[^A-Za-z0-9._-]"), "_")}.html")
-            val doc =
-                """
-                <!DOCTYPE html>
-                <html lang="en"><head><meta charset="utf-8"/>
-                <title>${escapeHtml(ch.title)}</title></head>
-                <body><h1>${escapeHtml(ch.title)}</h1>$body</body></html>
-                """.trimIndent()
-            withContext(Dispatchers.IO) { file.writeText(doc, Charsets.UTF_8) }
+            val file = ensureCachedChapterHtml(context.cacheDir, key, request.provider, ch, forceRefresh = attempt > 0)
             chapterFile = file.absolutePath
+            store.save(key, index, ch.id, restoreScroll)
+            if (ch.id.isNotBlank()) readIds = readIds + ch.id
+            // Warm the next chapter quietly so "Next chapter" flips instantaneously
+            val nextChapter = chapters.getOrNull(index + 1)
+            if (nextChapter != null) {
+                launch(Dispatchers.IO) {
+                    runCatching { ensureCachedChapterHtml(context.cacheDir, key, request.provider, nextChapter, forceRefresh = false) }
+                }
+            }
         } catch (cancel: CancellationException) {
             throw cancel
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             failed = true
+            errorMessage = e.message?.take(120)
         }
     }
 
@@ -190,11 +210,73 @@ internal fun NovelStreamReader(
                 TextButton(onClick = { showChapters = true }) {
                     Text("${index + 1} / ${chapters.size}")
                 }
+                TextButton(onClick = { showTypography = !showTypography }) {
+                    Text("Aa", fontWeight = FontWeight.SemiBold)
+                }
+                TextButton(onClick = {
+                    bookmarked = !bookmarked
+                    store.setBookmarked(key, bookmarked)
+                }) {
+                    Text(if (bookmarked) "Saved" else "Save")
+                }
                 TextButton(onClick = {
                     saveNow()
                     originalMode = !originalMode
                 }) {
-                    Text(if (originalMode) "Reader view" else "Web page")
+                    Text(if (originalMode) "Reader" else "Web")
+                }
+            }
+            if (showTypography) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    tonalElevation = 2.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val themes =
+                                listOf(
+                                    "paper" to "Paper",
+                                    "sepia" to "Sepia",
+                                    "night" to "Night",
+                                    "amoled" to "AMOLED",
+                                )
+                            themes.forEach { (id, label) ->
+                                FilterChip(
+                                    selected = readerSettings.theme == id,
+                                    onClick = { readerSettings = readerSettings.copy(theme = id) },
+                                    label = { Text(label) },
+                                )
+                            }
+                        }
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text("Size", style = MaterialTheme.typography.labelMedium)
+                            OutlinedButton(onClick = {
+                                readerSettings = readerSettings.copy(fontSize = (readerSettings.fontSize - 1f).coerceAtLeast(13f))
+                            }) { Text("A-") }
+                            Text("${readerSettings.fontSize.roundToInt()}sp", style = MaterialTheme.typography.labelLarge)
+                            OutlinedButton(onClick = {
+                                readerSettings = readerSettings.copy(fontSize = (readerSettings.fontSize + 1f).coerceAtMost(30f))
+                            }) { Text("A+") }
+                            Spacer(Modifier.weight(1f))
+                            FilterChip(
+                                selected = readerSettings.serif,
+                                onClick = { readerSettings = readerSettings.copy(serif = !readerSettings.serif) },
+                                label = { Text(if (readerSettings.serif) "Serif" else "Sans") },
+                            )
+                        }
+                    }
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
@@ -221,7 +303,11 @@ internal fun NovelStreamReader(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Text(
-                                "Couldn’t extract this chapter cleanly. You can retry, switch to Web page view, or save it to your library.",
+                                buildString {
+                                    append("Couldn’t extract this chapter cleanly.")
+                                    errorMessage?.let { append(" ($it)") }
+                                    append(" You can retry, switch to Web view, or save it to your library.")
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -238,7 +324,7 @@ internal fun NovelStreamReader(
                         HtmlBookReader(
                             localPath = chapterFile!!,
                             scrollOffset = restoreScroll,
-                            settings = settings,
+                            settings = readerSettings,
                             preSanitized = true,
                             onScrollChanged = { y ->
                                 lastY.intValue = y
@@ -289,35 +375,107 @@ internal fun NovelStreamReader(
             onDismissRequest = { showChapters = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         ) {
+            val indexedChapters =
+                remember(chapters, chapterQuery, sortDescending) {
+                    val base = chapters.mapIndexed { idx, ch -> idx to ch }
+                    val ordered = if (sortDescending) base.reversed() else base
+                    val q = chapterQuery.trim()
+                    if (q.isEmpty()) {
+                        ordered
+                    } else {
+                        ordered.filter { (_, ch) ->
+                            ch.title.contains(q, ignoreCase = true) ||
+                                ch.number.contains(q, ignoreCase = true)
+                        }
+                    }
+                }
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("Chapters (${chapters.size})", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    TextButton(onClick = { sortDescending = !sortDescending }) {
+                        Text(if (sortDescending) "Newest ↓" else "Oldest ↑")
+                    }
                     TextButton(onClick = { showChapters = false }) { Text("Close") }
                 }
-                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 460.dp)) {
-                    itemsIndexed(chapters, key = { _, ch -> ch.id }) { idx, ch ->
-                        val active = idx == index
-                        Text(
-                            ch.title,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        saveNow()
-                                        index = idx
-                                        showChapters = false
-                                    }.padding(horizontal = 8.dp, vertical = 12.dp),
-                        )
+                OutlinedTextField(
+                    value = chapterQuery,
+                    onValueChange = { chapterQuery = it },
+                    placeholder = { Text("Search chapter title or number…") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                )
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 440.dp)) {
+                    itemsIndexed(indexedChapters, key = { _, pair -> "${pair.first}_${pair.second.id}" }) { _, (origIdx, ch) ->
+                        val active = origIdx == index
+                        val isRead = ch.id in readIds
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    saveNow()
+                                    index = origIdx
+                                    showChapters = false
+                                }.padding(horizontal = 8.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                ch.title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                color =
+                                    when {
+                                        active -> MaterialTheme.colorScheme.primary
+                                        isRead -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        else -> MaterialTheme.colorScheme.onSurface
+                                    },
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (isRead && !active) {
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    "✓",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
     }
 }
+
+private suspend fun ensureCachedChapterHtml(
+    cacheDir: File,
+    key: String,
+    provider: ArchiveCatalogue,
+    chapter: RemoteChapter,
+    forceRefresh: Boolean,
+): File =
+    withContext(Dispatchers.IO) {
+        val dir = File(cacheDir, "novel_stream").apply { mkdirs() }
+        val safeKey = key.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
+        val safeChapter = chapter.id.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
+        val file = File(dir, "${safeKey}_$safeChapter.html")
+        if (!forceRefresh && file.isFile && file.length() > 160L) {
+            return@withContext file
+        }
+        val body = fetchNovelChapterBody(provider, chapter)
+        val doc =
+            """
+            <!DOCTYPE html>
+            <html lang="en"><head><meta charset="utf-8"/>
+            <title>${escapeHtml(chapter.title)}</title></head>
+            <body><h1>${escapeHtml(chapter.title)}</h1>$body</body></html>
+            """.trimIndent()
+        file.writeText(doc, Charsets.UTF_8)
+        file
+    }
 
 /**
  * Renders the chapter's original web page (site layout, images, ads-free where the

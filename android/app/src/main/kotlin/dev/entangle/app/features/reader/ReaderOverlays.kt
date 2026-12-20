@@ -56,6 +56,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -514,8 +515,13 @@ internal fun ReaderOverviewBottomBar(
     seamless: Boolean = false,
 ) {
     val safeTotal = totalPages.coerceAtLeast(1)
-    var dragging by remember(currentPage, safeTotal) { mutableStateOf(false) }
-    var scrubPage by remember(currentPage, safeTotal) { mutableIntStateOf(currentPage.coerceIn(0, safeTotal - 1)) }
+    var dragging by remember(safeTotal) { mutableStateOf(false) }
+    var scrubPage by remember(safeTotal) { mutableIntStateOf(currentPage.coerceIn(0, safeTotal - 1)) }
+    LaunchedEffect(currentPage, safeTotal) {
+        if (!dragging) {
+            scrubPage = currentPage.coerceIn(0, safeTotal - 1)
+        }
+    }
     val displayPage = if (dragging) scrubPage else currentPage.coerceIn(0, safeTotal - 1)
     val summaryText = if (dragging) "Jump to page ${displayPage + 1} of $safeTotal" else chapterSummary
 

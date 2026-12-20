@@ -124,6 +124,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -249,6 +250,8 @@ fun ReaderWorkspace(
     var epubNavSeq by remember(document.id) { mutableLongStateOf(0L) }
     var epubNavCommand by remember(document.id) { mutableStateOf<EpubNavigationCommand?>(null) }
     var epubChapterPages by remember(document.id) { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var epubVerticalFraction by rememberSaveable(document.id) { mutableFloatStateOf(0f) }
+    var epubVerticalAnchor by remember(document.id) { mutableStateOf<String?>(null) }
     var epubPrevPreview by remember(document.id) { mutableStateOf("") }
     var epubNextPreview by remember(document.id) { mutableStateOf("") }
     var epubSelection by remember(document.id) { mutableStateOf<EpubSelectionInfo?>(null) }
@@ -260,6 +263,7 @@ fun ReaderWorkspace(
     var navInitialTab by remember(document.id) { mutableIntStateOf(0) }
     val epubFormattedActive = isEpub && epubFormattedPath != null && (htmlFormatted || state.passages.isEmpty())
     val epubPagedActive = epubFormattedActive && epubPaged
+    val epubVerticalActive = epubFormattedActive && !epubPaged
     val comicEntries by produceState<List<String>>(emptyList(), document.id, document.localPath, isComic) {
         value = if (isComic) CbzMangaArchive.listEntries(document.localPath) else emptyList()
     }
@@ -276,6 +280,7 @@ fun ReaderWorkspace(
     val count =
         when {
             epubPagedActive -> epubTotalPages.coerceAtLeast(1)
+            epubVerticalActive -> epubTotalPages.takeIf { it > 1 } ?: 100
             pdf ->
                 maxOf(
                     state.preview?.pageCount ?: 1,
@@ -284,7 +289,12 @@ fun ReaderWorkspace(
             isComic -> comicEntries.size.coerceAtLeast(1)
             else -> state.passages.size.coerceAtLeast(1)
         }
-    val activePageIndex = if (epubPagedActive) epubCurrentPage.coerceIn(0, (count - 1).coerceAtLeast(0)) else document.pageIndex
+    val activePageIndex =
+        when {
+            epubPagedActive -> epubCurrentPage.coerceIn(0, (count - 1).coerceAtLeast(0))
+            epubVerticalActive -> (epubVerticalFraction * (count - 1)).roundToInt().coerceIn(0, (count - 1).coerceAtLeast(0))
+            else -> document.pageIndex
+        }
     var pageNumber by rememberSaveable(document.id, activePageIndex) { mutableStateOf((activePageIndex + 1).toString()) }
     val isDarkTheme =
         state.readingSettings.theme == "night" ||
@@ -322,7 +332,17 @@ fun ReaderWorkspace(
             }
         }
     val chapterSummary =
-        remember(epubPagedActive, epubChapters, epubChapterPages, tocSections, activePageIndex, count) {
+        remember(
+            epubPagedActive,
+            epubVerticalActive,
+            epubVerticalFraction,
+            epubVerticalAnchor,
+            epubChapters,
+            epubChapterPages,
+            tocSections,
+            activePageIndex,
+            count,
+        ) {
             if (epubPagedActive && epubChapters.isNotEmpty() && epubChapterPages.isNotEmpty()) {
                 val sorted =
                     epubChapters
@@ -338,6 +358,10 @@ fun ReaderWorkspace(
                 } else {
                     null
                 }
+            } else if (epubVerticalActive) {
+                val activeTitle = epubChapters.firstOrNull { it.anchor == epubVerticalAnchor }?.title
+                val pct = (epubVerticalFraction * 100f).roundToInt().coerceIn(0, 100)
+                listOfNotNull(activeTitle, "$pct% read").joinToString(" · ")
             } else if (count > 1) {
                 val activeSection = tocSections.lastOrNull { (it.pageNumber?.minus(1) ?: Int.MAX_VALUE) <= activePageIndex }?.title
                 val pct = ((activePageIndex + 1) * 100 / count).coerceIn(1, 100)
@@ -350,13 +374,18 @@ fun ReaderWorkspace(
         if (epubPagedActive) {
             val clamped = target.coerceIn(0, (count - 1).coerceAtLeast(0))
             epubNavCommand = EpubNavigationCommand(++epubNavSeq, page = clamped)
+        } else if (epubVerticalActive) {
+            val clamped = target.coerceIn(0, (count - 1).coerceAtLeast(0))
+            val frac = if (count > 1) clamped.toFloat() / (count - 1).toFloat() else 0f
+            epubVerticalFraction = frac
+            epubNavCommand = EpubNavigationCommand(++epubNavSeq, scrollFraction = frac)
         } else {
             onPageChange(target)
         }
     }
     val stepPage: (Int) -> Unit = { direction ->
         haptics.tap()
-        if (epubPagedActive) {
+        if (epubPagedActive || epubVerticalActive) {
             jumpToActivePage(activePageIndex + direction)
         } else if (!controls && pdf && showPageImage && fold && state.preview?.bitmap != null) {
             buttonTurn = direction
@@ -549,8 +578,13 @@ fun ReaderWorkspace(
                                 preSanitized = true,
                                 scrollOffset = document.scrollOffset,
                                 settings = state.readingSettings,
+                                chapters = epubChapters,
                                 navigationCommand = epubNavCommand,
                                 onScrollChanged = { scroll -> onPositionChange(document.pageIndex, scroll) },
+                                onScrollProgressChanged = { frac, anchor ->
+                                    epubVerticalFraction = frac
+                                    epubVerticalAnchor = anchor
+                                },
                                 onToggleControls = { controls = !controls },
                                 modifier = Modifier.fillMaxSize(),
                             )

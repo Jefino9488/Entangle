@@ -6,7 +6,7 @@ use docx_rs::{
 use pulldown_cmark::{Event, Parser};
 use scraper::{Html, Selector};
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 
 const CHUNK_CHARACTERS: usize = 1600;
 
@@ -211,18 +211,14 @@ pub(crate) fn extract(document: &Document) -> Result<Vec<ExtractedPassage>, Core
         }
         "application/epub+zip" => {
             check_archive(&document.local_path)?;
-            let epub = rbook::Epub::open(&document.local_path).map_err(processing)?;
-            for (index, result) in epub.reader().enumerate() {
-                let data = result.map_err(processing)?;
-                let (title, text) = html_text(data.content());
-                let section = Some(title.unwrap_or_else(|| format!("Section {}", index + 1)));
-                append_chunks(
-                    &mut passages,
-                    &text,
-                    section,
-                    None,
-                    "rbook-0.7.13/html5ever",
-                )?;
+            check_epub_drm(&document.local_path)?;
+            match extract_epub_rbook(&document.local_path, &mut passages) {
+                Ok(()) => {}
+                Err(err) if err.to_string().contains("InvalidUtf8") => {
+                    passages.clear();
+                    extract_epub_lossy_fallback(&document.local_path, &mut passages)?;
+                }
+                Err(err) => return Err(err),
             }
         }
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => {
@@ -539,6 +535,81 @@ fn append_chunks(
             });
         }
         start = end;
+    }
+    Ok(())
+}
+
+fn extract_epub_rbook(path: &str, passages: &mut PassageBuffer) -> Result<(), CoreError> {
+    let epub = rbook::Epub::open(path).map_err(processing)?;
+    for (index, result) in epub.reader().enumerate() {
+        let data = result.map_err(processing)?;
+        let (title, text) = html_text(data.content());
+        let section = Some(title.unwrap_or_else(|| format!("Section {}", index + 1)));
+        append_chunks(passages, &text, section, None, "rbook-0.7.13/html5ever")?;
+    }
+    Ok(())
+}
+
+fn check_epub_drm(path: &str) -> Result<(), CoreError> {
+    let mut archive = zip::ZipArchive::new(File::open(path)?).map_err(processing)?;
+    for name in ["META-INF/license.lcpl", "META-INF/rights.xml"] {
+        if archive.by_name(name).is_ok() {
+            return Err(CoreError::Processing(
+                "This EPUB is DRM-protected (Readium LCP / Adobe ADEPT) and cannot be unlocked or indexed.".into(),
+            ));
+        }
+    }
+    if let Ok(mut entry) = archive.by_name("META-INF/encryption.xml") {
+        let mut xml = String::new();
+        let _ = entry.by_ref().take(512 * 1024).read_to_string(&mut xml);
+        let lower = xml.to_ascii_lowercase();
+        let has_non_font_cipher = lower.split("uri=").skip(1).any(|rest| {
+            let quoted = rest.trim_start().trim_start_matches(['"', '\'']);
+            let target = quoted.split(['"', '\'']).next().unwrap_or("");
+            !target.ends_with(".ttf")
+                && !target.ends_with(".otf")
+                && !target.ends_with(".woff")
+                && !target.ends_with(".woff2")
+        });
+        if has_non_font_cipher || (lower.contains("xmlenc#") && !lower.contains("font")) {
+            return Err(CoreError::Processing(
+                "This EPUB is DRM-protected (Readium LCP / Adobe ADEPT) and cannot be unlocked or indexed.".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn extract_epub_lossy_fallback(path: &str, passages: &mut PassageBuffer) -> Result<(), CoreError> {
+    let mut archive = zip::ZipArchive::new(File::open(path)?).map_err(processing)?;
+    let mut names = (0..archive.len())
+        .filter_map(|i| {
+            let name = archive.by_index(i).ok()?.name().to_owned();
+            let lower = name.to_ascii_lowercase();
+            (lower.ends_with(".xhtml") || lower.ends_with(".html") || lower.ends_with(".htm"))
+                .then_some(name)
+        })
+        .collect::<Vec<_>>();
+    names.sort();
+    for (idx, name) in names.into_iter().enumerate() {
+        let Ok(entry) = archive.by_name(&name) else {
+            continue;
+        };
+        let mut raw = Vec::new();
+        if entry.take(16 * 1024 * 1024).read_to_end(&mut raw).is_err() {
+            continue;
+        }
+        let decoded = match String::from_utf8(raw) {
+            Ok(utf8) => utf8,
+            Err(err) => err
+                .into_bytes()
+                .into_iter()
+                .map(char::from)
+                .collect::<String>(),
+        };
+        let (title, text) = html_text(&decoded);
+        let section = Some(title.unwrap_or_else(|| format!("Section {}", idx + 1)));
+        append_chunks(passages, &text, section, None, "zip-lossy/html5ever")?;
     }
     Ok(())
 }

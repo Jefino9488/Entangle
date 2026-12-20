@@ -24,10 +24,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.viewinterop.AndroidView
+import dev.entangle.app.data.EpubChapter
 import dev.entangle.app.domain.ReadingSettings
 import dev.entangle.app.features.discover.sanitizeNovelChapterBody
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
@@ -41,7 +43,9 @@ internal fun HtmlBookReader(
     modifier: Modifier = Modifier,
     epubPath: String? = null,
     preSanitized: Boolean = false,
+    chapters: List<EpubChapter> = emptyList(),
     navigationCommand: EpubNavigationCommand? = null,
+    onScrollProgressChanged: (fraction: Float, currentChapterAnchor: String?) -> Unit = { _, _ -> },
     onToggleControls: () -> Unit = {},
 ) {
     val bgColor = MaterialTheme.colorScheme.background.toArgb()
@@ -54,13 +58,16 @@ internal fun HtmlBookReader(
     val typo = remember(settings) { resolveEpubStyle(settings) }
 
     val latestOnScrollChanged by rememberUpdatedState(onScrollChanged)
+    val latestOnScrollProgress by rememberUpdatedState(onScrollProgressChanged)
     val latestOnToggleControls by rememberUpdatedState(onToggleControls)
 
     val session = remember(localPath, epubPath, preSanitized) { ReaderWebSession(epubZipPath = epubPath) }
     var sessionReady by remember(session) { mutableStateOf(false) }
+    var pageLoaded by remember(session) { mutableStateOf(false) }
     var error by remember(session) { mutableStateOf<String?>(null) }
     var webView by remember(session) { mutableStateOf<WebView?>(null) }
     var lastHandledCommandId by remember(session) { mutableStateOf(-1L) }
+    val chaptersJson = remember(chapters) { JSONArray(chapters.map { it.anchor }).toString() }
 
     DisposableEffect(session) {
         onDispose {
@@ -103,16 +110,28 @@ internal fun HtmlBookReader(
         web.evaluateJavascript(js, null)
     }
 
+    LaunchedEffect(sessionReady, pageLoaded, webView, chaptersJson) {
+        val web = webView ?: return@LaunchedEffect
+        if (!sessionReady || !pageLoaded) return@LaunchedEffect
+        web.evaluateJavascript("window.__entangleSetHtmlChapters && window.__entangleSetHtmlChapters($chaptersJson);", null)
+    }
+
     LaunchedEffect(sessionReady, webView, navigationCommand?.id) {
         val cmd = navigationCommand ?: return@LaunchedEffect
         val web = webView ?: return@LaunchedEffect
         if (!sessionReady || cmd.id == lastHandledCommandId) return@LaunchedEffect
         lastHandledCommandId = cmd.id
-        if (!cmd.anchor.isNullOrBlank()) {
-            web.evaluateJavascript(
-                "window.__entangleScrollToAnchor && window.__entangleScrollToAnchor(${JSONObject.quote(cmd.anchor)});",
-                null,
-            )
+        when {
+            cmd.scrollFraction != null ->
+                web.evaluateJavascript(
+                    "window.__entangleScrollToFraction && window.__entangleScrollToFraction(${cmd.scrollFraction});",
+                    null,
+                )
+            !cmd.anchor.isNullOrBlank() ->
+                web.evaluateJavascript(
+                    "window.__entangleScrollToAnchor && window.__entangleScrollToAnchor(${JSONObject.quote(cmd.anchor)});",
+                    null,
+                )
         }
     }
 
@@ -162,6 +181,7 @@ internal fun HtmlBookReader(
                                     view: WebView?,
                                     url: String?,
                                 ) {
+                                    pageLoaded = true
                                     if (!restoredScroll && initialScroll > 0) {
                                         restoredScroll = true
                                         view?.postDelayed({ view.scrollTo(0, initialScroll) }, 60)
@@ -173,6 +193,14 @@ internal fun HtmlBookReader(
                                 @JavascriptInterface
                                 fun onToggleControls() {
                                     post { latestOnToggleControls() }
+                                }
+
+                                @JavascriptInterface
+                                fun onScrollProgress(
+                                    fraction: Float,
+                                    activeAnchor: String,
+                                ) {
+                                    post { latestOnScrollProgress(fraction.coerceIn(0f, 1f), activeAnchor.ifBlank { null }) }
                                 }
                             },
                             "EntangleHtmlHost",
@@ -257,10 +285,48 @@ private fun buildHtmlHelperScript(): String =
           'pre, code { background-color:rgba(128,128,128,0.12)!important; border-radius:4px; white-space:pre-wrap; }' +
           'hr { border:none; border-top:1px solid rgba(128,128,128,0.25); margin:2em 0; }';
       };
+      var chapterIds = [], progressTimer = null;
+      function emitProgress(){
+        var docEl = document.documentElement, body = document.body;
+        var scrollH = Math.max(docEl ? docEl.scrollHeight : 0, body ? body.scrollHeight : 0);
+        var vh = window.innerHeight || 1;
+        var maxScroll = Math.max(1, scrollH - vh);
+        var y = window.scrollY || window.pageYOffset || (docEl ? docEl.scrollTop : 0) || 0;
+        var frac = Math.min(1, Math.max(0, y / maxScroll));
+        var active = '';
+        for(var i = 0; i < chapterIds.length; i++){
+          var el = document.getElementById(chapterIds[i]);
+          if(el && el.getBoundingClientRect().top <= 140){
+            active = chapterIds[i];
+          }
+        }
+        try { EntangleHtmlHost.onScrollProgress(frac, active); } catch(err) {}
+      }
+      function scheduleProgress(){
+        clearTimeout(progressTimer);
+        progressTimer = setTimeout(emitProgress, 90);
+      }
+      window.__entangleSetHtmlChapters = function(ids){
+        chapterIds = Array.isArray(ids) ? ids : [];
+        emitProgress();
+      };
       window.__entangleScrollToAnchor = function(id){
         var el = document.getElementById(id);
         if(el && el.scrollIntoView) el.scrollIntoView({behavior:'smooth', block:'start'});
+        setTimeout(emitProgress, 320);
       };
+      window.__entangleScrollToFraction = function(frac){
+        var docEl = document.documentElement, body = document.body;
+        var scrollH = Math.max(docEl ? docEl.scrollHeight : 0, body ? body.scrollHeight : 0);
+        var vh = window.innerHeight || 1;
+        var maxScroll = Math.max(0, scrollH - vh);
+        var clamped = Math.min(1, Math.max(0, frac || 0));
+        window.scrollTo(0, Math.round(clamped * maxScroll));
+        setTimeout(emitProgress, 60);
+      };
+      window.addEventListener('scroll', scheduleProgress, {passive:true});
+      window.addEventListener('resize', scheduleProgress, {passive:true});
+      window.addEventListener('load', emitProgress, {passive:true});
       var downX = 0, downY = 0;
       document.addEventListener('touchstart', function(e){
         if(e.touches.length === 1){ downX = e.touches[0].clientX; downY = e.touches[0].clientY; }

@@ -324,6 +324,31 @@ fn mature_parsers_extract_epub_docx_markdown_and_html() {
         .unwrap()
         .iter()
         .all(|p| p.page_number.is_none()));
+
+    // Verify Readium LCP DRM-protected EPUB reports a clear DRM error instead of raw UTF-8 noise
+    let lcp_path = dir.path().join("protected_lcp.epub");
+    {
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&lcp_path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        for (name, text) in [
+            ("mimetype", "application/epub+zip"),
+            ("META-INF/license.lcpl", "{\"id\":\"lcp\"}"),
+            ("META-INF/container.xml", "<?xml version='1.0'?><container version='1.0' xmlns='urn:oasis:names:tc:opendocument:xmlns:container'><rootfiles><rootfile full-path='package.opf' media-type='application/oebps-package+xml'/></rootfiles></container>"),
+        ] {
+            zip.start_file(name, options).unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+    register_file(&mut store, &lcp_path, "lcp_epub", "application/epub+zip");
+    let lcp_progress = store.process_document("lcp_epub", 10).unwrap();
+    assert!(lcp_progress
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("DRM-protected"));
+    let doc = store.document("lcp_epub").unwrap();
+    assert!(doc.error.as_deref().unwrap_or("").contains("DRM-protected"));
     let docx_path = dir.path().join("notes.docx");
     docx_rs::Docx::new()
         .add_paragraph(docx_rs::Paragraph::new().add_run(

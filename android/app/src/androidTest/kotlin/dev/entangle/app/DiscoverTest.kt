@@ -25,6 +25,8 @@ import dev.entangle.app.features.discover.archiveFiles
 import dev.entangle.app.features.discover.beginsWithWebPage
 import dev.entangle.app.features.discover.cataloguePage
 import dev.entangle.app.features.discover.directFileUri
+import dev.entangle.app.features.discover.extractBrightNovelChapterBody
+import dev.entangle.app.features.discover.parseChikariSearch
 import dev.entangle.app.features.discover.parseProviderBookDetails
 import dev.entangle.app.features.discover.parseRoyalRoadBooks
 import dev.entangle.app.features.discover.parseRoyalRoadChapters
@@ -273,5 +275,38 @@ class DiscoverTest {
                 """.trimIndent(),
             )
         assertNull(literaBlocked?.streamUrl)
+    }
+
+    @Test fun parsesChikariAndBrightNovelJsonPayloads() {
+        val searchBooks =
+            parseChikariSearch(
+                """[{"id": 12, "slug": "shadow-slave", "title": "Shadow Slave", "status": "ongoing"}]""",
+                isArray = true,
+            )
+        assertEquals(1, searchBooks.size)
+        assertEquals("https://cdn.chikari.moe/novels/12/cover.webp", searchBooks.first().cover)
+
+        val paged =
+            parseChikariSearch(
+                """{"items":[{"id":7,"slug":"reverend-insanity","title":"Reverend Insanity","cover_url":"https://img.test/ri.webp"}],"total":1}""",
+                isArray = false,
+            )
+        assertEquals("https://img.test/ri.webp", paged.first().cover)
+
+        val brightBody =
+            extractBrightNovelChapterBody(
+                """<div id="app" data-page="{&quot;props&quot;:{&quot;chapter&quot;:{&quot;content&quot;:&quot;<p>Court intrigue.</p>&quot;}}}"></div>""",
+            )
+        assertTrue(brightBody.contains("Court intrigue."))
+
+        val lcpFiles =
+            archiveFiles(
+                "carmilla0000lefa",
+                JSONArray()
+                    .put(JSONObject().put("name", "carmilla0000lefa.epub").put("private", true))
+                    .put(JSONObject().put("name", "carmilla0000lefa_lcp.epub").put("size", 960200))
+                    .put(JSONObject().put("name", "carmilla0000lefa.pdf").put("size", 12700000)),
+            )
+        assertEquals(listOf("carmilla0000lefa.pdf"), lcpFiles.map { it.filename })
     }
 }

@@ -46,6 +46,7 @@ internal data class EpubNavigationCommand(
     val id: Long,
     val page: Int? = null,
     val anchor: String? = null,
+    val scrollFraction: Float? = null,
 )
 
 internal data class EpubSearchRequest(
@@ -586,6 +587,9 @@ private fun buildEpubCssRules(
       max-width: 100% !important;
       box-sizing: border-box !important;
     }
+    #entangle-content figure, #entangle-content p {
+      height: auto !important;
+    }
     #entangle-content, #entangle-content p, #entangle-content div, #entangle-content span,
     #entangle-content li, #entangle-content dt, #entangle-content dd, #entangle-content td,
     #entangle-content th, #entangle-content blockquote, #entangle-content section,
@@ -612,9 +616,9 @@ private fun buildEpubCssRules(
     #entangle-content .entangle-book-header { text-align: center; margin-bottom: 1.2em; }
     #entangle-content .entangle-book-title { text-align: center !important; }
     #entangle-content .entangle-chapter { margin: 0; break-inside: auto; }
-    #entangle-content img, #entangle-content svg {
+    #entangle-content img {
       max-width: 100% !important;
-      max-height: calc(100vh - 120px) !important;
+      max-height: calc(100vh - 128px) !important;
       width: auto !important;
       height: auto !important;
       object-fit: contain;
@@ -622,6 +626,17 @@ private fun buildEpubCssRules(
       display: block;
       margin: 0.75em auto;
       break-inside: avoid;
+      page-break-inside: avoid;
+    }
+    #entangle-content svg {
+      max-width: 100% !important;
+      max-height: calc(100vh - 128px) !important;
+      width: 100%;
+      height: auto;
+      display: block;
+      margin: 0.75em auto;
+      break-inside: avoid;
+      page-break-inside: avoid;
     }
     #entangle-content pre, #entangle-content code {
       background-color: rgba(128,128,128,0.12) !important;
@@ -671,14 +686,37 @@ private fun buildEpubPagerScript(
         vp.appendChild(wrapEl);
         body.appendChild(vp);
       }
+      var scrollAnim = 0;
       function apply(animate){
         var vp = viewport(), c = content();
         if(!vp || !c || !colStep) return;
-        vp.scrollLeft = 0;
-        vp.scrollTop = 0;
-        c.style.transition = animate ? 'transform 0.22s cubic-bezier(0.22, 1, 0.36, 1)' : 'none';
-        c.style.transform = 'translate3d(' + (-page * colStep) + 'px, 0, 0)';
-        scheduleAdjacentPreview();
+        c.style.transition = 'none';
+        c.style.transform = 'none';
+        var targetLeft = page * colStep;
+        if(scrollAnim){ cancelAnimationFrame(scrollAnim); scrollAnim = 0; }
+        if(!animate){
+          vp.scrollLeft = targetLeft;
+          vp.scrollTop = 0;
+          scheduleAdjacentPreview();
+          return;
+        }
+        var startLeft = vp.scrollLeft || 0;
+        var diff = targetLeft - startLeft;
+        if(Math.abs(diff) < 2){
+          vp.scrollLeft = targetLeft;
+          scheduleAdjacentPreview();
+          return;
+        }
+        var startTs = performance.now();
+        var dur = 210;
+        function stepAnim(now){
+          var t = Math.min(1, (now - startTs) / dur);
+          var eased = 1 - Math.pow(1 - t, 3);
+          vp.scrollLeft = Math.round(startLeft + diff * eased);
+          if(t < 1){ scrollAnim = requestAnimationFrame(stepAnim); }
+          else { vp.scrollLeft = targetLeft; scrollAnim = 0; scheduleAdjacentPreview(); }
+        }
+        scrollAnim = requestAnimationFrame(stepAnim);
       }
       function report(){
         try { EntanglePager.onPageChanged(page, total); } catch(e) {}
@@ -687,10 +725,6 @@ private fun buildEpubPagerScript(
         if(!chapterAnchors.length || !colStep) return;
         var c = content();
         if(!c) return;
-        var prevT = c.style.transition;
-        var prevX = c.style.transform;
-        c.style.transition = 'none';
-        c.style.transform = 'none';
         var cLeft = c.getBoundingClientRect().left;
         var out = {};
         for(var i = 0; i < chapterAnchors.length; i++){
@@ -701,8 +735,6 @@ private fun buildEpubPagerScript(
             out[id] = Math.max(0, Math.min(Math.max(0, total - 1), Math.floor((relX + 4) / colStep)));
           }
         }
-        c.style.transform = prevX;
-        c.style.transition = prevT;
         try { EntanglePager.onChapterPages(JSON.stringify(out)); } catch(e) {}
       }
       function scheduleAdjacentPreview(){
@@ -774,12 +806,16 @@ private fun buildEpubPagerScript(
         var spreadCols = (twoPageLandscape && w > h * 1.15 && w >= 640) ? 2 : 1;
         var gap = halfPad * 2;
         var singleColW = spreadCols === 2 ? Math.floor((w - gap * 2) / 2) : (w - gap);
+        var imgMaxH = Math.max(160, h - 128);
         c.style.width = w + 'px';
         c.style.height = h + 'px';
         c.style.padding = '36px ' + halfPad + 'px 52px ' + halfPad + 'px';
         c.style.columnWidth = singleColW + 'px';
         c.style.columnGap = gap + 'px';
-        vp.scrollLeft = 0;
+        var imgs = c.querySelectorAll('img, svg');
+        for(var k = 0; k < imgs.length; k++){
+          imgs[k].style.maxHeight = imgMaxH + 'px';
+        }
         vp.scrollTop = 0;
         var cs = getComputedStyle(c);
         var cw = parseFloat(cs.columnWidth) || singleColW;
@@ -811,13 +847,9 @@ private fun buildEpubPagerScript(
         var el = document.getElementById(id);
         var c = content();
         if(!el || !c || !colStep){ pendingAnchor = id; return; }
-        var prevTransform = c.style.transform;
-        c.style.transition = 'none';
-        c.style.transform = 'none';
         var cRect = c.getBoundingClientRect();
         var elRect = el.getBoundingClientRect();
         var relX = Math.max(0, elRect.left - cRect.left);
-        c.style.transform = prevTransform;
         var target = Math.max(0, Math.min(total - 1, Math.floor(relX / colStep)));
         page = target;
         apply(false);
@@ -880,10 +912,6 @@ private fun buildEpubPagerScript(
         var c = content();
         if(!c || !colStep || !query) return '[]';
         var qLower = query.toLowerCase();
-        var prevT = c.style.transition;
-        var prevX = c.style.transform;
-        c.style.transition = 'none';
-        c.style.transform = 'none';
         var cLeft = c.getBoundingClientRect().left;
         var hits = [];
         var blocks = c.querySelectorAll('p, h1, h2, h3, h4, li, blockquote');
@@ -907,8 +935,6 @@ private fun buildEpubPagerScript(
             pos = lower.indexOf(qLower, pos + query.length);
           }
         }
-        c.style.transform = prevX;
-        c.style.transition = prevT;
         return JSON.stringify(hits);
       }
       function emitSelection(){
@@ -984,6 +1010,7 @@ private fun buildEpubPagerScript(
           '#entangle-viewport { position:fixed; inset:0; overflow:hidden; background-color:' + bg + '; }' +
           '#entangle-content { position:relative; box-sizing:border-box; color:' + fg + '!important; font-family:' + fontFamily + '!important; font-weight:' + fontWeight + '; font-size:' + fontSizePx + 'px!important; line-height:' + lineSpacing + '!important; ' + alignPart + ' text-justify:inter-word; hyphens:' + hyphensCss + '; -webkit-hyphens:' + hyphensCss + '; hyphenate-limit-chars:8 3 3; -webkit-hyphenate-limit-before:3; -webkit-hyphenate-limit-after:3; text-rendering:optimizeLegibility; column-fill:auto; overflow-wrap:break-word; word-wrap:break-word; }' +
           '#entangle-content * { max-width:100%!important; box-sizing:border-box!important; }' +
+          '#entangle-content figure, #entangle-content p { height:auto!important; }' +
           '#entangle-content, #entangle-content p, #entangle-content div, #entangle-content span, #entangle-content li, #entangle-content dt, #entangle-content dd, #entangle-content td, #entangle-content th, #entangle-content blockquote, #entangle-content section, #entangle-content header, #entangle-content figure, #entangle-content figcaption { color:inherit!important; background-color:transparent!important; }' +
           '#entangle-content mark.entangle-hl { color:inherit!important; border-radius:3px; padding:1px 0; }' +
           '#entangle-content p { margin:0 0 0.85em 0; }' +
@@ -991,7 +1018,8 @@ private fun buildEpubPagerScript(
           '#entangle-content h1 { font-size:1.45em; } #entangle-content h2 { font-size:1.25em; } #entangle-content h3 { font-size:1.1em; }' +
           '#entangle-content .entangle-book-header { text-align:center; margin-bottom:1.2em; } #entangle-content .entangle-book-title { text-align:center!important; }' +
           '#entangle-content .entangle-chapter { margin:0; break-inside:auto; }' +
-          '#entangle-content img, #entangle-content svg { max-width:100%!important; max-height:calc(100vh - 120px)!important; width:auto!important; height:auto!important; object-fit:contain; border-radius:6px; display:block; margin:0.75em auto; break-inside:avoid; }' +
+          '#entangle-content img { max-width:100%!important; max-height:calc(100vh - 128px)!important; width:auto!important; height:auto!important; object-fit:contain; border-radius:6px; display:block; margin:0.75em auto; break-inside:avoid; page-break-inside:avoid; }' +
+          '#entangle-content svg { max-width:100%!important; max-height:calc(100vh - 128px)!important; width:100%; height:auto; display:block; margin:0.75em auto; break-inside:avoid; page-break-inside:avoid; }' +
           '#entangle-content pre, #entangle-content code { background-color:rgba(128,128,128,0.12)!important; border-radius:4px; white-space:pre-wrap; }' +
           '#entangle-content a { color:' + accent + '!important; text-decoration:underline; }' +
           '#entangle-content hr { border:none; border-top:1px solid rgba(128,128,128,0.28); margin:1.5em 0; }';

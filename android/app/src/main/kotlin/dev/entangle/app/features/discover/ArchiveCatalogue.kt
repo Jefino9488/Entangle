@@ -22,18 +22,48 @@ internal enum class ArchiveCatalogue(
     ZLibrary("Z-Library", "z-library.sk", usesWebBrowser = true),
     Anna("Anna’s Archive", "annas-archive.gl", usesWebBrowser = true),
     InternetArchive("Internet Archive", "archive.org"),
-    MangaDex("MangaDex (Manga)", "api.mangadex.org"),
+    Gutenberg("Project Gutenberg", "www.gutenberg.org"),
+    Chikari("Chikari (Novels)", "chikari.moe"),
+    NovelBuddy("Novel Buddy (Novels)", "novelbuddy.me"),
+    MVLEMPYR("MVLEMPYR (Novels)", "www.mvlempyr.io"),
+    NovelBin("NovelBin (Novels)", "novelping.com"),
+    FreeWebNovel("FreeWebNovel (Novels)", "freewebnovel.com"),
+    LibRead("LibRead (Novels)", "libread.com"),
+    BrightNovel("Bright Novel (Novels)", "brightnovels.com"),
+    WuxiaClick("WuxiaClick (Novels)", "wuxia.click"),
+    PawRead("PawRead (Novels)", "pawread.com"),
+    ReadNovelFreeBook("ReadNovelFreeBook", "readonlinefreebook.com"),
     ReadNovelFull("ReadNovelFull (Novels)", "readnovelfull.com"),
     RoyalRoad("Royal Road (Novels)", "royalroad.com"),
+    MangaDex("MangaDex (Manga)", "api.mangadex.org"),
     StandardEbooks("Standard Ebooks", "standardebooks.org"),
     OpenLibrary("Open Library", "openlibrary.org"),
     Arxiv("arXiv Papers", "export.arxiv.org"),
     ;
 
+    val isNovelProvider: Boolean
+        get() =
+            this in
+                setOf(
+                    Chikari,
+                    NovelBuddy,
+                    MVLEMPYR,
+                    NovelBin,
+                    FreeWebNovel,
+                    LibRead,
+                    BrightNovel,
+                    WuxiaClick,
+                    PawRead,
+                    ReadNovelFreeBook,
+                    ReadNovelFull,
+                    RoyalRoad,
+                )
+
     fun owns(uri: Uri): Boolean {
         if (uri.scheme != "https" || uri.userInfo != null || uri.port !in setOf(-1, 443)) return false
         val cleanHost = uri.host?.removePrefix("www.")?.lowercase() ?: return false
-        if (cleanHost == host.lowercase()) return true
+        val normalizedHost = host.removePrefix("www.").lowercase()
+        if (cleanHost == normalizedHost) return true
         if (this == ZLibrary) {
             return zLibraryMirrors.any { mirror -> cleanHost == mirror || cleanHost.endsWith(".$mirror") }
         }
@@ -83,6 +113,78 @@ internal data class CatalogueRequest(
                     base.appendPath("")
                 }
                 if (language != CatalogueLanguage.Any) base.appendQueryParameter("languages[]", language.label.lowercase())
+            }
+            ArchiveCatalogue.Gutenberg -> {
+                base.appendPath("ebooks").appendPath("search").appendPath("")
+                if (terms.isNotEmpty()) base.appendQueryParameter("query", terms)
+            }
+            ArchiveCatalogue.Chikari -> {
+                if (terms.isNotEmpty()) {
+                    base.appendPath("search").appendQueryParameter("q", terms)
+                } else {
+                    base.appendPath("series")
+                }
+            }
+            ArchiveCatalogue.NovelBuddy -> {
+                if (terms.isNotEmpty()) {
+                    base.appendPath("search").appendQueryParameter("q", terms)
+                } else {
+                    base.appendPath("popular")
+                }
+            }
+            ArchiveCatalogue.MVLEMPYR -> {
+                if (terms.isNotEmpty()) {
+                    base.appendPath("novels").appendQueryParameter("search", terms)
+                } else {
+                    base.appendPath("novels")
+                }
+            }
+            ArchiveCatalogue.NovelBin -> {
+                if (terms.isNotEmpty()) {
+                    base.appendPath("search").appendQueryParameter("keyword", terms)
+                } else {
+                    base.appendPath("sort").appendPath("hot")
+                }
+            }
+            ArchiveCatalogue.FreeWebNovel, ArchiveCatalogue.LibRead -> {
+                if (terms.isNotEmpty()) {
+                    base.appendPath("search").appendQueryParameter("keyword", terms)
+                } else {
+                    base.appendPath("sort").appendPath("most-popular").appendPath("1")
+                }
+            }
+            ArchiveCatalogue.BrightNovel -> {
+                base.appendPath("series")
+                if (terms.isNotEmpty()) base.appendQueryParameter("search", terms)
+            }
+            ArchiveCatalogue.WuxiaClick -> {
+                if (terms.isNotEmpty()) {
+                    base.appendPath("search").appendPath(terms)
+                } else {
+                    base.appendPath("browse")
+                }
+            }
+            ArchiveCatalogue.PawRead -> {
+                if (terms.isNotEmpty()) {
+                    base.appendPath("search").appendPath("").appendQueryParameter("keywords", terms)
+                } else {
+                    base
+                        .appendPath("list")
+                        .appendPath("all-All")
+                        .appendPath("update")
+                        .appendPath("")
+                }
+            }
+            ArchiveCatalogue.ReadNovelFreeBook -> {
+                if (terms.isNotEmpty()) {
+                    base
+                        .appendPath("index")
+                        .appendPath("search")
+                        .appendPath("q")
+                        .appendPath(terms)
+                } else {
+                    base.appendPath("fantasy-c1")
+                }
             }
             ArchiveCatalogue.MangaDex -> {
                 base.authority("mangadex.org").appendPath("titles")
