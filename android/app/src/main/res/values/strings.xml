@@ -168,6 +168,18 @@
     <string name="cd_scan_folders">Scan book folders</string>
     <string name="cd_import_books">Import books</string>
 
+    <!-- App update notices -->
+    <string name="update_checking">Checking for updates…</string>
+    <string name="update_verified_ready">Update v%1$s is verified and ready to install.</string>
+    <string name="update_available">Update v%1$s is available.</string>
+    <string name="update_latest">You are on the latest version (v%1$s).</string>
+    <string name="update_downloading">Downloading v%1$s…</string>
+    <string name="update_verified_opening">Verified update package. Opening installer…</string>
+    <string name="update_verified_allow_installs">Verified download. Allow app installs from Entangle to finish updating.</string>
+    <string name="update_download_cancelled">Update download canceled.</string>
+    <string name="update_permission_granted">Install permission granted. Opening installer…</string>
+    <string name="update_enable_install_source">Enable \'Allow from this source\' in Settings, then return to Entangle.</string>
+
     <!-- Notices -->
     <string name="lookup_open_text_view">Open Text view to look up words on this Android version.</string>
     <string name="lookup_hold_word">Hold directly on a printed word. Scanned pages need selectable text.</string>

@@ -994,7 +994,7 @@ internal fun SettingsScreen(
                             update.availableRelease != null ->
                                 stringResource(R.string.settings_update_available, update.availableRelease.versionName)
                             else ->
-                                update.statusNotice ?: stringResource(R.string.settings_update_current, BuildConfig.VERSION_NAME)
+                                update.statusNotice?.resolve() ?: stringResource(R.string.settings_update_current, BuildConfig.VERSION_NAME)
                         },
                     onClick = {
                         haptics.tap()

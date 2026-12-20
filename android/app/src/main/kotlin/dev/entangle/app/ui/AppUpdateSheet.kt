@@ -177,7 +177,7 @@ internal fun AppUpdateSheet(
             }
             state.statusNotice?.let { notice ->
                 Text(
-                    notice,
+                    notice.resolve(),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.testTag("appUpdateNotice"),

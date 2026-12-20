@@ -63,6 +63,7 @@ import dev.entangle.app.domain.KnowledgeConcept
 import dev.entangle.app.domain.KnowledgeRelation
 import dev.entangle.app.domain.LibraryCategory
 import dev.entangle.app.domain.LibraryDocument
+import dev.entangle.app.domain.NoticeText
 import dev.entangle.app.domain.OpenRouterModel
 import dev.entangle.app.domain.OpenRouterSettings
 import dev.entangle.app.domain.PassageConnectionRepository
@@ -3186,7 +3187,7 @@ class EntangleViewModel(
                             it.appUpdate.copy(
                                 checking = true,
                                 error = if (manual) null else it.appUpdate.error,
-                                statusNotice = if (manual) "Checking for updates…" else it.appUpdate.statusNotice,
+                                statusNotice = if (manual) NoticeText(R.string.update_checking) else it.appUpdate.statusNotice,
                             ),
                     )
                 }
@@ -3216,11 +3217,11 @@ class EntangleViewModel(
                                     statusNotice =
                                         when {
                                             readyExisting != null ->
-                                                "Update v${release?.versionName} is verified and ready to install."
+                                                NoticeText(R.string.update_verified_ready, listOf(release?.versionName.orEmpty()))
                                             release != null ->
-                                                "Update v${release.versionName} is available."
+                                                NoticeText(R.string.update_available, listOf(release.versionName))
                                             manual ->
-                                                "You are on the latest version (v${BuildConfig.VERSION_NAME})."
+                                                NoticeText(R.string.update_latest, listOf(BuildConfig.VERSION_NAME))
                                             else -> null
                                         },
                                 ),
@@ -3267,7 +3268,7 @@ class EntangleViewModel(
                                 downloadedBytes = 0L,
                                 totalBytes = release.apkSizeBytes,
                                 error = null,
-                                statusNotice = "Downloading v${release.versionName}…",
+                                statusNotice = NoticeText(R.string.update_downloading, listOf(release.versionName)),
                             ),
                     )
                 }
@@ -3305,9 +3306,9 @@ class EntangleViewModel(
                                     error = null,
                                     statusNotice =
                                         if (permitted) {
-                                            "Verified update package. Opening installer…"
+                                            NoticeText(R.string.update_verified_opening)
                                         } else {
-                                            "Verified download. Allow app installs from Entangle to finish updating."
+                                            NoticeText(R.string.update_verified_allow_installs)
                                         },
                                 ),
                         )
@@ -3322,7 +3323,7 @@ class EntangleViewModel(
                                 it.appUpdate.copy(
                                     downloading = false,
                                     downloadProgress = null,
-                                    statusNotice = "Update download canceled.",
+                                    statusNotice = NoticeText(R.string.update_download_cancelled),
                                 ),
                         )
                     }
@@ -3354,7 +3355,7 @@ class EntangleViewModel(
                     it.appUpdate.copy(
                         downloading = false,
                         downloadProgress = null,
-                        statusNotice = "Update download canceled.",
+                        statusNotice = NoticeText(R.string.update_download_cancelled),
                     ),
             )
         }
@@ -3391,7 +3392,7 @@ class EntangleViewModel(
                         appUpdate =
                             it.appUpdate.copy(
                                 needsInstallPermission = false,
-                                statusNotice = "Install permission granted. Opening installer…",
+                                statusNotice = NoticeText(R.string.update_permission_granted),
                             ),
                     )
                 }
@@ -3412,7 +3413,7 @@ class EntangleViewModel(
                     appUpdate =
                         it.appUpdate.copy(
                             needsInstallPermission = true,
-                            statusNotice = "Enable 'Allow from this source' in Settings, then return to Entangle.",
+                            statusNotice = NoticeText(R.string.update_enable_install_source),
                         ),
                 )
             }

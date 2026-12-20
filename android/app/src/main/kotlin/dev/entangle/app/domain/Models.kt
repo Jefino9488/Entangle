@@ -707,7 +707,7 @@ data class AppUpdateState(
     val verifiedSha256: String? = null,
     val needsInstallPermission: Boolean = false,
     val availableRelease: AppUpdateRelease? = null,
-    val statusNotice: String? = null,
+    val statusNotice: NoticeText? = null,
     val error: String? = null,
     val lastCheckedAtMs: Long? = null,
     val bannerDismissedForTag: String? = null,
