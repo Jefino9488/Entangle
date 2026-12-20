@@ -3187,7 +3187,7 @@ class EntangleViewModel(
                             it.appUpdate.copy(
                                 checking = true,
                                 error = if (manual) null else it.appUpdate.error,
-                                statusNotice = if (manual) NoticeText(R.string.update_checking) else it.appUpdate.statusNotice,
+                                statusNotice = AppUpdateNoticePolicy.checking(manual, it.appUpdate.statusNotice),
                             ),
                     )
                 }
@@ -3215,15 +3215,12 @@ class EntangleViewModel(
                                     lastCheckedAtMs = appUpdateManager.lastCheckedAtMs(),
                                     error = null,
                                     statusNotice =
-                                        when {
-                                            readyExisting != null ->
-                                                NoticeText(R.string.update_verified_ready, listOf(release?.versionName.orEmpty()))
-                                            release != null ->
-                                                NoticeText(R.string.update_available, listOf(release.versionName))
-                                            manual ->
-                                                NoticeText(R.string.update_latest, listOf(BuildConfig.VERSION_NAME))
-                                            else -> null
-                                        },
+                                        AppUpdateNoticePolicy.afterCheck(
+                                            release = release,
+                                            readyExisting = readyExisting != null,
+                                            manual = manual,
+                                            currentVersionName = BuildConfig.VERSION_NAME,
+                                        ),
                                 ),
                         )
                     }
@@ -3304,12 +3301,7 @@ class EntangleViewModel(
                                     verifiedSha256 = verified.sha256Hex,
                                     needsInstallPermission = !permitted,
                                     error = null,
-                                    statusNotice =
-                                        if (permitted) {
-                                            NoticeText(R.string.update_verified_opening)
-                                        } else {
-                                            NoticeText(R.string.update_verified_allow_installs)
-                                        },
+                                    statusNotice = AppUpdateNoticePolicy.afterDownload(permitted),
                                 ),
                         )
                     }
