@@ -8,6 +8,45 @@
     <string name="nav_history">History</string>
     <string name="nav_settings">Settings</string>
 
+    <!-- Google Drive and storage -->
+    <string name="drive_title">Google Drive</string>
+    <string name="drive_connection_missing">Drive setup is missing from this build.</string>
+    <string name="drive_reconnect_account">Reconnect %1$s</string>
+    <string name="drive_connected_as">Connected as %1$s</string>
+    <string name="drive_disconnected">Google Drive disconnected</string>
+    <string name="drive_setup_help">To enable Drive, register the Android package and signing SHA-1 with Google, then build with ENTANGLE_GOOGLE_DRIVE_ENABLED=true.</string>
+    <string name="drive_access_explanation">Entangle can access books you select in Drive and files it creates there.</string>
+    <string name="drive_import_progress">%1$d queued · %2$d importing or indexing</string>
+    <string name="drive_select_books">Select books from Google Drive</string>
+    <string name="drive_upload_original">Upload a local original</string>
+    <string name="drive_check_editions">Check for updated editions</string>
+    <string name="drive_reconnect">Reconnect Google Drive</string>
+    <string name="drive_connect">Connect Google Drive</string>
+    <string name="drive_switch_account">Switch Google account</string>
+    <string name="drive_disconnect">Disconnect Google Drive</string>
+    <string name="drive_pause_import">Pause import</string>
+    <string name="drive_cancel_import">Cancel import</string>
+    <string name="drive_resume_import">Resume import</string>
+    <string name="drive_retry_import">Retry import</string>
+    <string name="storage_title">Storage &amp; offline reading</string>
+    <string name="storage_originals_summary">%1$s of originals and cached PDF data · %2$d pinned</string>
+    <string name="storage_index_summary">%1$s of library data</string>
+    <string name="storage_drive_budget">Drive cache budget</string>
+    <string name="storage_stream_pdfs">Stream PDFs from Google Drive</string>
+    <string name="storage_evict_after_upload">Remove device copy after a verified upload</string>
+    <string name="storage_apply_budget">Apply cache budget</string>
+    <string name="storage_pin_hint">Use a book\'s menu in the library to keep its original offline.</string>
+    <string name="recovery_import_title">Import recovery file</string>
+    <string name="recovery_title">Recovery files</string>
+    <string name="recovery_explanation">A recovery file contains your index, notes, highlights and reading positions. Keep the file and its recovery code somewhere accessible after reinstalling.</string>
+    <string name="recovery_export">Export recovery file</string>
+    <string name="recovery_copy_code">Copy this recovery code before exporting.</string>
+    <string name="recovery_choose_export">Choose export location</string>
+    <string name="recovery_requires_empty">Importing a recovery snapshot requires an empty library.</string>
+    <string name="recovery_choose_file">Choose recovery file</string>
+    <string name="recovery_code">Recovery code</string>
+    <string name="recovery_verify_import">Verify and import</string>
+
     <!-- Profile and reading stats -->
     <string name="profile_avatar">Profile</string>
     <string name="profile_reader_avatar">Reader profile</string>
