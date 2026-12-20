@@ -65,6 +65,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import dev.entangle.app.R
 import dev.entangle.app.data.NovelStreamStore
 import dev.entangle.app.domain.ReadingSettings
 import dev.entangle.app.features.reader.HtmlBookReader
@@ -211,7 +212,7 @@ internal fun NovelStreamReader(
                     )
                 }
                 TextButton(onClick = { showChapters = true }) {
-                    Text("${index + 1} / ${chapters.size}")
+                    Text(stringResource(R.string.novel_reader_chapter_position, index + 1, chapters.size))
                 }
                 TextButton(onClick = { showTypography = !showTypography }) {
                     Text("Aa", fontWeight = FontWeight.SemiBold)
@@ -261,7 +262,7 @@ internal fun NovelStreamReader(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text("Size", style = MaterialTheme.typography.labelMedium)
+                            Text(stringResource(R.string.novel_reader_size), style = MaterialTheme.typography.labelMedium)
                             OutlinedButton(onClick = {
                                 readerSettings = readerSettings.copy(fontSize = (readerSettings.fontSize - 1f).coerceAtLeast(13f))
                             }) { Text("A-") }
@@ -311,10 +312,10 @@ internal fun NovelStreamReader(
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(onClick = { attempt++ }) { Text("Retry") }
-                                OutlinedButton(onClick = { originalMode = true }) { Text("Web page") }
+                                OutlinedButton(onClick = { attempt++ }) { Text(stringResource(R.string.novel_reader_retry)) }
+                                OutlinedButton(onClick = { originalMode = true }) { Text(stringResource(R.string.novel_reader_web_page)) }
                                 if (chapter != null) {
-                                    OutlinedButton(onClick = { onSaveChapter(chapter) }) { Text("Save") }
+                                    OutlinedButton(onClick = { onSaveChapter(chapter) }) { Text(stringResource(R.string.action_save)) }
                                 }
                             }
                         }
@@ -350,12 +351,12 @@ internal fun NovelStreamReader(
                         saveNow()
                         index--
                     },
-                ) { Text("← Prev") }
+                ) { Text(stringResource(R.string.novel_reader_prev)) }
                 IconButton(onClick = { showChapters = true }) {
                     Icon(Icons.AutoMirrored.Filled.List, "Chapters")
                 }
                 if (chapter != null) {
-                    OutlinedButton(onClick = { onSaveChapter(chapter) }) { Text("Save") }
+                    OutlinedButton(onClick = { onSaveChapter(chapter) }) { Text(stringResource(R.string.action_save)) }
                 }
                 Button(
                     enabled = index < chapters.lastIndex && (originalMode || chapterFile != null),
@@ -364,7 +365,7 @@ internal fun NovelStreamReader(
                         index++
                     },
                     modifier = Modifier.weight(1f),
-                ) { Text("Next chapter →") }
+                ) { Text(stringResource(R.string.novel_reader_next)) }
             }
         }
     }
@@ -391,16 +392,20 @@ internal fun NovelStreamReader(
                 }
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Chapters (${chapters.size})", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        stringResource(R.string.novel_reader_chapters, chapters.size),
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleLarge,
+                    )
                     TextButton(onClick = { sortDescending = !sortDescending }) {
                         Text(if (sortDescending) "Newest ↓" else "Oldest ↑")
                     }
-                    TextButton(onClick = { showChapters = false }) { Text("Close") }
+                    TextButton(onClick = { showChapters = false }) { Text(stringResource(R.string.action_close)) }
                 }
                 OutlinedTextField(
                     value = chapterQuery,
                     onValueChange = { chapterQuery = it },
-                    placeholder = { Text("Search chapter title or number…") },
+                    placeholder = { Text(stringResource(R.string.novel_reader_search_hint)) },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),

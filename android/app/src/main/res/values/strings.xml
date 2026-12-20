@@ -159,6 +159,16 @@
     <string name="common_on">on</string>
     <string name="common_off">off</string>
 
+    <!-- Novel stream reader -->
+    <string name="novel_reader_chapter_position">%1$d / %2$d</string>
+    <string name="novel_reader_size">Size</string>
+    <string name="novel_reader_retry">Retry</string>
+    <string name="novel_reader_web_page">Web page</string>
+    <string name="novel_reader_prev">← Prev</string>
+    <string name="novel_reader_next">Next chapter →</string>
+    <string name="novel_reader_chapters">Chapters (%1$d)</string>
+    <string name="novel_reader_search_hint">Search chapter title or number…</string>
+
     <!-- Library / Home -->
     <string name="home_new_collection">New collection</string>
     <string name="home_collection_name">Collection name</string>
