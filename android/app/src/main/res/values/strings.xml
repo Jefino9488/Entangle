@@ -159,6 +159,32 @@
     <string name="common_on">on</string>
     <string name="common_off">off</string>
 
+    <!-- Reader workspace -->
+    <string name="reader_empty_title">Find your next page</string>
+    <string name="reader_add_books">Add books from Home</string>
+    <string name="reader_retry_pdf">Retry original PDF</string>
+    <string name="reader_menu_contents">Contents, bookmarks &amp; quotes</string>
+    <string name="reader_menu_quotes">Quotes &amp; notes (%1$d)</string>
+    <string name="reader_menu_go_to_page">Go to page</string>
+    <string name="reader_menu_connections">Passage connections</string>
+    <string name="reader_mode_vertical">Mode: Vertical (Webtoon)</string>
+    <string name="reader_mode_manga">Mode: Manga (Right to Left)</string>
+    <string name="reader_mode_comic">Mode: Comic (Left to Right)</string>
+    <string name="reader_general_settings">General settings</string>
+    <string name="reader_switch_book">Switch book</string>
+    <string name="reader_go_to_page">Go to page</string>
+    <string name="reader_go_to_passage">Go to passage</string>
+    <string name="reader_page_range">1–%1$d</string>
+    <string name="reader_go">Go</string>
+    <string name="reader_select_text_hint">Select Text above to annotate or explore the concepts on this page.</string>
+    <string name="reader_no_text_image_only">No text was extracted at this location. Image-only pages require OCR.</string>
+    <string name="reader_processing_paused">Processing is paused. Resume from the library to extract text and discover concepts.</string>
+    <string name="reader_extracting">Extracting local text… %1$d passages indexed.</string>
+    <string name="reader_read_aloud">Read aloud</string>
+    <string name="reader_voices">Voices</string>
+    <string name="reader_stop">Stop</string>
+    <string name="reader_read_this_page">Read this page</string>
+
     <!-- Knowledge graph -->
     <string name="knowledge_search_concepts">Search concepts</string>
     <string name="knowledge_import_hint">Import and index a book to explore its concepts.</string>

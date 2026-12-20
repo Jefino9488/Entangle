@@ -104,12 +104,14 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.entangle.app.R
 import dev.entangle.app.core.AppState
 import dev.entangle.app.data.CbzMangaArchive
 import dev.entangle.app.data.DocumentPreview
@@ -225,9 +227,12 @@ fun ReaderWorkspace(
     }
     if (document == null) {
         Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-            Text("Find your next page", style = MaterialTheme.typography.headlineLarge.copy(fontFamily = FontFamily.Serif))
+            Text(
+                stringResource(R.string.reader_empty_title),
+                style = MaterialTheme.typography.headlineLarge.copy(fontFamily = FontFamily.Serif),
+            )
             BookPicker(state.documents, onOpenBook)
-            if (state.documents.isEmpty()) TextButton(onClick = onOpenLibrary) { Text("Add books from Home") }
+            if (state.documents.isEmpty()) TextButton(onClick = onOpenLibrary) { Text(stringResource(R.string.reader_add_books)) }
         }
         return
     }
@@ -769,7 +774,7 @@ fun ReaderWorkspace(
                                         verticalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
                                         Text(state.pdfReaderError, style = MaterialTheme.typography.bodySmall)
-                                        TextButton(onClick = onRetryOriginalPdf) { Text("Retry original PDF") }
+                                        TextButton(onClick = onRetryOriginalPdf) { Text(stringResource(R.string.reader_retry_pdf)) }
                                     }
                                     if (passages.isNotEmpty()) {
                                         key(document.id, document.pageIndex) {
@@ -972,7 +977,7 @@ fun ReaderWorkspace(
                 },
             ) {
                 DropdownMenuItem(
-                    text = { Text("Contents, bookmarks & quotes") },
+                    text = { Text(stringResource(R.string.reader_menu_contents)) },
                     onClick = {
                         menu = false
                         navInitialTab = 0
@@ -981,7 +986,7 @@ fun ReaderWorkspace(
                     modifier = Modifier.testTag("readerContents"),
                 )
                 DropdownMenuItem(
-                    text = { Text("Quotes & notes (${state.annotations.count { it.kind != "bookmark" }})") },
+                    text = { Text(stringResource(R.string.reader_menu_quotes, state.annotations.count { it.kind != "bookmark" })) },
                     onClick = {
                         menu = false
                         navInitialTab = 2
@@ -990,7 +995,7 @@ fun ReaderWorkspace(
                     modifier = Modifier.testTag("readerAnnotations"),
                 )
                 DropdownMenuItem(
-                    text = { Text("Go to page") },
+                    text = { Text(stringResource(R.string.reader_menu_go_to_page)) },
                     onClick = {
                         menu = false
                         dialog = "page"
@@ -1010,7 +1015,7 @@ fun ReaderWorkspace(
                 }
                 if (currentPassage != null && onOpenKnowledge != null) {
                     DropdownMenuItem(
-                        text = { Text("Passage connections") },
+                        text = { Text(stringResource(R.string.reader_menu_connections)) },
                         onClick = {
                             menu = false
                             onPassageRelations(currentPassage)
@@ -1036,21 +1041,21 @@ fun ReaderWorkspace(
                 }
                 if (isComic) {
                     DropdownMenuItem(
-                        text = { Text("Mode: Vertical (Webtoon)") },
+                        text = { Text(stringResource(R.string.reader_mode_vertical)) },
                         onClick = {
                             menu = false
                             mangaMode = MangaReadMode.WEBTOON
                         },
                     )
                     DropdownMenuItem(
-                        text = { Text("Mode: Manga (Right to Left)") },
+                        text = { Text(stringResource(R.string.reader_mode_manga)) },
                         onClick = {
                             menu = false
                             mangaMode = MangaReadMode.MANGA_RTL
                         },
                     )
                     DropdownMenuItem(
-                        text = { Text("Mode: Comic (Left to Right)") },
+                        text = { Text(stringResource(R.string.reader_mode_comic)) },
                         onClick = {
                             menu = false
                             mangaMode = MangaReadMode.COMIC_LTR
@@ -1099,7 +1104,7 @@ fun ReaderWorkspace(
                     )
                 }
                 DropdownMenuItem(
-                    text = { Text("General settings") },
+                    text = { Text(stringResource(R.string.reader_general_settings)) },
                     onClick = {
                         menu = false
                         onOpenSettings()
@@ -1359,8 +1364,8 @@ fun ReaderWorkspace(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Switch book", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                        TextButton(onClick = { dialog = null }) { Text("Close") }
+                        Text(stringResource(R.string.reader_switch_book), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                        TextButton(onClick = { dialog = null }) { Text(stringResource(R.string.action_close)) }
                     }
                     BookPicker(state.documents) {
                         dialog = null
@@ -1451,24 +1456,27 @@ fun ReaderWorkspace(
                     Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text("Go to ${if (pdf || epubPagedActive) "page" else "passage"}", style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        stringResource(if (pdf || epubPagedActive) R.string.reader_go_to_page else R.string.reader_go_to_passage),
+                        style = MaterialTheme.typography.titleLarge,
+                    )
                     OutlinedTextField(
                         pageNumber,
                         { pageNumber = it.filter(Char::isDigit) },
-                        label = { Text("1–$count") },
+                        label = { Text(stringResource(R.string.reader_page_range, count)) },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.fillMaxWidth().testTag("goToPage"),
                     )
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = { dialog = null }) { Text("Cancel") }
+                        TextButton(onClick = { dialog = null }) { Text(stringResource(R.string.action_cancel)) }
                         Button(
                             onClick = {
                                 pageNumber.toIntOrNull()?.let { jumpToActivePage(it - 1) }
                                 dialog = null
                             },
                             enabled = (pageNumber.toIntOrNull() ?: 0) in 1..count,
-                        ) { Text("Go") }
+                        ) { Text(stringResource(R.string.reader_go)) }
                     }
                 }
             }
@@ -1718,7 +1726,7 @@ private fun ReaderContent(
                 )
             }
             state.preview?.message?.let { Text(it) }
-            if (passages.isNotEmpty()) Text("Select Text above to annotate or explore the concepts on this page.")
+            if (passages.isNotEmpty()) Text(stringResource(R.string.reader_select_text_hint))
         } else if (passages.isNotEmpty()) {
             passages.forEach { passage ->
                 val passageTtsActive = state.tts.active && state.tts.documentId == document.id && state.tts.passageId == passage.id
@@ -1751,11 +1759,11 @@ private fun ReaderContent(
             state.preview?.text?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
             when (document.ingestionState) {
                 "failed", "error" -> Text(document.error ?: "Text extraction failed. Retry processing from the library.")
-                "complete", "completed", "ready" -> Text("No text was extracted at this location. Image-only pages require OCR.")
-                "paused" -> Text("Processing is paused. Resume from the library to extract text and discover concepts.")
+                "complete", "completed", "ready" -> Text(stringResource(R.string.reader_no_text_image_only))
+                "paused" -> Text(stringResource(R.string.reader_processing_paused))
                 else -> {
                     LoadingIndicator()
-                    Text("Extracting local text… ${document.indexedPassages} passages indexed.")
+                    Text(stringResource(R.string.reader_extracting, document.indexedPassages))
                 }
             }
         }
@@ -2106,7 +2114,7 @@ private fun TtsStartOptionsSheet(
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("Read aloud", style = MaterialTheme.typography.titleLarge)
+                    Text(stringResource(R.string.reader_read_aloud), style = MaterialTheme.typography.titleLarge)
                     if (contextLabel.isNotBlank()) {
                         Text(
                             contextLabel,
@@ -2117,7 +2125,7 @@ private fun TtsStartOptionsSheet(
                         )
                     }
                 }
-                TextButton(onClick = onDismiss) { Text("Close") }
+                TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_close)) }
             }
             if (isActiveForDoc) {
                 Text(
@@ -2139,10 +2147,10 @@ private fun TtsStartOptionsSheet(
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = onOpenVoiceSettings, modifier = Modifier.weight(1f)) {
-                        Text("Voices", maxLines = 1)
+                        Text(stringResource(R.string.reader_voices), maxLines = 1)
                     }
                     TextButton(onClick = onStopTts, modifier = Modifier.weight(1f)) {
-                        Text("Stop", color = MaterialTheme.colorScheme.error, maxLines = 1)
+                        Text(stringResource(R.string.reader_stop), color = MaterialTheme.colorScheme.error, maxLines = 1)
                     }
                 }
                 HorizontalDivider()
@@ -2152,10 +2160,10 @@ private fun TtsStartOptionsSheet(
                         onClick = onStartFromPage,
                         modifier = Modifier.weight(1f).testTag("ttsStartFromPageButton"),
                     ) {
-                        Text("Read this page", maxLines = 1)
+                        Text(stringResource(R.string.reader_read_this_page), maxLines = 1)
                     }
                     OutlinedButton(onClick = onOpenVoiceSettings, modifier = Modifier.weight(1f)) {
-                        Text("Voices", maxLines = 1)
+                        Text(stringResource(R.string.reader_voices), maxLines = 1)
                     }
                 }
             }
