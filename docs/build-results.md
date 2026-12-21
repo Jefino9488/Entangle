@@ -231,3 +231,13 @@ All metrics are within the recorded budgets; the emulator TTID still varies by r
 - arm64 release gate: **91,769,489 bytes**.
 
 TTID exceeded the 1,300 ms emulator budget in this run (and frame P95 exceeded 1,100 ms by 1.3 ms). The repeated-run history is 1,078 / 1,189 / 1,228 / 1,255 / 1,274 / 1,347 ms, so this is flagged for on-hardware measurement rather than treated as a confirmed regression; the budget is not being raised.
+
+## Startup variance check (API 35 emulator, 2026-12-21)
+
+`StartupBenchmark` with a fixed `CompilationMode.None()` and 10 iterations:
+
+- TTID median **1,165.3 ms**, min 990.1, max 1,458.6, coefficient of variation **0.12**.
+- Runs: 1,458.6 / 1,199.8 / 1,068.2 / 1,080.6 / 1,217.7 / 1,171.3 / 1,078.3 / 1,355.1 / 990.1 / 1,159.2 ms.
+- Heap max 11,350.5 KiB, anonymous RSS max 49,114 KiB, frame CPU P95 998.1 ms.
+
+With 12% run-to-run variation, the earlier 1,078-1,347 ms medians are not evidence of a regression. The 1,300 ms budget stays; on-hardware runs are still needed to measure it reliably.

@@ -16,10 +16,10 @@ on the reference device first.
 | Rust workspace tests | 65 core + 93 bindings | must not decrease | `cargo test --workspace --exclude entangle-inference` |
 | Android lint | 0 errors, 70 warnings | 0 errors; warnings must not increase | `:app:lintDebug` |
 | `EntangleViewModel` size | 3,855 lines | 3,860 lines, lowered as slices move out | `ViewModelSizeBudgetTest` |
-| Cold start, time-to-initial-display (API 35 emulator) | 1,347.3 ms median (runs vary 1,035-1,662; latest run over budget) | <= 1,300 ms median | `:benchmark:connectedBenchmarkAndroidTest` (`StartupBenchmark`) |
-| Cold start, heap max | 8,551 KiB | 16 MiB | Same run, `MemoryUsageMetric` |
-| Cold start, anonymous RSS max | 51,380 KiB | 96 MiB | Same run, `MemoryUsageMetric` |
-| Tab switch, frame CPU p95 (API 35 emulator) | 1,101.3 ms | <= 1,100 ms | `:benchmark:connectedBenchmarkAndroidTest` |
+| Cold start, time-to-initial-display (API 35 emulator) | 1,165.3 ms median over 10 runs, CoV 0.12 (runs vary 990-1,459) | <= 1,300 ms median | `:benchmark:connectedBenchmarkAndroidTest` (`StartupBenchmark`) |
+| Cold start, heap max | 11,351 KiB | 16 MiB | Same run, `MemoryUsageMetric` |
+| Cold start, anonymous RSS max | 49,114 KiB | 96 MiB | Same run, `MemoryUsageMetric` |
+| Tab switch, frame CPU p95 (API 35 emulator) | 998.1 ms | <= 1,100 ms | `:benchmark:connectedBenchmarkAndroidTest` |
 
 ## Rules
 
