@@ -36,6 +36,8 @@ import dev.entangle.app.data.OpenRouterConnector
 import dev.entangle.app.data.OpenRouterPreferences
 import dev.entangle.app.data.PdfPassageBounds
 import dev.entangle.app.data.PdfRendererGate
+import dev.entangle.app.data.ReaderMemoryBudget
+import dev.entangle.app.data.ReaderPageCache
 import dev.entangle.app.data.ReadingPreferences
 import dev.entangle.app.data.ReviewRequestException
 import dev.entangle.app.data.SemanticIndexWorker
@@ -342,7 +344,10 @@ class EntangleViewModel(
     private val assistantJob = JobOwner(viewModelScope)
     private val linksJob = JobOwner(viewModelScope)
     private var cachedBoundsKey: Pair<String, Int>? = null
-    private val slidingPageCache = linkedMapOf<Pair<String, Int>, DocumentPreview>()
+    private val slidingPageCache =
+        ReaderPageCache<Pair<String, Int>, DocumentPreview>(
+            maxBytes = ReaderMemoryBudget.readerSlidingCacheBytes().toLong(),
+        ) { preview -> preview.bitmap?.allocationByteCount?.toLong() ?: 0L }
     private val openRouterJob = JobOwner(viewModelScope)
     private val appUpdateChecker =
         AppUpdateChecker(
@@ -1994,7 +1999,7 @@ class EntangleViewModel(
         windowPrefetchJob.cancel()
         cachedBoundsKey = null
         primaryPageDirection = 1
-        slidingPageCache.keys.removeAll { it.first != document.id }
+        slidingPageCache.removeWhere { it.first != document.id }
         savedState["documentId"] = document.id
         mutableState.update {
             it.copy(
@@ -2845,7 +2850,7 @@ class EntangleViewModel(
         centerPage: Int,
     ) {
         val keepRange = PageWindowPolicy.retainRange(centerPage)
-        slidingPageCache.keys.removeAll { (docId, page) -> docId != documentId || page !in keepRange }
+        slidingPageCache.removeWhere { (docId, page) -> docId != documentId || page !in keepRange }
     }
 
     fun retryOriginalPdf() {

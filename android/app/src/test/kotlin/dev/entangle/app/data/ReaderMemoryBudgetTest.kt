@@ -24,10 +24,14 @@ class ReaderMemoryBudgetTest {
     @Test
     fun cacheSharesSplitTheTotalWithoutOverlap() {
         val heap = 2L * 1024 * 1024 * 1024
-        val manga = ReaderMemoryBudget.mangaPageCacheBytes(heap).toLong()
-        val preview = ReaderMemoryBudget.readerPreviewCacheBytes(heap).toLong()
+        val shares =
+            listOf(
+                ReaderMemoryBudget.mangaPageCacheBytes(heap),
+                ReaderMemoryBudget.readerPreviewCacheBytes(heap),
+                ReaderMemoryBudget.readerSlidingCacheBytes(heap),
+            ).map(Int::toLong)
 
-        assertTrue(manga > 0 && preview > 0)
-        assertEquals(ReaderMemoryBudget.totalBytes(heap), manga + preview)
+        assertTrue(shares.all { it > 0 })
+        assertEquals(ReaderMemoryBudget.totalBytes(heap), shares.sum())
     }
 }
