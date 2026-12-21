@@ -178,37 +178,6 @@ data class FeedbackEvaluationRecord(
     val updatedAtIso: String,
 )
 
-data class FeedbackEvaluationExport(
-    val schemaVersion: Int = TelemetrySchema.SCHEMA_VERSION,
-    val exportedAtIso: String,
-    val containsSourceText: Boolean = false,
-    val recordCount: Int,
-    val records: List<FeedbackEvaluationRecord>,
-)
-
-data class SingleConnectionDiagnosticExport(
-    val schemaVersion: Int = TelemetrySchema.SCHEMA_VERSION,
-    val exportedAtIso: String,
-    val userConsentedLocalOnly: Boolean,
-    val includesSourceExcerpt: Boolean,
-    val retrievalRequestId: String,
-    val connectionId: String,
-    val statementId: String,
-    val channel: String,
-    val rank: Int,
-    val retrievalMode: String,
-    val sourceDocumentRef: String,
-    val targetDocumentRef: String,
-    val sourcePassageRef: String,
-    val targetPassageRef: String,
-    val relationshipType: String,
-    val verificationStatus: String,
-    val score: Double,
-    val sourceExcerpt: String? = null,
-    val targetExcerpt: String? = null,
-    val explanation: String? = null,
-)
-
 data class TelemetryStatusSnapshot(
     val telemetryEnabled: Boolean,
     val defaultEnabledForBuild: Boolean,
