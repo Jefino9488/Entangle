@@ -251,7 +251,7 @@ class EntangleViewModel(
                     detectedDomain = request.domain,
                     bookSubject = request.bookSubject,
                     provider = "wordnet31_offline",
-                    failureCategory = classifyExceptionCategory(error),
+                    failureCategory = classifyExceptionFailure(error),
                     durationMs = elapsedMs.toDouble(),
                     onlineSource = false,
                 )
@@ -386,7 +386,7 @@ class EntangleViewModel(
                     ) = repository.passageRange(documentId, start, count)
                 },
             now = { SystemClock.elapsedRealtime() },
-            classifyError = ::classifyExceptionCategory,
+            classifyError = ::classifyExceptionFailure,
             onLoaded = { load ->
                 emitBottomReaderOutcome(
                     load.anchor,
@@ -1444,7 +1444,7 @@ class EntangleViewModel(
                         retrievalRequestId = retrievalRequestId,
                         sourceDocumentId = passage.documentId,
                         retrievalMode = activeMode,
-                        failureCategory = classifyExceptionCategory(err),
+                        failureCategory = classifyExceptionFailure(err),
                         durationMs = elapsed,
                         throwable = err,
                     )
@@ -3006,7 +3006,7 @@ class EntangleViewModel(
                             documentId = document.id,
                             sourceType = sourceType,
                             pageIndex = document.pageIndex,
-                            failureCategory = classifyExceptionCategory(error),
+                            failureCategory = classifyExceptionFailure(error),
                             durationMs = elapsedMs,
                             throwable = error,
                         )
@@ -3584,7 +3584,7 @@ class EntangleViewModel(
                 EntangleTelemetry.clientOrNull()?.onDriveAuthCompleted(
                     outcome = "failed",
                     durationMs = elapsedMs,
-                    failureCategory = classifyExceptionCategory(error),
+                    failureCategory = classifyExceptionFailure(error),
                 )
                 finishDriveAuthorization(error.message ?: "Could not connect to Google Drive.")
             }
@@ -3621,7 +3621,7 @@ class EntangleViewModel(
                 EntangleTelemetry.clientOrNull()?.onDriveAuthCompleted(
                     outcome = "denied_or_failed",
                     durationMs = elapsedMs,
-                    failureCategory = classifyExceptionCategory(error),
+                    failureCategory = classifyExceptionFailure(error),
                 )
                 finishDriveAuthorization(error.message ?: "Google Drive access was denied.")
             }
@@ -3762,24 +3762,11 @@ class EntangleViewModel(
             EntangleTelemetry.clientOrNull()?.recordError(
                 category = "viewmodel",
                 throwable = error,
-                attributes = mapOf("failure_category" to classifyExceptionCategory(error)),
+                attributes = mapOf("failure_category" to classifyExceptionFailure(error)),
             )
             mutableState.update { it.copy(error = msg) }
         }
     }
 
-    private fun classifyExceptionCategory(error: Throwable): String {
-        val msg = error.message?.lowercase().orEmpty()
-        return when {
-            error is java.net.SocketTimeoutException || msg.contains("timeout") -> "timeout"
-            error is java.io.IOException || msg.contains("network") || msg.contains("connect") -> "io_or_network"
-            error is SecurityException || msg.contains("auth") || msg.contains("token") -> "auth_or_permission"
-            msg.contains("sqlite") || msg.contains("database") -> "database"
-            msg.contains("pdf") -> "pdf_render"
-            else ->
-                error.javaClass.simpleName
-                    .lowercase()
-                    .ifBlank { "unknown" }
-        }
-    }
+    private fun classifyExceptionFailure(error: Throwable): String = ErrorClassification.category(error)
 }
