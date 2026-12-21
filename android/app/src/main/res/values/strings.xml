@@ -331,6 +331,7 @@
     <string name="lookup_usage">Usage in your books</string>
     <string name="lookup_read_book">Read book</string>
     <string name="browser_load_books">Load books</string>
+    <string name="browser_download_timeout">The download did not start. Sign in or open the site in the browser.</string>
     <string name="browser_hide">Hide</string>
     <string name="browser_open_origin">Open %1$s</string>
     <string name="browser_refresh_grid">Refresh grid</string>

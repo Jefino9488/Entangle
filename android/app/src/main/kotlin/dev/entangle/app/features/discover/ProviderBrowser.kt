@@ -767,6 +767,8 @@ internal fun ProviderBackgroundBookLoader(
     var webView by remember(bookUrl) { mutableStateOf<WebView?>(null) }
     var lastCommandId by remember(bookUrl) { mutableLongStateOf(-1L) }
     var pendingStreamIntent by remember(bookUrl) { mutableStateOf(false) }
+    var awaitingDownloadId by remember(bookUrl) { mutableLongStateOf(-1L) }
+    val timeoutMessage = stringResource(R.string.browser_download_timeout)
     val verifiedStreams = remember(bookUrl) { mutableMapOf<String, Boolean>() }
     val probingStreams = remember(bookUrl) { mutableSetOf<String>() }
 
@@ -791,6 +793,7 @@ internal fun ProviderBackgroundBookLoader(
         val web = webView ?: return@LaunchedEffect
         if (cmd.id == lastCommandId) return@LaunchedEffect
         lastCommandId = cmd.id
+        awaitingDownloadId = cmd.id
         pendingStreamIntent = cmd.stream
         val quotedUrl = JSONObject.quote(cmd.format.url)
         val triggerJs =
@@ -810,6 +813,17 @@ internal fun ProviderBackgroundBookLoader(
             if (clicked?.trim() != "true") {
                 web.loadUrl(cmd.format.url)
             }
+        }
+    }
+
+    LaunchedEffect(awaitingDownloadId) {
+        val id = awaitingDownloadId
+        if (id < 0L) return@LaunchedEffect
+        delay(DOWNLOAD_START_TIMEOUT_MS)
+        if (awaitingDownloadId == id) {
+            awaitingDownloadId = -1L
+            latestFail(timeoutMessage)
+            latestToggleWebsite(true)
         }
     }
 
@@ -1014,6 +1028,7 @@ internal fun ProviderBackgroundBookLoader(
                                 } else {
                                     safeTitle
                                 }
+                            awaitingDownloadId = -1L
                             latestIntercept(
                                 InterceptedDownload(
                                     url = url,
@@ -1182,3 +1197,5 @@ internal fun ProviderSignInSheet(
 }
 
 private fun viewUrlOrNull(view: WebView?): String? = runCatching { view?.url }.getOrNull()
+
+private const val DOWNLOAD_START_TIMEOUT_MS = 20_000L
