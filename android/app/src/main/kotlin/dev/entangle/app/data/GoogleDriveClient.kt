@@ -468,7 +468,7 @@ internal class GoogleDriveClient(
                 token = requestToken(requireNotNull(email), rejected = token)
                 renewed = true
             } else {
-                val wait = maxOf(retryAfter, (250L shl retries) + Random.nextLong(250L))
+                val wait = DriveRetryPolicy.delayMs(retries, retryAfter, Random.nextLong(DriveRetryPolicy.JITTER_MS))
                 if (wait >= readTimeout) {
                     EntangleTelemetry.clientOrNull()?.onDriveRequestFailed(
                         operation = operation,
@@ -480,7 +480,12 @@ internal class GoogleDriveClient(
                     )
                     throw IOException("Drive is throttling this request. Try again shortly.")
                 }
-                Thread.sleep(wait)
+                try {
+                    Thread.sleep(wait)
+                } catch (interrupted: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw InterruptedIOException("Drive request interrupted")
+                }
                 retries++
             }
         }
