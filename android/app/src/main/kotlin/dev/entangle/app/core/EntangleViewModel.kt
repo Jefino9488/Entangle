@@ -236,8 +236,8 @@ class EntangleViewModel(
     val state = mutableState.asStateFlow()
     private var previewJob: Job? = null
     private var windowPrefetchJob: Job? = null
-    private var boundsJob: Job? = null
-    private var referenceJob: Job? = null
+    private val boundsJob = JobOwner(viewModelScope)
+    private val referenceJob = JobOwner(viewModelScope)
     private val wordLookupSession =
         WordLookupSession(
             scope = viewModelScope,
@@ -305,7 +305,7 @@ class EntangleViewModel(
             onLibraryChanged = { refreshLibrary() },
             onCatalogMetadataChanged = { mutableState.update { it.copy(catalogMetadata = catalogCache.all()) } },
         )
-    private var conceptJob: Job? = null
+    private val conceptJob = JobOwner(viewModelScope)
     private val searchController =
         LibrarySearchController(
             scope = viewModelScope,
@@ -333,10 +333,10 @@ class EntangleViewModel(
             onError = { error -> handleErrors { throw error } },
         )
     private var assistantJob: Job? = null
-    private var linksJob: Job? = null
+    private val linksJob = JobOwner(viewModelScope)
     private var cachedBoundsKey: Pair<String, Int>? = null
     private val slidingPageCache = linkedMapOf<Pair<String, Int>, DocumentPreview>()
-    private var openRouterJob: Job? = null
+    private val openRouterJob = JobOwner(viewModelScope)
     private val appUpdateChecker =
         AppUpdateChecker(
             scope = viewModelScope,
@@ -1019,9 +1019,9 @@ class EntangleViewModel(
         val document = mutableState.value.selectedDocument ?: return
         val targetKey = document.id to document.pageIndex
         val sameTarget = cachedBoundsKey == targetKey
-        linksJob?.cancel()
+        linksJob.cancel()
         if (!sameTarget) {
-            boundsJob?.cancel()
+            boundsJob.cancel()
             cachedBoundsKey = null
             mutableState.update {
                 it.copy(
@@ -1031,46 +1031,45 @@ class EntangleViewModel(
                 )
             }
         }
-        linksJob =
-            viewModelScope.launch {
-                handleErrors {
-                    val links =
-                        if (document.mediaType == "application/pdf") {
-                            repository.passageLinks(document.id, document.pageIndex + 1)
-                        } else {
-                            mutableState.value.passages
-                                .find { it.documentId == document.id && it.ordinal == document.pageIndex }
-                                ?.let { repository.passageLinksForPassage(it.id) }
-                                .orEmpty()
-                        }
-                    val pagePassages =
-                        if (document.mediaType == "application/pdf") {
-                            repository.passages(document.id, document.pageIndex + 1)
-                        } else {
-                            emptyList()
-                        }
-                    val fallbackCount =
-                        if (document.mediaType == "application/pdf" &&
-                            mutableState.value.pdfFallbackDocumentId != document.id
-                        ) {
-                            maxOf(repository.indexedPdfPageCount(document.id), document.pageIndex + 1)
-                        } else {
-                            null
-                        }
-                    val current = mutableState.value.selectedDocument
-                    if (current?.id == document.id && current.pageIndex == document.pageIndex) {
-                        mutableState.update { state ->
-                            state.copy(
-                                passageLinks = links,
-                                passages = if (document.mediaType == "application/pdf") pagePassages else state.passages,
-                                pdfFallbackDocumentId = if (fallbackCount != null) document.id else state.pdfFallbackDocumentId,
-                                pdfFallbackPageCount = fallbackCount ?: state.pdfFallbackPageCount,
-                            )
-                        }
-                        schedulePdfBoundsIfReady(current)
+        linksJob.launch {
+            handleErrors {
+                val links =
+                    if (document.mediaType == "application/pdf") {
+                        repository.passageLinks(document.id, document.pageIndex + 1)
+                    } else {
+                        mutableState.value.passages
+                            .find { it.documentId == document.id && it.ordinal == document.pageIndex }
+                            ?.let { repository.passageLinksForPassage(it.id) }
+                            .orEmpty()
                     }
+                val pagePassages =
+                    if (document.mediaType == "application/pdf") {
+                        repository.passages(document.id, document.pageIndex + 1)
+                    } else {
+                        emptyList()
+                    }
+                val fallbackCount =
+                    if (document.mediaType == "application/pdf" &&
+                        mutableState.value.pdfFallbackDocumentId != document.id
+                    ) {
+                        maxOf(repository.indexedPdfPageCount(document.id), document.pageIndex + 1)
+                    } else {
+                        null
+                    }
+                val current = mutableState.value.selectedDocument
+                if (current?.id == document.id && current.pageIndex == document.pageIndex) {
+                    mutableState.update { state ->
+                        state.copy(
+                            passageLinks = links,
+                            passages = if (document.mediaType == "application/pdf") pagePassages else state.passages,
+                            pdfFallbackDocumentId = if (fallbackCount != null) document.id else state.pdfFallbackDocumentId,
+                            pdfFallbackPageCount = fallbackCount ?: state.pdfFallbackPageCount,
+                        )
+                    }
+                    schedulePdfBoundsIfReady(current)
                 }
             }
+        }
     }
 
     private fun refreshPassageLinksOnly() {
@@ -1107,22 +1106,21 @@ class EntangleViewModel(
             document.cachedLocally ||
                 (state.preview?.let { it.pageIndex == document.pageIndex && it.bitmap != null } == true)
         if (!previewReady) return
-        boundsJob?.cancel()
-        boundsJob =
-            viewModelScope.launch {
-                val bounds = computePdfBoundsSafely(document, pagePassages)
-                val after = mutableState.value.selectedDocument
-                if (after?.id == document.id && after.pageIndex == document.pageIndex) {
-                    if (bounds.isNotEmpty()) cachedBoundsKey = targetKey
-                    android.util.Log.d(
-                        "EntanglePdf",
-                        "bounds doc=${document.id.take(8)} page=${document.pageIndex + 1} " +
-                            "passages=${pagePassages.size} mapped=${bounds.count { it.bounds.isNotEmpty() }} " +
-                            "links=${mutableState.value.passageLinks.size}",
-                    )
-                    mutableState.update { it.copy(pdfPassageBounds = bounds) }
-                }
+        boundsJob.cancel()
+        boundsJob.launch {
+            val bounds = computePdfBoundsSafely(document, pagePassages)
+            val after = mutableState.value.selectedDocument
+            if (after?.id == document.id && after.pageIndex == document.pageIndex) {
+                if (bounds.isNotEmpty()) cachedBoundsKey = targetKey
+                android.util.Log.d(
+                    "EntanglePdf",
+                    "bounds doc=${document.id.take(8)} page=${document.pageIndex + 1} " +
+                        "passages=${pagePassages.size} mapped=${bounds.count { it.bounds.isNotEmpty() }} " +
+                        "links=${mutableState.value.passageLinks.size}",
+                )
+                mutableState.update { it.copy(pdfPassageBounds = bounds) }
             }
+        }
     }
 
     private suspend fun computePdfBoundsSafely(
@@ -1188,49 +1186,47 @@ class EntangleViewModel(
     }
 
     fun loadOpenRouterModels() {
-        openRouterJob?.cancel()
+        openRouterJob.cancel()
         mutableState.update { it.copy(openRouterLoading = true, openRouterNotice = null) }
-        openRouterJob =
-            viewModelScope.launch {
-                try {
-                    val models = openRouterConnector.models()
-                    mutableState.update {
-                        it.copy(
-                            openRouterModels = models,
-                            openRouterNotice = notice(R.string.openrouter_models_updated),
-                        )
-                    }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    mutableState.update {
-                        it.copy(
-                            openRouterNotice =
-                                error.message ?: notice(R.string.openrouter_models_load_failed),
-                        )
-                    }
-                } finally {
-                    mutableState.update { it.copy(openRouterLoading = false) }
+        openRouterJob.launch {
+            try {
+                val models = openRouterConnector.models()
+                mutableState.update {
+                    it.copy(
+                        openRouterModels = models,
+                        openRouterNotice = notice(R.string.openrouter_models_updated),
+                    )
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                mutableState.update {
+                    it.copy(
+                        openRouterNotice =
+                            error.message ?: notice(R.string.openrouter_models_load_failed),
+                    )
+                }
+            } finally {
+                mutableState.update { it.copy(openRouterLoading = false) }
             }
+        }
     }
 
     fun testOpenRouterConnection() {
         if (mutableState.value.openRouterLoading) return
         mutableState.update { it.copy(openRouterLoading = true, openRouterNotice = null) }
-        openRouterJob =
-            viewModelScope.launch {
-                try {
-                    openRouterConnector.testConnection()
-                    mutableState.update { it.copy(openRouterNotice = notice(R.string.openrouter_ready)) }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    mutableState.update { it.copy(openRouterNotice = error.message ?: notice(R.string.openrouter_connection_failed)) }
-                } finally {
-                    mutableState.update { it.copy(openRouterLoading = false) }
-                }
+        openRouterJob.launch {
+            try {
+                openRouterConnector.testConnection()
+                mutableState.update { it.copy(openRouterNotice = notice(R.string.openrouter_ready)) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                mutableState.update { it.copy(openRouterNotice = error.message ?: notice(R.string.openrouter_connection_failed)) }
+            } finally {
+                mutableState.update { it.copy(openRouterLoading = false) }
             }
+        }
     }
 
     fun findPassageRelations(passage: SourcePassage) {
@@ -1262,7 +1258,7 @@ class EntangleViewModel(
         previous: ReferencePanelState?,
         returnReader: BottomReaderState?,
     ) {
-        referenceJob?.cancel()
+        referenceJob.cancel()
         val domainName =
             mutableState.value.domainProfiles
                 .find { it.id == mutableState.value.readingSettings.activeDomainId }
@@ -1302,149 +1298,148 @@ class EntangleViewModel(
                     ),
             )
         }
-        referenceJob =
-            viewModelScope.launch {
-                try {
-                    val reviewCandidates =
-                        connectionMutex.withLock {
-                            val outcome = passageConnections.groupedPassageRelationsProfiled(passage.id, otherBooksOnly, 8)
-                            val rawGrouped = outcome?.grouped
-                            val rawFallback =
-                                if (rawGrouped == null) {
+        referenceJob.launch {
+            try {
+                val reviewCandidates =
+                    connectionMutex.withLock {
+                        val outcome = passageConnections.groupedPassageRelationsProfiled(passage.id, otherBooksOnly, 8)
+                        val rawGrouped = outcome?.grouped
+                        val rawFallback =
+                            if (rawGrouped == null) {
+                                passageConnections.passageRelations(passage.id, otherBooksOnly)
+                            } else {
+                                rawGrouped.itemsForGroup(ConnectionGroup.ALL).ifEmpty {
                                     passageConnections.passageRelations(passage.id, otherBooksOnly)
-                                } else {
-                                    rawGrouped.itemsForGroup(ConnectionGroup.ALL).ifEmpty {
-                                        passageConnections.passageRelations(passage.id, otherBooksOnly)
-                                    }
                                 }
-                            val rankById = LinkedHashMap<String, Int>(rawFallback.size)
-                            rawFallback.forEachIndexed { idx, ref -> rankById[ref.id] = idx + 1 }
+                            }
+                        val rankById = LinkedHashMap<String, Int>(rawFallback.size)
+                        rawFallback.forEachIndexed { idx, ref -> rankById[ref.id] = idx + 1 }
 
-                            fun annotateRef(
-                                ref: ContextualReference,
-                                fallbackRank: Int,
-                            ): ContextualReference {
-                                val r = rankById[ref.id] ?: fallbackRank
-                                val connId = ref.resolvedConnectionId(passage.id)
-                                val stmtId = ref.resolvedStatementId(connId, r)
-                                val existingFb = EntangleTelemetry.clientOrNull()?.feedbackStore?.getRecord(connId)
-                                return ref.copy(
-                                    connectionId = connId,
-                                    statementId = stmtId,
-                                    rankIndex = r,
-                                    feedbackReason = existingFb?.feedbackReason ?: ref.feedbackReason,
-                                )
-                            }
-                            val fallbackReferences =
-                                rawFallback.mapIndexed { idx, ref -> annotateRef(ref, idx + 1) }
-                            val grouped =
-                                rawGrouped?.copy(
-                                    relatedRelationships = rawGrouped.relatedRelationships.mapIndexed { idx, r -> annotateRef(r, idx + 1) },
-                                    sameConcept = rawGrouped.sameConcept.mapIndexed { idx, r -> annotateRef(r, idx + 1) },
-                                    similarMeaning = rawGrouped.similarMeaning.mapIndexed { idx, r -> annotateRef(r, idx + 1) },
-                                    samePhrase = rawGrouped.samePhrase.mapIndexed { idx, r -> annotateRef(r, idx + 1) },
-                                    lexicalMatches = rawGrouped.lexicalMatches.mapIndexed { idx, r -> annotateRef(r, idx + 1) },
-                                    bibliographic = rawGrouped.bibliographic.mapIndexed { idx, r -> annotateRef(r, idx + 1) },
-                                )
-                            val sourceConcepts =
-                                grouped?.sourceConcepts?.ifEmpty {
-                                    if (previous != null) repository.conceptsForPassage(passage.id) else emptyList()
-                                } ?: if (previous != null) repository.conceptsForPassage(passage.id) else emptyList()
-                            val elapsed = android.os.SystemClock.elapsedRealtime() - started
-                            val profile = outcome?.profile
-                            val resolvedMode = profile?.semanticMode ?: activeMode
-                            val channelCounts =
-                                linkedMapOf(
-                                    "TYPED_ASSERTION" to (grouped?.relatedRelationships?.size ?: 0),
-                                    "CONCEPT_MATCH" to (grouped?.sameConcept?.size ?: 0),
-                                    "SEMANTIC_SIMILARITY" to (grouped?.similarMeaning?.size ?: 0),
-                                    "SHARED_PHRASE" to (grouped?.samePhrase?.size ?: 0),
-                                    "LEXICAL_BM25" to (grouped?.lexicalMatches?.size ?: 0),
-                                    "BIBLIOGRAPHIC" to (grouped?.bibliographic?.size ?: 0),
-                                )
-                            val client = EntangleTelemetry.clientOrNull()
-                            channelCounts.forEach { (ch, count) ->
-                                client?.onRetrievalChannelCompleted(
-                                    retrievalRequestId = retrievalRequestId,
-                                    channel = ch,
-                                    resultCount = count,
-                                    durationMs = profile?.channelDurationsMs?.get(ch) ?: 0.0,
-                                    retrievalMode = resolvedMode,
-                                    candidateCount = if (ch == "SEMANTIC_SIMILARITY") (profile?.semanticCandidateCount ?: count) else count,
-                                )
-                            }
-                            client?.onRetrievalCompleted(
-                                retrievalRequestId = retrievalRequestId,
-                                sourceDocumentId = passage.documentId,
-                                sourcePassageId = passage.id,
-                                sourceCategory = sourceCategory,
-                                retrievalMode = resolvedMode,
-                                candidatePoolSize = profile?.candidatePoolSize ?: 500,
-                                binaryCandidateCount = profile?.binaryCandidateCount ?: 0,
-                                semanticCandidateCount = profile?.semanticCandidateCount ?: (grouped?.similarMeaning?.size ?: 0),
-                                totalResults = fallbackReferences.size,
-                                uniqueTargetBooks = fallbackReferences.map { it.location.documentId }.distinct().size,
-                                channelCounts = channelCounts,
-                                binaryScanMs = profile?.binaryScanMs ?: 0.0,
-                                int8RerankMs = profile?.int8RerankMs ?: 0.0,
-                                groupedRetrievalMs = profile?.totalMs ?: elapsed.toDouble(),
-                                totalDurationMs = elapsed.toDouble(),
-                                usedHybridIndex = profile?.usedHybridIndex ?: false,
-                                cacheHit = profile?.cacheHit ?: false,
+                        fun annotateRef(
+                            ref: ContextualReference,
+                            fallbackRank: Int,
+                        ): ContextualReference {
+                            val r = rankById[ref.id] ?: fallbackRank
+                            val connId = ref.resolvedConnectionId(passage.id)
+                            val stmtId = ref.resolvedStatementId(connId, r)
+                            val existingFb = EntangleTelemetry.clientOrNull()?.feedbackStore?.getRecord(connId)
+                            return ref.copy(
+                                connectionId = connId,
+                                statementId = stmtId,
+                                rankIndex = r,
+                                feedbackReason = existingFb?.feedbackReason ?: ref.feedbackReason,
                             )
-                            refreshTelemetryStatus()
-                            val configuration = mutableState.value.openRouter
-                            val candidates =
-                                if (configuration.enabled && configuration.hasKey && configuration.modelId.isNotBlank()) {
-                                    fallbackReferences.filter {
-                                        it.citations.isEmpty() && it.feedback != ConnectionFeedback.UNHELPFUL
-                                    }
-                                } else {
-                                    emptyList()
-                                }
-                            updateReferencePanel {
-                                it.copy(
-                                    concept =
-                                        if (passage.documentTitle.isNotBlank()) {
-                                            passage.documentTitle + (passage.pageNumber?.let { p -> " · p.$p" } ?: "")
-                                        } else {
-                                            "Passage connections"
-                                        },
-                                    references = fallbackReferences,
-                                    grouped = grouped,
-                                    sourceConcepts = sourceConcepts,
-                                    isLoading = false,
-                                    reviewLoading = candidates.isNotEmpty(),
-                                    retrievalMillis = elapsed,
-                                    cacheHit = profile?.cacheHit ?: false,
-                                    retrievalMode = resolvedMode,
-                                )
-                            }
-                            AppDiagnostics.recordConnectionsShown(
-                                interactionId,
-                                passage,
-                                fallbackReferences,
-                                grouped,
-                                elapsed,
-                            )
-                            candidates
                         }
-                    if (reviewCandidates.isNotEmpty()) reviewReferences(passage, reviewCandidates)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (err: Exception) {
-                    val elapsed = (android.os.SystemClock.elapsedRealtime() - started).toDouble()
-                    EntangleTelemetry.clientOrNull()?.onRetrievalFailed(
-                        retrievalRequestId = retrievalRequestId,
-                        sourceDocumentId = passage.documentId,
-                        retrievalMode = activeMode,
-                        failureCategory = classifyExceptionFailure(err),
-                        durationMs = elapsed,
-                        throwable = err,
-                    )
-                    updateReferencePanel { it.copy(isLoading = false, error = notice(R.string.connections_load_failed)) }
-                }
+                        val fallbackReferences =
+                            rawFallback.mapIndexed { idx, ref -> annotateRef(ref, idx + 1) }
+                        val grouped =
+                            rawGrouped?.copy(
+                                relatedRelationships = rawGrouped.relatedRelationships.mapIndexed { idx, r -> annotateRef(r, idx + 1) },
+                                sameConcept = rawGrouped.sameConcept.mapIndexed { idx, r -> annotateRef(r, idx + 1) },
+                                similarMeaning = rawGrouped.similarMeaning.mapIndexed { idx, r -> annotateRef(r, idx + 1) },
+                                samePhrase = rawGrouped.samePhrase.mapIndexed { idx, r -> annotateRef(r, idx + 1) },
+                                lexicalMatches = rawGrouped.lexicalMatches.mapIndexed { idx, r -> annotateRef(r, idx + 1) },
+                                bibliographic = rawGrouped.bibliographic.mapIndexed { idx, r -> annotateRef(r, idx + 1) },
+                            )
+                        val sourceConcepts =
+                            grouped?.sourceConcepts?.ifEmpty {
+                                if (previous != null) repository.conceptsForPassage(passage.id) else emptyList()
+                            } ?: if (previous != null) repository.conceptsForPassage(passage.id) else emptyList()
+                        val elapsed = android.os.SystemClock.elapsedRealtime() - started
+                        val profile = outcome?.profile
+                        val resolvedMode = profile?.semanticMode ?: activeMode
+                        val channelCounts =
+                            linkedMapOf(
+                                "TYPED_ASSERTION" to (grouped?.relatedRelationships?.size ?: 0),
+                                "CONCEPT_MATCH" to (grouped?.sameConcept?.size ?: 0),
+                                "SEMANTIC_SIMILARITY" to (grouped?.similarMeaning?.size ?: 0),
+                                "SHARED_PHRASE" to (grouped?.samePhrase?.size ?: 0),
+                                "LEXICAL_BM25" to (grouped?.lexicalMatches?.size ?: 0),
+                                "BIBLIOGRAPHIC" to (grouped?.bibliographic?.size ?: 0),
+                            )
+                        val client = EntangleTelemetry.clientOrNull()
+                        channelCounts.forEach { (ch, count) ->
+                            client?.onRetrievalChannelCompleted(
+                                retrievalRequestId = retrievalRequestId,
+                                channel = ch,
+                                resultCount = count,
+                                durationMs = profile?.channelDurationsMs?.get(ch) ?: 0.0,
+                                retrievalMode = resolvedMode,
+                                candidateCount = if (ch == "SEMANTIC_SIMILARITY") (profile?.semanticCandidateCount ?: count) else count,
+                            )
+                        }
+                        client?.onRetrievalCompleted(
+                            retrievalRequestId = retrievalRequestId,
+                            sourceDocumentId = passage.documentId,
+                            sourcePassageId = passage.id,
+                            sourceCategory = sourceCategory,
+                            retrievalMode = resolvedMode,
+                            candidatePoolSize = profile?.candidatePoolSize ?: 500,
+                            binaryCandidateCount = profile?.binaryCandidateCount ?: 0,
+                            semanticCandidateCount = profile?.semanticCandidateCount ?: (grouped?.similarMeaning?.size ?: 0),
+                            totalResults = fallbackReferences.size,
+                            uniqueTargetBooks = fallbackReferences.map { it.location.documentId }.distinct().size,
+                            channelCounts = channelCounts,
+                            binaryScanMs = profile?.binaryScanMs ?: 0.0,
+                            int8RerankMs = profile?.int8RerankMs ?: 0.0,
+                            groupedRetrievalMs = profile?.totalMs ?: elapsed.toDouble(),
+                            totalDurationMs = elapsed.toDouble(),
+                            usedHybridIndex = profile?.usedHybridIndex ?: false,
+                            cacheHit = profile?.cacheHit ?: false,
+                        )
+                        refreshTelemetryStatus()
+                        val configuration = mutableState.value.openRouter
+                        val candidates =
+                            if (configuration.enabled && configuration.hasKey && configuration.modelId.isNotBlank()) {
+                                fallbackReferences.filter {
+                                    it.citations.isEmpty() && it.feedback != ConnectionFeedback.UNHELPFUL
+                                }
+                            } else {
+                                emptyList()
+                            }
+                        updateReferencePanel {
+                            it.copy(
+                                concept =
+                                    if (passage.documentTitle.isNotBlank()) {
+                                        passage.documentTitle + (passage.pageNumber?.let { p -> " · p.$p" } ?: "")
+                                    } else {
+                                        "Passage connections"
+                                    },
+                                references = fallbackReferences,
+                                grouped = grouped,
+                                sourceConcepts = sourceConcepts,
+                                isLoading = false,
+                                reviewLoading = candidates.isNotEmpty(),
+                                retrievalMillis = elapsed,
+                                cacheHit = profile?.cacheHit ?: false,
+                                retrievalMode = resolvedMode,
+                            )
+                        }
+                        AppDiagnostics.recordConnectionsShown(
+                            interactionId,
+                            passage,
+                            fallbackReferences,
+                            grouped,
+                            elapsed,
+                        )
+                        candidates
+                    }
+                if (reviewCandidates.isNotEmpty()) reviewReferences(passage, reviewCandidates)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Exception) {
+                val elapsed = (android.os.SystemClock.elapsedRealtime() - started).toDouble()
+                EntangleTelemetry.clientOrNull()?.onRetrievalFailed(
+                    retrievalRequestId = retrievalRequestId,
+                    sourceDocumentId = passage.documentId,
+                    retrievalMode = activeMode,
+                    failureCategory = classifyExceptionFailure(err),
+                    durationMs = elapsed,
+                    throwable = err,
+                )
+                updateReferencePanel { it.copy(isLoading = false, error = notice(R.string.connections_load_failed)) }
             }
+        }
     }
 
     fun recordConnectionResultsRendered(
@@ -1678,7 +1673,7 @@ class EntangleViewModel(
 
     fun stopPassageReview() {
         if (mutableState.value.referencePanel?.reviewLoading != true) return
-        referenceJob?.cancel()
+        referenceJob.cancel()
         mutableState.update { state ->
             state.copy(
                 referencePanel =
@@ -1696,11 +1691,11 @@ class EntangleViewModel(
         val source = panel.sourcePassage ?: return
         val candidates = panel.references.filter { it.citations.isEmpty() && it.feedback != ConnectionFeedback.UNHELPFUL }
         if (!panel.reviewRetryable || panel.reviewLoading || candidates.isEmpty()) return
-        referenceJob?.cancel()
+        referenceJob.cancel()
         mutableState.update {
             it.copy(referencePanel = panel.copy(reviewLoading = true, reviewNotice = null, reviewRetryable = false))
         }
-        referenceJob = viewModelScope.launch { reviewReferences(source, candidates) }
+        referenceJob.launch { reviewReferences(source, candidates) }
     }
 
     private suspend fun reviewReferences(
@@ -1965,7 +1960,7 @@ class EntangleViewModel(
     }
 
     fun retryIngestion(document: LibraryDocument) {
-        referenceJob?.cancel()
+        referenceJob.cancel()
         mutableState.update { it.copy(referencePanel = null) }
         viewModelScope.launch {
             handleErrors {
@@ -1978,7 +1973,7 @@ class EntangleViewModel(
     }
 
     fun removeDocument(document: LibraryDocument) {
-        referenceJob?.cancel()
+        referenceJob.cancel()
         mutableState.update { it.copy(referencePanel = null) }
         viewModelScope.launch {
             handleErrors {
@@ -2015,12 +2010,12 @@ class EntangleViewModel(
         val openStartedMs = SystemClock.elapsedRealtime()
         readingClock.flush()
         val previousDoc = mutableState.value.selectedDocument
-        referenceJob?.cancel()
+        referenceJob.cancel()
         dismissWordLookup()
         searchController.cancel()
-        conceptJob?.cancel()
-        linksJob?.cancel()
-        boundsJob?.cancel()
+        conceptJob.cancel()
+        linksJob.cancel()
+        boundsJob.cancel()
         windowPrefetchJob?.cancel()
         cachedBoundsKey = null
         primaryPageDirection = 1
@@ -2124,14 +2119,13 @@ class EntangleViewModel(
     fun selectPassage(passage: SourcePassage) {
         if (mutableState.value.selectedPassage?.id == passage.id) return
         mutableState.update { it.copy(selectedPassage = passage, selectedConcepts = emptyList()) }
-        conceptJob?.cancel()
-        conceptJob =
-            viewModelScope.launch {
-                handleErrors {
-                    val concepts = repository.conceptsForPassage(passage.id)
-                    if (mutableState.value.selectedPassage?.id == passage.id) mutableState.update { it.copy(selectedConcepts = concepts) }
-                }
+        conceptJob.cancel()
+        conceptJob.launch {
+            handleErrors {
+                val concepts = repository.conceptsForPassage(passage.id)
+                if (mutableState.value.selectedPassage?.id == passage.id) mutableState.update { it.copy(selectedConcepts = concepts) }
             }
+        }
     }
 
     fun jumpToPassage(
@@ -2193,22 +2187,21 @@ class EntangleViewModel(
 
     fun findReferences(concept: KnowledgeConcept) {
         mutableState.update { it.copy(referencePanel = ReferencePanelState(concept.label, emptyList(), null, isLoading = true)) }
-        referenceJob?.cancel()
-        referenceJob =
-            viewModelScope.launch {
-                try {
-                    val references = repository.referencesFor(concept.id, mutableState.value.selectedDocument?.id)
-                    mutableState.update { it.copy(referencePanel = ReferencePanelState(concept.label, references, null)) }
-                } catch (
-                    error: CancellationException,
-                ) {
-                    throw error
-                } catch (
-                    error: Exception,
-                ) {
-                    mutableState.update { it.copy(referencePanel = it.referencePanel?.copy(isLoading = false, error = error.message)) }
-                }
+        referenceJob.cancel()
+        referenceJob.launch {
+            try {
+                val references = repository.referencesFor(concept.id, mutableState.value.selectedDocument?.id)
+                mutableState.update { it.copy(referencePanel = ReferencePanelState(concept.label, references, null)) }
+            } catch (
+                error: CancellationException,
+            ) {
+                throw error
+            } catch (
+                error: Exception,
+            ) {
+                mutableState.update { it.copy(referencePanel = it.referencePanel?.copy(isLoading = false, error = error.message)) }
             }
+        }
     }
 
     fun selectReference(id: String) {
@@ -2287,7 +2280,7 @@ class EntangleViewModel(
         passage: SourcePassage,
         returnPanel: ReferencePanelState? = null,
     ) {
-        referenceJob?.cancel()
+        referenceJob.cancel()
         wordLookupSession.cancel()
         windowPrefetchJob?.cancel()
         recordBottomReaderClosed()
@@ -2668,7 +2661,7 @@ class EntangleViewModel(
     fun backToReferences() {
         val panel = mutableState.value.referencePanel ?: return
         val outcome = ReferenceNavigationPolicy.back(panel, mutableState.value.bottomReader)
-        if (outcome.cancelPendingReview) referenceJob?.cancel()
+        if (outcome.cancelPendingReview) referenceJob.cancel()
         mutableState.update { state ->
             state.copy(
                 referencePanel = outcome.panel,
@@ -2678,7 +2671,7 @@ class EntangleViewModel(
     }
 
     fun dismissReferences() {
-        referenceJob?.cancel()
+        referenceJob.cancel()
         mutableState.update { it.copy(referencePanel = null) }
     }
 
@@ -3059,7 +3052,7 @@ class EntangleViewModel(
     fun releasePreview() {
         previewJob?.cancel()
         windowPrefetchJob?.cancel()
-        boundsJob?.cancel()
+        boundsJob.cancel()
         cachedBoundsKey = null
         slidingPageCache.clear()
         mutableState.update { it.copy(preview = null, windowNeighbors = emptyMap(), previewLoading = false) }
