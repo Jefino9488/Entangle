@@ -249,8 +249,9 @@ class OpenRouterConnector(
     private fun toolModelId(): String {
         val settings = preferences.settings()
         if (settings.modelId.isNotBlank()) return settings.modelId
-        return preferences.models().firstOrNull { it.free && "tools" in it.supportedParameters }?.id
-            ?: "openrouter/free"
+        // The router picks an available free model; individual free models are frequently
+        // rate-limited (measured: several returned HTTP 429 while the router answered in 3.5 s).
+        return "openrouter/free"
     }
 
     suspend fun testConnection() {
