@@ -24,8 +24,8 @@ The lint report is the machine-readable baseline:
 
 ## Prioritised findings
 
-28 findings: 0 **S1**, 12 **S2**, 16 **S3**. Twenty-two were addressed in this pass
-(eighteen fully, four partially); the rest are listed with a proposed solution and
+28 findings: 0 **S1**, 12 **S2**, 16 **S3**. Twenty were addressed in this pass
+(nineteen fully, one partially); the rest are listed with a proposed solution and
 acceptance criteria. U-03 (small touch targets) was investigated and withdrawn:
 Material 3 `IconButton` applies `minimumInteractiveComponentSize()` after the
 caller modifier, so the 36-40 dp visuals still get 48 dp touch targets, which is
@@ -166,12 +166,13 @@ positive: the continuation is enqueued through `.fold(...).enqueue()`),
 
 ## Change report
 
-- **Completed and verified:** 18 findings fully (A-02, A-04, A-05, A-06, U-01,
-  U-05, U-06, U-07, U-09, U-10, U-11, C-01, C-02, C-03, R-02, R-03, D-01, D-02)
-  and 4 partially (A-01, U-02).
-- **Remaining:** the findings listed above, in priority order A-01 (ViewModel
-  split), U-02 (string resources), A-03/D-03 (startup measurement and baseline
-  profile), R-01 (device-scaled SQLite cache).
+- **Completed and verified:** 19 findings fully (A-02, A-04, A-05, A-06, U-01,
+  U-02, U-05, U-06, U-07, U-09, U-10, U-11, C-01, C-02, C-03, R-02, R-03, D-01,
+  D-02) and 1 partially (A-01).
+- **Remaining:** A-01 (ViewModel split), A-03/D-03 (startup measurement and
+  baseline profile), U-08 (global bitmap budget), R-01 (device-scaled SQLite
+  cache), C-04/C-05/C-06 (worker retry policy, blocking retry, cache constants)
+  and D-04 (deprecated test APIs).
 - **Blockers:** no benchmark library or exported candidate set is available, so
   retrieval relevance cannot be re-evaluated; macrobenchmark and thermal/memory
   profiling need a benchmark harness; multi-window UI checks need an emulator
