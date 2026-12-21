@@ -101,10 +101,10 @@ import kotlin.math.roundToInt
 @Composable
 internal fun BookmarkRibbonIcon(
     filled: Boolean,
+    modifier: Modifier = Modifier,
     tint: Color = MaterialTheme.colorScheme.onSurface,
-    modifier: Modifier = Modifier.size(20.dp),
 ) {
-    Canvas(modifier) {
+    Canvas(modifier.size(20.dp)) {
         val left = size.width * 0.24f
         val right = size.width * 0.76f
         val top = size.height * 0.14f

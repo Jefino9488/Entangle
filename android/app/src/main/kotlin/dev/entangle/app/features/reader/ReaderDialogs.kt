@@ -366,7 +366,7 @@ internal fun ReaderNavigationSheet(
                                         )
                                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                             Text(
-                                                chapterTitle ?: "Page ${bm.pageIndex + 1}",
+                                                chapterTitle ?: stringResource(R.string.reader_page_number, bm.pageIndex + 1),
                                                 style = MaterialTheme.typography.titleSmall,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,

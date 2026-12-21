@@ -472,6 +472,7 @@
     <string name="reader_go_to_page">Go to page</string>
     <string name="reader_go_to_passage">Go to passage</string>
     <string name="reader_page_range">1–%1$d</string>
+    <string name="reader_page_number">Page %1$d</string>
     <string name="reader_go">Go</string>
     <string name="reader_select_text_hint">Select Text above to annotate or explore the concepts on this page.</string>
     <string name="reader_no_text_image_only">No text was extracted at this location. Image-only pages require OCR.</string>
