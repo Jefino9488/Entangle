@@ -241,3 +241,23 @@ TTID exceeded the 1,300 ms emulator budget in this run (and frame P95 exceeded 1
 - Heap max 11,350.5 KiB, anonymous RSS max 49,114 KiB, frame CPU P95 998.1 ms.
 
 With 12% run-to-run variation, the earlier 1,078-1,347 ms medians are not evidence of a regression. The 1,300 ms budget stays; on-hardware runs are still needed to measure it reliably.
+
+## Automatic weak-label retrieval evaluation on the collected medical library (host, 2026-12-21)
+
+Corpus: 12 user-supplied medical PDFs (781 MB), indexed with the medical domain profile into a temporary database: **62,139 passages**. No neural embedding model was installed, so `similar_meaning` used the built-in distributional fallback.
+
+Labels: 40 randomly sampled source passages and **52 targets**, labelled when an exact 5-word phrase occurs exactly twice in the corpus, in two different books (`docs/benchmarks/auto_retrieval_eval.py build`). This is an automatic weak label, **not** a human relevance judgment, and it favours lexical channels by construction.
+
+| Channel | Recall@5 | Recall@10 | Recall@20 | MRR |
+| --- | --- | --- | --- | --- |
+| relationships | 0.000 | 0.000 | 0.000 | 0.000 |
+| same_concept | 0.296 | 0.358 | 0.396 | 0.297 |
+| similar_meaning (distributional) | 0.433 | 0.492 | 0.592 | 0.328 |
+| wording | 0.567 | 0.642 | 0.667 | 0.547 |
+| lexical_bm25 | 0.517 | 0.554 | 0.567 | 0.418 |
+| bibliographic | 0.000 | 0.000 | 0.000 | 0.000 |
+| union, any channel | - | - | 0.717 | - |
+
+Grouped-retrieval warm latency on this library: median **76.8 ms**, p95 **146.6 ms**, max 203.1 ms (target < 1,000 ms).
+
+`relationships` and `bibliographic` score zero because the labels are exact-phrase twins, which do not require typed assertions or citations; this measures label suitability as much as the channels.
