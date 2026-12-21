@@ -443,6 +443,8 @@ fun EntangleApp(
                                                 state = state,
                                                 viewModel = viewModel,
                                                 onBack = { navigate(Destination.Library) },
+                                                onOpenHistory = { nav.navigate(HISTORY) { launchSingleTop = true } },
+                                                onOpenSettings = { navigate(Destination.Settings) },
                                             )
                                         }
                                     }
