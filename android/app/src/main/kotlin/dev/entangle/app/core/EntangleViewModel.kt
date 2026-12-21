@@ -2229,35 +2229,31 @@ class EntangleViewModel(
 
     fun selectReference(id: String) {
         val panel = mutableState.value.referencePanel
-        if (panel != null) {
-            val idx = panel.references.indexOfFirst { it.id == id }
-            panel.references.getOrNull(idx)?.let { ref ->
-                val rank = if (ref.rankIndex > 0) ref.rankIndex else idx + 1
-                val sourcePassage = panel.sourcePassage
-                if (sourcePassage != null) {
-                    val connId = ref.resolvedConnectionId(sourcePassage.id)
-                    val stmtId = ref.resolvedStatementId(connId, rank)
-                    EntangleTelemetry.clientOrNull()?.onConnectionResultOpened(
-                        retrievalRequestId = panel.retrievalRequestId.ifBlank { activeInteractionId.orEmpty() },
-                        connectionId = connId,
-                        statementId = stmtId,
-                        channel = ref.discoveryChannel,
-                        rank = rank,
-                        sourceDocumentId = sourcePassage.documentId,
-                        targetDocumentId = ref.location.documentId,
-                        retrievalMode = panel.retrievalMode,
-                        openTarget = "details_preview",
-                        readerOpenedSuccess = true,
-                    )
-                }
-                AppDiagnostics.recordConnectionSelected(
-                    activeInteractionId,
-                    panel.sourcePassage,
-                    ref,
-                    panel.selectedGroup,
-                    idx,
+        val selection = panel?.let { ReferenceSelection.from(it, id) }
+        if (selection != null && panel != null) {
+            val connectionId = selection.connectionId
+            val statementId = selection.statementId
+            if (selection.sourcePassage != null && connectionId != null && statementId != null) {
+                EntangleTelemetry.clientOrNull()?.onConnectionResultOpened(
+                    retrievalRequestId = panel.retrievalRequestId.ifBlank { activeInteractionId.orEmpty() },
+                    connectionId = connectionId,
+                    statementId = statementId,
+                    channel = selection.reference.discoveryChannel,
+                    rank = selection.rank,
+                    sourceDocumentId = selection.sourcePassage.documentId,
+                    targetDocumentId = selection.reference.location.documentId,
+                    retrievalMode = panel.retrievalMode,
+                    openTarget = "details_preview",
+                    readerOpenedSuccess = true,
                 )
             }
+            AppDiagnostics.recordConnectionSelected(
+                activeInteractionId,
+                panel.sourcePassage,
+                selection.reference,
+                panel.selectedGroup,
+                selection.index,
+            )
         }
         mutableState.update { it.copy(referencePanel = it.referencePanel?.copy(selectedReferenceId = id)) }
     }
