@@ -4710,3 +4710,77 @@ fn grouped_passage_relations_cached_profiled_reports_hybrid_and_fp32_metrics() {
     assert!(!prof_fp32.used_hybrid_index);
     assert!(!prof_fp32.cache_hit);
 }
+
+#[test]
+fn sqlite_memory_config_scales_with_the_heap_class() {
+    assert_eq!(
+        SqliteMemoryConfig::default(),
+        SqliteMemoryConfig {
+            cache_size_kib: 4096,
+            mmap_size_bytes: 64 * 1024 * 1024
+        }
+    );
+    let small = SqliteMemoryConfig::for_memory_class(64);
+    assert_eq!(small.cache_size_kib, 4096);
+    assert_eq!(small.mmap_size_bytes, 16 * 1024 * 1024);
+    let mid = SqliteMemoryConfig::for_memory_class(256);
+    assert_eq!(mid.cache_size_kib, 16384);
+    assert_eq!(mid.mmap_size_bytes, 64 * 1024 * 1024);
+    let large = SqliteMemoryConfig::for_memory_class(4096);
+    assert_eq!(large.cache_size_kib, 32768);
+    assert_eq!(large.mmap_size_bytes, 128 * 1024 * 1024);
+}
+
+/// Manual R-01 measurement: `cargo test -p entangle-core --release sqlite_cache_size_benchmark -- --ignored --nocapture`
+#[test]
+#[ignore = "manual measurement, not part of the CI suite"]
+fn sqlite_cache_size_benchmark() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("library.sqlite");
+    {
+        let mut store = Store::open(&db).unwrap();
+        for doc in 0..20 {
+            let text = (0..3000)
+                .map(|p| {
+                    format!(
+                        "Radial nerve segment {p} in document {doc} connects the posterior cord with the triceps and supplies wrist extension. "
+                    )
+                })
+                .collect::<String>();
+            register(&mut store, dir.path(), &format!("doc{doc}"), &text);
+        }
+        let ids: Vec<String> = store
+            .documents()
+            .unwrap()
+            .into_iter()
+            .map(|d| d.id)
+            .collect();
+        for id in ids {
+            finish(&mut store, &id);
+        }
+    }
+    let source = {
+        let store = Store::open(&db).unwrap();
+        store.passages("doc0", None).unwrap()[0].id.clone()
+    };
+    for cache_size_kib in [4_096u32, 16_384, 65_536] {
+        let store = Store::open_with_memory(
+            &db,
+            SqliteMemoryConfig {
+                cache_size_kib,
+                mmap_size_bytes: 64 * 1024 * 1024,
+            },
+        )
+        .unwrap();
+        // Warm once, then time five grouped retrievals.
+        let _ = store.grouped_passage_relations(&source, true, 10).unwrap();
+        let started = std::time::Instant::now();
+        for _ in 0..5 {
+            let _ = store.grouped_passage_relations(&source, true, 10).unwrap();
+        }
+        println!(
+            "cache_size_kib={cache_size_kib} five_grouped_ms={:.1}",
+            started.elapsed().as_secs_f64() * 1_000.0
+        );
+    }
+}

@@ -214,8 +214,49 @@ type BatchPassageContexts = (
     usize,
 );
 
+/// SQLite memory settings for a connection.
+///
+/// The default preserves the previously fixed values. `for_memory_class` scales them from the
+/// Android heap class so low-memory devices do not reserve the same cache as large ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SqliteMemoryConfig {
+    /// Page-cache size in KiB (`PRAGMA cache_size=-N`).
+    pub cache_size_kib: u32,
+    /// Memory-mapped I/O window in bytes.
+    pub mmap_size_bytes: u64,
+}
+
+impl Default for SqliteMemoryConfig {
+    fn default() -> Self {
+        Self {
+            cache_size_kib: 4096,
+            mmap_size_bytes: 64 * 1024 * 1024,
+        }
+    }
+}
+
+impl SqliteMemoryConfig {
+    /// Scales with the Android heap class (MiB): a 1/16 heap page cache clamped to 2-32 MiB and
+    /// a 1/4 heap mmap window clamped to 16-128 MiB.
+    pub fn for_memory_class(memory_class_mb: u32) -> Self {
+        let class_mib = u64::from(memory_class_mb.max(64));
+        Self {
+            cache_size_kib: ((class_mib * 1024) / 16).clamp(2_048, 32_768) as u32,
+            mmap_size_bytes: (class_mib * 1024 * 1024 / 4)
+                .clamp(16 * 1024 * 1024, 128 * 1024 * 1024),
+        }
+    }
+}
+
 impl Store {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, CoreError> {
+        Self::open_with_memory(path, SqliteMemoryConfig::default())
+    }
+
+    pub fn open_with_memory(
+        path: impl AsRef<Path>,
+        memory: SqliteMemoryConfig,
+    ) -> Result<Self, CoreError> {
         let path_ref = path.as_ref();
         let raw_str = path_ref.to_string_lossy();
         let db_path = if raw_str.is_empty()
@@ -230,14 +271,15 @@ impl Store {
         let mut connection = Connection::open(path_ref)?;
         connection.busy_timeout(Duration::from_secs(30))?;
         for attempt in 0..5 {
-            match connection.execute_batch(
+            match connection.execute_batch(&format!(
                 "PRAGMA foreign_keys=ON;
                  PRAGMA journal_mode=WAL;
                  PRAGMA synchronous=NORMAL;
                  PRAGMA temp_store=MEMORY;
-                 PRAGMA mmap_size=67108864;
-                 PRAGMA cache_size=-4096;",
-            ) {
+                 PRAGMA mmap_size={};
+                 PRAGMA cache_size=-{};",
+                memory.mmap_size_bytes, memory.cache_size_kib
+            )) {
                 Ok(()) => break,
                 Err(rusqlite::Error::SqliteFailure(err, _))
                     if err.code == rusqlite::ErrorCode::DatabaseBusy && attempt < 4 =>

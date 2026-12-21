@@ -24,8 +24,8 @@ The lint report is the machine-readable baseline:
 
 ## Prioritised findings
 
-28 findings: 0 **S1**, 12 **S2**, 16 **S3**. Twenty-four were addressed in this pass
-(twenty-three fully, one partially); the rest are listed with a proposed solution and
+28 findings: 0 **S1**, 12 **S2**, 16 **S3**. Twenty-six were addressed in this pass
+(twenty-four fully, two partially); the rest are listed with a proposed solution and
 acceptance criteria. U-03 (small touch targets) was investigated and withdrawn:
 Material 3 `IconButton` applies `minimumInteractiveComponentSize()` after the
 caller modifier, so the 36-40 dp visuals still get 48 dp touch targets, which is
@@ -76,7 +76,7 @@ quality, **S3** maintainability or performance without immediate breakage.
 
 | ID | Sev | Location | Finding | Root cause | Proposed solution | Acceptance criteria |
 | --- | --- | --- | --- | --- | --- | --- |
-| R-01 | S2 | `rust/entangle-core/src/lib.rs:130-131` | SQLite `cache_size=-4096` (4 MiB) and `mmap_size=64 MiB` are fixed for every device and library size. | One-device tuning. | Pass a memory class from Android; scale cache/mmap within documented bounds. | Benchmark p95 retrieval and RSS on 2 GiB and 8 GiB devices; no regression on large libraries. |
+| R-01 | S2 | `rust/entangle-core/src/lib.rs` | SQLite `cache_size` and `mmap_size` were fixed for every device and library size. | One-device tuning. | `SqliteMemoryConfig` (defaults unchanged) with a tested heap-class scaling policy and `Store::open_with_memory`; an ignored host benchmark measures cache sizes (**partially implemented**). The benchmark showed no sensitivity at the synthetic corpus size (0.2 ms for five grouped retrievals at 4/16/64 MiB), so defaults were kept. Android does not yet pass its memory class. | Benchmark p95 retrieval and RSS on 2 GiB and 8 GiB devices with a representative library; no regression on large libraries. |
 | R-02 | S2 | `rust/entangle-core/src/passage_connections.rs` | Lexical retrieval caps/multipliers were scattered literals (20, 12, 192, 16, 18, 8, 64, 384, 36, 192). | Incremental tuning. | Named `LexicalTuning` with documented fields and an invariant test (**implemented**). | All values read from `LEXICAL_TUNING`; tuning test passes. |
 | R-03 | S3 | `rust/entangle-core/src/passage_connections.rs` | Blend weights (`0.6 + lexical`, `0.35`, `0.25`, phrase score `0.11 + 0.045 + 0.012`) were magic numbers. | Relevance tuning. | Named, documented scoring constants and a `shared_phrase_score()` helper (**implemented**); a one-word phrase no longer risks a `usize` underflow. Remaining: evaluate changes against judged relevance data. | Relevance benchmark unchanged or better with documented settings. |
 
@@ -149,7 +149,7 @@ Run on 2026-12-21 with JDK 17 and Rust 1.96.1:
 | --- | --- |
 | `cargo fmt --all -- --check` | pass |
 | `cargo clippy --locked --workspace --all-targets --exclude entangle-inference -- -D warnings` | pass |
-| `cargo test --locked --workspace --exclude entangle-inference` | pass: 65 entangle-core + 93 entangle-android + 5 + 5 integration tests, 0 failed |
+| `cargo test --locked --workspace --exclude entangle-inference` | pass: 66 entangle-core (1 manual benchmark ignored) + 93 entangle-android + 5 + 5 integration tests, 0 failed |
 | `./gradlew :app:compileDebugKotlin :app:ktlintCheck :app:testDebugUnitTest` | pass: 170 unit tests, 0 failed |
 | `./gradlew :app:lintDebug` | pass: 0 errors, 70 warnings, 0 hints (was 74 warnings + 5 hints) |
 | `./gradlew :app:compileDebugAndroidTestKotlin` | pass |

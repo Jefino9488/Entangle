@@ -157,3 +157,15 @@ Harness: `infrastructure/android-build/measure_frames.py --serial emulator-5554 
 | Compose tabs on demand | 1,775 ms | 9.78% | 117 ms |
 
 Startup is unchanged within noise, but on-demand composition moves work into the first tab switches (p95 77 → 117 ms). The pre-warm is kept; these are emulator numbers, not Redmi hardware.
+
+## SQLite page-cache measurement (host, 2026-12-21)
+
+Harness: `cargo test -p entangle-core --release --locked sqlite_cache_size_benchmark -- --ignored --nocapture` (synthetic 20-document library indexed to tens of thousands of passages; one warm-up then five grouped retrievals per cache size).
+
+| `cache_size` | Five grouped retrievals |
+| --- | --- |
+| 4 MiB (current default) | 0.2 ms |
+| 16 MiB | 0.2 ms |
+| 64 MiB | 0.2 ms |
+
+No cache-size sensitivity was measurable at this corpus size, so the 4 MiB default was kept. `SqliteMemoryConfig` and `Store::open_with_memory` now allow the value to be changed when a representative library shows a difference.
