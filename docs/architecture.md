@@ -55,6 +55,23 @@ GGUF weights are imported through SAF, validated and stored privately. The runti
 
 Local reading works without an account. The optional OpenRouter connector uses INTERNET permission and a user-entered key to review selected excerpts. No key is bundled, no application-owned backend is used, and no telemetry is sent. App storage is under `noBackupFilesDir`; cloud backup/device-transfer rules exclude application data. SAF imports copy user-selected files into private storage. Google Drive is the integrated source for remote originals. User sources and GGUF weights are excluded from Git and APK assets.
 
+## Kotlin feature components
+
+`EntangleViewModel` is the Compose-facing facade and keeps a size ratchet
+(`ViewModelSizeBudgetTest`). Behaviour that can be tested without Android state is
+extracted:
+
+- `core/ReadingSessionClock` — foreground reader time, heartbeat, flush on background or document switch.
+- `core/LibrarySearchController` — the single search job for reader, library and lens search behind `PassageSearchSource`.
+- `core/WordLookupSession` and `core/WordLookupPolicy` — lookup job, stale page/document rejection, citation selection.
+- `core/OrganizeCoordinator` — catalog enrichment and category assignment behind `LibraryOrganizer`, with cancellation-preserving error handling.
+- `core/ReferenceNavigationPolicy` and `core/ResearchTrailBuilder` — reference-panel back navigation and saved trail construction.
+- `core/BottomReaderAttribution` and `core/AppUpdateNoticePolicy` — bottom-reader telemetry identity and update notices.
+- `tts/TtsSettingsPolicy` and `tts/SpeechEngine` catalogs — engine/voice/profile transitions from one voice catalogue.
+- `ui/ReaderTheme`, `ui/EntangleMotion`, `ui/EntangleFormatting`, `domain/DocumentFormats`, `domain/ByteFormat`, `data/ReaderMemoryBudget` — capability models and shared formatting/budgets.
+
+Each has unit tests; see `docs/engineering-audit-2026-12.md` for the audit trail.
+
 Domain/data/UI separation remains in Kotlin packages; Rust processing, bindings and inference are separate crates. Empty modules, a second database engine, DuckDB, an external ANN/vector database (such as HNSW/USearch) and a custom renderer/runtime are avoided; dense FastEmbed/ONNX embeddings live directly in SQLite `semantic_vectors` and are scanned sequentially. See the decision records, source model and dependency audit.
 
 
