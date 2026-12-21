@@ -361,6 +361,16 @@ class EntangleViewModel(
                         release: dev.entangle.app.domain.AppUpdateRelease,
                         onProgress: (downloaded: Long, total: Long) -> Unit,
                     ) = appUpdateManager.downloadAndVerify(release, onProgress)
+
+                    override fun launchInstaller(apkFile: File): Result<Unit> =
+                        runCatching {
+                            getApplication<Application>().startActivity(appUpdateManager.buildInstallIntent(apkFile))
+                        }
+
+                    override fun openInstallSettings(): Result<Unit> =
+                        runCatching {
+                            getApplication<Application>().startActivity(appUpdateManager.buildUnknownSourcesSettingsIntent())
+                        }
                 },
             currentVersionName = BuildConfig.VERSION_NAME,
             currentIsDebug = BuildConfig.DEBUG,
@@ -368,7 +378,6 @@ class EntangleViewModel(
             update = { transform ->
                 mutableState.update { it.copy(appUpdate = transform(it.appUpdate)) }
             },
-            onVerifiedApk = { verified -> launchInstallIntentForVerified(verified.file) },
         )
     private val bottomReaderLoader =
         BottomReaderContentLoader(
@@ -3139,88 +3148,14 @@ class EntangleViewModel(
     }
 
     fun requestInstallReadyUpdate() {
-        val path = mutableState.value.appUpdate.readyApkPath ?: return
-        val file = File(path)
-        if (!file.isFile) {
-            mutableState.update {
-                it.copy(
-                    appUpdate =
-                        it.appUpdate.copy(
-                            readyApkPath = null,
-                            readyApkVersion = null,
-                            verifiedSha256 = null,
-                            needsInstallPermission = false,
-                            error = NoticeText(R.string.update_apk_removed),
-                        ),
-                )
-            }
-            return
-        }
-        launchInstallIntentForVerified(file)
+        appUpdateChecker.requestInstallReadyUpdate()
     }
 
     private fun onAppUpdateResume() {
-        val current = mutableState.value.appUpdate
-        if (current.needsInstallPermission && current.readyApkPath != null && appUpdateManager.canInstallPackages()) {
-            val file = File(current.readyApkPath)
-            if (file.isFile) {
-                mutableState.update {
-                    it.copy(
-                        appUpdate =
-                            it.appUpdate.copy(
-                                needsInstallPermission = false,
-                                statusNotice = NoticeText(R.string.update_permission_granted),
-                            ),
-                    )
-                }
-                launchInstallIntentForVerified(file)
-                return
-            }
-        }
+        if (appUpdateChecker.resumeInstallPermission()) return
         if (!isRunningUnderInstrumentation() && appUpdateManager.shouldAutoCheck()) {
             checkForAppUpdates(manual = false)
         }
-    }
-
-    private fun launchInstallIntentForVerified(apkFile: File) {
-        val context = getApplication<Application>()
-        if (!appUpdateManager.canInstallPackages()) {
-            mutableState.update {
-                it.copy(
-                    appUpdate =
-                        it.appUpdate.copy(
-                            needsInstallPermission = true,
-                            statusNotice = NoticeText(R.string.update_enable_install_source),
-                        ),
-                )
-            }
-            runCatching { context.startActivity(appUpdateManager.buildUnknownSourcesSettingsIntent()) }
-                .onFailure { err ->
-                    mutableState.update {
-                        it.copy(
-                            appUpdate =
-                                it.appUpdate.copy(
-                                    error = err.message?.let(NoticeText::of) ?: NoticeText(R.string.update_open_settings_failed),
-                                ),
-                        )
-                    }
-                }
-            return
-        }
-        mutableState.update {
-            it.copy(appUpdate = it.appUpdate.copy(needsInstallPermission = false, error = null))
-        }
-        runCatching { context.startActivity(appUpdateManager.buildInstallIntent(apkFile)) }
-            .onFailure { err ->
-                mutableState.update {
-                    it.copy(
-                        appUpdate =
-                            it.appUpdate.copy(
-                                error = err.message?.let(NoticeText::of) ?: NoticeText(R.string.update_launch_installer_failed),
-                            ),
-                    )
-                }
-            }
     }
 
     private fun isRunningUnderInstrumentation(): Boolean =

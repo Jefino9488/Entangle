@@ -9,6 +9,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import java.io.File
 
 /** Update operations needed by [AppUpdateChecker]. */
 internal interface AppUpdateCheckGateway {
@@ -30,6 +31,10 @@ internal interface AppUpdateCheckGateway {
         release: AppUpdateRelease,
         onProgress: (downloaded: Long, total: Long) -> Unit,
     ): VerifiedUpdateApk
+
+    fun launchInstaller(apkFile: File): Result<Unit>
+
+    fun openInstallSettings(): Result<Unit>
 }
 
 /**
@@ -45,7 +50,6 @@ internal class AppUpdateChecker(
     private val currentIsDebug: Boolean,
     private val state: () -> AppUpdateState,
     private val update: ((AppUpdateState) -> AppUpdateState) -> Unit,
-    private val onVerifiedApk: (VerifiedUpdateApk) -> Unit,
 ) {
     private var job: Job? = null
     private var downloadJob: Job? = null
@@ -160,7 +164,7 @@ internal class AppUpdateChecker(
                             statusNotice = AppUpdateNoticePolicy.afterDownload(permitted),
                         )
                     }
-                    onVerifiedApk(verified)
+                    launchInstall(verified.file)
                 } catch (cancelled: CancellationException) {
                     update {
                         it.copy(
@@ -192,6 +196,71 @@ internal class AppUpdateChecker(
                 downloadProgress = null,
                 statusNotice = NoticeText(R.string.update_download_cancelled),
             )
+        }
+    }
+
+    fun requestInstallReadyUpdate() {
+        val path = state().readyApkPath ?: return
+        val file = File(path)
+        if (!file.isFile) {
+            update {
+                it.copy(
+                    readyApkPath = null,
+                    readyApkVersion = null,
+                    verifiedSha256 = null,
+                    needsInstallPermission = false,
+                    error = NoticeText(R.string.update_apk_removed),
+                )
+            }
+            return
+        }
+        launchInstall(file)
+    }
+
+    /** Returns true when an installer was launched after the permission was granted. */
+    fun resumeInstallPermission(): Boolean {
+        val current = state()
+        if (!current.needsInstallPermission || current.readyApkPath == null || !gateway.canInstallPackages()) return false
+        val file = File(current.readyApkPath)
+        if (!file.isFile) return false
+        update {
+            it.copy(
+                needsInstallPermission = false,
+                statusNotice = NoticeText(R.string.update_permission_granted),
+            )
+        }
+        launchInstall(file)
+        return true
+    }
+
+    private fun launchInstall(apkFile: File) {
+        if (!gateway.canInstallPackages()) {
+            update {
+                it.copy(
+                    needsInstallPermission = true,
+                    statusNotice = NoticeText(R.string.update_enable_install_source),
+                )
+            }
+            gateway.openInstallSettings().onFailure { error ->
+                update {
+                    it.copy(
+                        error =
+                            error.message?.let(NoticeText::of)
+                                ?: NoticeText(R.string.update_open_settings_failed),
+                    )
+                }
+            }
+            return
+        }
+        update { it.copy(needsInstallPermission = false, error = null) }
+        gateway.launchInstaller(apkFile).onFailure { error ->
+            update {
+                it.copy(
+                    error =
+                        error.message?.let(NoticeText::of)
+                            ?: NoticeText(R.string.update_launch_installer_failed),
+                )
+            }
         }
     }
 
