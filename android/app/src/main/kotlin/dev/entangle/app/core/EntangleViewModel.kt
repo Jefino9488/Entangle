@@ -235,7 +235,6 @@ class EntangleViewModel(
             ),
         )
     val state = mutableState.asStateFlow()
-    private val previewJob = JobOwner(viewModelScope)
     private val windowPrefetchJob = JobOwner(viewModelScope)
     private val boundsJob = JobOwner(viewModelScope)
     private val referenceJob = JobOwner(viewModelScope)
@@ -348,6 +347,50 @@ class EntangleViewModel(
         ReaderPageCache<Pair<String, Int>, DocumentPreview>(
             maxBytes = ReaderMemoryBudget.readerSlidingCacheBytes().toLong(),
         ) { preview -> preview.bitmap?.allocationByteCount?.toLong() ?: 0L }
+
+    private val pagePreviewController =
+        PagePreviewController(
+            scope = viewModelScope,
+            source =
+                object : PagePreviewSource {
+                    override suspend fun load(
+                        document: LibraryDocument,
+                        pageIndex: Int,
+                        targetWidth: Int,
+                        allowDownload: Boolean,
+                        onDownloading: () -> Unit,
+                    ) = repository.loadCloudPreviewWithFallback(document, pageIndex, targetWidth, allowDownload, onDownloading)
+
+                    override fun localPdfCacheBytes(): Long = repository.localPdfCacheBytes()
+                },
+            cache = slidingPageCache,
+            state = { mutableState.value },
+            update = { transform -> mutableState.update(transform) },
+            now = { SystemClock.elapsedRealtime() },
+            onPageLoaded = { document, elapsedMs, rendered ->
+                EntangleTelemetry.clientOrNull()?.onReaderPageLoaded(
+                    readerRole = "primary",
+                    documentId = document.id,
+                    sourceType = sourceTypeForDocument(document),
+                    pageIndex = document.pageIndex,
+                    durationMs = elapsedMs,
+                    renderedPdf = rendered,
+                )
+            },
+            onPageFailed = { document, error, elapsedMs ->
+                EntangleTelemetry.clientOrNull()?.onReaderPageFailed(
+                    readerRole = "primary",
+                    documentId = document.id,
+                    sourceType = sourceTypeForDocument(document),
+                    pageIndex = document.pageIndex,
+                    failureCategory = classifyExceptionFailure(error),
+                    durationMs = elapsedMs,
+                    throwable = error,
+                )
+            },
+            onPdfBoundsReady = ::schedulePdfBoundsIfReady,
+            fallbackError = { notice(R.string.reader_open_pdf_failed) },
+        )
     private val openRouterJob = JobOwner(viewModelScope)
     private val appUpdateChecker =
         AppUpdateChecker(
@@ -2838,129 +2881,19 @@ class EntangleViewModel(
     private fun neighborsFor(
         documentId: String,
         pageIndex: Int,
-    ): Map<Int, Bitmap> =
-        buildMap {
-            for (adjacent in listOf(pageIndex - 1, pageIndex + 1)) {
-                slidingPageCache[documentId to adjacent]?.bitmap?.let { put(adjacent, it) }
-            }
-        }
+    ): Map<Int, Bitmap> = pagePreviewController.neighbors(documentId, pageIndex)
 
     private fun trimSlidingCache(
         documentId: String,
         centerPage: Int,
-    ) {
-        val keepRange = PageWindowPolicy.retainRange(centerPage)
-        slidingPageCache.removeWhere { (docId, page) -> docId != documentId || page !in keepRange }
-    }
+    ) = pagePreviewController.trim(documentId, centerPage)
 
     fun retryOriginalPdf() {
         mutableState.value.selectedDocument?.let(::loadPreview)
     }
 
     private fun loadPreview(document: LibraryDocument) {
-        previewJob.cancel()
-        windowPrefetchJob.cancel()
-        if (document.mediaType != "application/pdf" && document.mediaType !in setOf("text/plain", "text/markdown")) {
-            mutableState.update { it.copy(preview = null, windowNeighbors = emptyMap(), previewLoading = false) }
-            return
-        }
-        if (document.mediaType == "application/pdf") {
-            val cached = slidingPageCache[document.id to document.pageIndex]
-            if (cached?.bitmap != null) {
-                trimSlidingCache(document.id, document.pageIndex)
-                mutableState.update {
-                    it.copy(
-                        preview = cached,
-                        windowNeighbors = neighborsFor(document.id, document.pageIndex),
-                        previewLoading = false,
-                        error = null,
-                        pdfReaderError = null,
-                    )
-                }
-                schedulePdfBoundsIfReady(document)
-                startSlidingWindowPrefetch(document, cached.pageCount)
-                return
-            }
-        }
-        mutableState.update {
-            it.copy(
-                windowNeighbors = neighborsFor(document.id, document.pageIndex),
-                previewLoading = true,
-                pdfReaderError = null,
-                pdfDownloadingOriginal = false,
-                error = null,
-            )
-        }
-        previewJob.launch {
-            val pageLoadStartMs = SystemClock.elapsedRealtime()
-            val sourceType = sourceTypeForDocument(document)
-            try {
-                val preview =
-                    repository.loadCloudPreviewWithFallback(document, document.pageIndex, targetWidth = 1500) {
-                        mutableState.update { state ->
-                            if (state.selectedDocument?.let { it.id == document.id && it.pageIndex == document.pageIndex } == true) {
-                                state.copy(pdfDownloadingOriginal = true)
-                            } else {
-                                state
-                            }
-                        }
-                    }
-                val current = mutableState.value.selectedDocument
-                if (current?.id == document.id && current.pageIndex == document.pageIndex) {
-                    val elapsedMs = (SystemClock.elapsedRealtime() - pageLoadStartMs).toDouble()
-                    if (document.mediaType == "application/pdf" && preview.bitmap != null) {
-                        slidingPageCache[document.id to document.pageIndex] = preview
-                        trimSlidingCache(document.id, document.pageIndex)
-                    }
-                    EntangleTelemetry.clientOrNull()?.onReaderPageLoaded(
-                        readerRole = "primary",
-                        documentId = document.id,
-                        sourceType = sourceType,
-                        pageIndex = document.pageIndex,
-                        durationMs = elapsedMs,
-                        renderedPdf = preview.bitmap != null,
-                    )
-                    mutableState.update {
-                        it.copy(
-                            preview = preview,
-                            windowNeighbors = neighborsFor(document.id, document.pageIndex),
-                            localPdfCacheBytes = repository.localPdfCacheBytes(),
-                        )
-                    }
-                    schedulePdfBoundsIfReady(current)
-                    startSlidingWindowPrefetch(current, preview.pageCount)
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                val current = mutableState.value.selectedDocument
-                if (current?.id == document.id && current.pageIndex == document.pageIndex) {
-                    val elapsedMs = (SystemClock.elapsedRealtime() - pageLoadStartMs).toDouble()
-                    EntangleTelemetry.clientOrNull()?.onReaderPageFailed(
-                        readerRole = "primary",
-                        documentId = document.id,
-                        sourceType = sourceType,
-                        pageIndex = document.pageIndex,
-                        failureCategory = classifyExceptionFailure(error),
-                        durationMs = elapsedMs,
-                        throwable = error,
-                    )
-                    val message = error.localizedMessage ?: notice(R.string.reader_open_pdf_failed)
-                    mutableState.update {
-                        if (document.mediaType == "application/pdf") {
-                            it.copy(preview = null, pdfReaderError = message)
-                        } else {
-                            it.copy(preview = null, error = message)
-                        }
-                    }
-                }
-            } finally {
-                val current = mutableState.value.selectedDocument
-                if (current?.id == document.id && current.pageIndex == document.pageIndex) {
-                    mutableState.update { it.copy(previewLoading = false, pdfDownloadingOriginal = false) }
-                }
-            }
-        }
+        pagePreviewController.load(document)
     }
 
     private fun startSlidingWindowPrefetch(
@@ -3011,7 +2944,7 @@ class EntangleViewModel(
     }
 
     fun releasePreview() {
-        previewJob.cancel()
+        pagePreviewController.cancel()
         windowPrefetchJob.cancel()
         boundsJob.cancel()
         cachedBoundsKey = null
