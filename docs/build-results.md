@@ -180,3 +180,7 @@ Harness: test-only `:benchmark` module (`StartupBenchmark`, `StartupTimingMetric
 | Compose tabs on demand | 1,258.1 ms (1,136.0-1,294.5) | 10 | 34.5 / 1,022.7 / 1,071.2 ms |
 
 The pre-warm is kept: removing it made both startup and frame CPU worse in this repeated-run harness.
+
+## Baseline profile (API 35 emulator, 2026-12-21)
+
+`BaselineProfileBenchmark` (test-only `:benchmark`) launched the app, walked all four tabs and generated a startup profile with 26,614 rules. AGP consumes `android/app/src/main/baselineProfiles/baseline-prof.txt` automatically: the release APK contains `assets/dexopt/baseline.prof` and `baseline.profm`, and `androidx.profileinstaller` is already on the classpath. The committed profile should be regenerated when major screens change.
