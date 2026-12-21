@@ -130,7 +130,7 @@ quality, **S3** maintainability or performance without immediate breakage.
 17. **Document-format registry** (`domain/DocumentFormats.kt`) shared by the import picker, extension sniffing, title cleanup and catalogue ordering, with tests.
 18. **TTS settings policy extracted** from `EntangleViewModel` into `tts/TtsSettingsPolicy` (engine activation only when installed, profile toggle, speed clamping) with unit tests.
 19. **Typed reader themes** (`ui/ReaderTheme.kt`) replacing six copies of theme-id comparisons, labels and swatches, with capability tests.
-20. **Assistant tool-calling loop** (`core/AssistantToolLoop`): bounded tool rounds, duplicate-call suppression, evidence synthesis when a model cannot finish, and evidence-only mode, with fake-backed tests. The protocol was live-validated against free OpenRouter models (tool-call emission on three models, cited final answer on `openrouter/free`, HTTP 429 and tool-only-model failure modes).
+20. **Assistant tool-calling loop** (`core/AssistantToolLoop`): bounded tool rounds, duplicate-call suppression, evidence synthesis when a model cannot finish, and evidence-only mode, with fake-backed tests, plus a Rust-backed `RustLibraryToolbox` (search, passage window, connections) over a testable evidence source. The protocol was live-validated against free OpenRouter models (tool-call emission on three models, cited final answer on `openrouter/free`, HTTP 429 and tool-only-model failure modes).
 21. **Documentation corrections** in `docs/architecture.md` and `docs/build-results.md`.
 
 ## Not done (requires device, data or a larger staged change)

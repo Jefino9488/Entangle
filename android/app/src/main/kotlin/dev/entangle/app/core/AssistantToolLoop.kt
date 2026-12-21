@@ -25,6 +25,10 @@ internal data class ToolResult(
     val snippets: List<EvidenceSnippet> = emptyList(),
 ) {
     val passageIds: List<String> get() = snippets.map { it.passageId }
+
+    companion object {
+        fun error(message: String): ToolResult = ToolResult("""{"error":"${message.replace("\"", "'")}"}""")
+    }
 }
 
 internal data class ChatMessage(
@@ -64,7 +68,7 @@ internal interface LibraryToolbox {
 
     suspend fun execute(
         name: String,
-        argumentsJson: String,
+        arguments: Map<String, String>,
         scope: ToolScope,
     ): ToolResult
 
@@ -94,6 +98,7 @@ internal class AssistantToolLoop(
     private val model: ToolModel,
     private val toolbox: LibraryToolbox,
     private val maxToolRounds: Int = 2,
+    private val parseArguments: (String) -> Map<String, String> = { emptyMap() },
 ) {
     suspend fun run(
         question: String,
@@ -132,7 +137,7 @@ internal class AssistantToolLoop(
                             if (!seen.add(key)) {
                                 ToolResult("""{"note":"already called with these arguments; use the previous result"}""")
                             } else {
-                                toolbox.execute(call.name, call.arguments, scope)
+                                toolbox.execute(call.name, parseArguments(call.arguments), scope)
                             }
                         evidence += result
                         messages += ChatMessage(role = "tool", content = result.content, toolCallId = call.id)

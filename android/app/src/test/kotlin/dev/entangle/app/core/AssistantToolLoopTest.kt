@@ -99,7 +99,7 @@ class AssistantToolLoopTest {
 
         override suspend fun execute(
             name: String,
-            argumentsJson: String,
+            arguments: Map<String, String>,
             scope: ToolScope,
         ): ToolResult {
             executions++
