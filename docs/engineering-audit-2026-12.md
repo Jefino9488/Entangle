@@ -155,7 +155,7 @@ Run on 2026-12-21 with JDK 17 and Rust 1.96.1:
 | `./gradlew :app:compileDebugAndroidTestKotlin` | pass |
 | `./gradlew :app:compileDebugAndroidTestKotlin :app:checkReleaseApkSize -PrustAbis=arm64-v8a` | pass: androidTest sources compile; arm64 release APK 91,747,706 bytes (< 100 MB) |
 | `python3 -m unittest discover -s docs/benchmarks` | pass |
-| Instrumented tests (API 37 arm64 phone) | **partly blocked**: `WordDictionaryTest` passes on device (`OK (1 test)`, 0.412 s), proving the runner and native stack work. Compose UI tests hang: `ActivityScenario` launches `androidx.activity.ComponentActivity` from the app uid with `result code=102`, the activity never resumes, and the test times out; the identical intent launched from the shell (`am start -W ... -f 0x10008000`) resumes normally. This is a MIUI background-activity restriction, not a code failure. Needs the owner to allow the app to start activities (or disable MIUI optimisation), or an emulator. |
+| Instrumented tests | **passing on emulator, partly blocked on phone**: `HomeAndReaderUiTest` passes 3/3 on the API 35 x86_64 emulator (`OK (3 tests)`, 4.5 s), including the appearance-sheet test after scrolling to the off-screen General-settings button. On the physical API 37 phone, `WordDictionaryTest` passes but Compose UI tests are blocked by a MIUI background-activity restriction (`result code=102` from the app uid; the same intent launched from the shell resumes). |
 
 Remaining lint warnings are dominated by `UseKtx` (42) and dependency-version
 notices (13); the rest are `ModifierParameter` (5), `EnqueueWork` (2, a false
