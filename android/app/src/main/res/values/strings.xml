@@ -5,7 +5,6 @@
     <!-- Top-level navigation -->
     <string name="nav_library">Home</string>
     <string name="nav_discover">Discover</string>
-    <string name="nav_history">History</string>
     <string name="nav_ask">Ask</string>
     <string name="settings_history_title">Reading history</string>
     <string name="settings_history_subtitle">Books you have opened, most recent first</string>
