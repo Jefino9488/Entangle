@@ -159,6 +159,22 @@
     <string name="common_on">on</string>
     <string name="common_off">off</string>
 
+    <!-- ViewModel-generated notices -->
+    <string name="openrouter_key_saved">Key saved on this device.</string>
+    <string name="openrouter_key_removed">API key removed.</string>
+    <string name="openrouter_models_updated">Model list updated.</string>
+    <string name="openrouter_ready">OpenRouter connection is ready.</string>
+    <string name="openrouter_key_save_failed">Could not save the API key.</string>
+    <string name="openrouter_connection_failed">Connection test failed.</string>
+    <string name="openrouter_models_load_failed">Could not load OpenRouter models.</string>
+    <string name="terminology_importing">Importing terminology glossary…</string>
+    <string name="terminology_imported">Imported %1$d terminology entries (%2$d total).</string>
+    <string name="trail_saved">Saved research trail.</string>
+    <string name="import_adding">Adding %1$s…</string>
+    <string name="import_scanning_folders">Scanning folders…</string>
+    <string name="import_folder_books_imported">Imported %1$d books from folders…</string>
+    <string name="cloud_contacting_drive">Contacting Google Drive…</string>
+
     <!-- Library organization -->
     <string name="organize_matching">Matching books with catalog…</string>
     <string name="organize_checking">Checking %1$d of %2$d: %3$s…</string>

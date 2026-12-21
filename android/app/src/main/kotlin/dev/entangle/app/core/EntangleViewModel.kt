@@ -647,7 +647,7 @@ class EntangleViewModel(
         onImported: (LibraryDocument) -> Unit = {},
     ) {
         if (mutableState.value.importing || mutableState.value.loading) return
-        mutableState.update { it.copy(importing = true, error = null, importStatus = "Adding $title…") }
+        mutableState.update { it.copy(importing = true, error = null, importStatus = notice(R.string.import_adding, title)) }
         viewModelScope.launch {
             try {
                 handleErrors {
@@ -706,7 +706,7 @@ class EntangleViewModel(
     fun rescanFolders() {
         val folders = preferences.readFolders()
         if (folders.isEmpty() || mutableState.value.folderScanning || mutableState.value.importing) return
-        mutableState.update { it.copy(folderScanning = true, importStatus = "Scanning folders…", error = null) }
+        mutableState.update { it.copy(folderScanning = true, importStatus = notice(R.string.import_scanning_folders), error = null) }
         viewModelScope.launch {
             try {
                 handleErrors {
@@ -737,7 +737,7 @@ class EntangleViewModel(
                                 }
                                 importedDocs += doc
                                 added += 1
-                                mutableState.update { it.copy(importStatus = "Imported $added books from folders…") }
+                                mutableState.update { it.copy(importStatus = notice(R.string.import_folder_books_imported, added)) }
                             }
                         }
                     }
@@ -1108,12 +1108,12 @@ class EntangleViewModel(
                 mutableState.update {
                     it.copy(
                         openRouter = openRouterPreferences.settings(),
-                        openRouterNotice = "Key saved on this device.",
+                        openRouterNotice = notice(R.string.openrouter_key_saved),
                     )
                 }
                 loadOpenRouterModels()
             } catch (error: Exception) {
-                mutableState.update { it.copy(openRouterNotice = error.message ?: "Could not save the API key.") }
+                mutableState.update { it.copy(openRouterNotice = error.message ?: notice(R.string.openrouter_key_save_failed)) }
             } finally {
                 mutableState.update { it.copy(openRouterKeySaving = false) }
             }
@@ -1123,7 +1123,12 @@ class EntangleViewModel(
     fun removeOpenRouterKey() {
         stopPassageReview()
         openRouterPreferences.removeKey()
-        mutableState.update { it.copy(openRouter = openRouterPreferences.settings(), openRouterNotice = "API key removed.") }
+        mutableState.update {
+            it.copy(
+                openRouter = openRouterPreferences.settings(),
+                openRouterNotice = notice(R.string.openrouter_key_removed),
+            )
+        }
         viewModelScope.launch { openRouterConnector.clearCachedReviews() }
     }
 
@@ -1134,14 +1139,19 @@ class EntangleViewModel(
             viewModelScope.launch {
                 try {
                     val models = openRouterConnector.models()
-                    mutableState.update { it.copy(openRouterModels = models, openRouterNotice = "Model list updated.") }
+                    mutableState.update {
+                        it.copy(
+                            openRouterModels = models,
+                            openRouterNotice = notice(R.string.openrouter_models_updated),
+                        )
+                    }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
                     mutableState.update {
                         it.copy(
                             openRouterNotice =
-                                error.message ?: "Could not load OpenRouter models.",
+                                error.message ?: notice(R.string.openrouter_models_load_failed),
                         )
                     }
                 } finally {
@@ -1157,11 +1167,11 @@ class EntangleViewModel(
             viewModelScope.launch {
                 try {
                     openRouterConnector.testConnection()
-                    mutableState.update { it.copy(openRouterNotice = "OpenRouter connection is ready.") }
+                    mutableState.update { it.copy(openRouterNotice = notice(R.string.openrouter_ready)) }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
-                    mutableState.update { it.copy(openRouterNotice = error.message ?: "Connection test failed.") }
+                    mutableState.update { it.copy(openRouterNotice = error.message ?: notice(R.string.openrouter_connection_failed)) }
                 } finally {
                     mutableState.update { it.copy(openRouterLoading = false) }
                 }
@@ -2211,7 +2221,7 @@ class EntangleViewModel(
                 mutableState.update { state ->
                     state.copy(
                         researchTrails = trails,
-                        referencePanel = state.referencePanel?.copy(trailNotice = "Saved research trail."),
+                        referencePanel = state.referencePanel?.copy(trailNotice = notice(R.string.trail_saved)),
                     )
                 }
             }
@@ -2768,7 +2778,7 @@ class EntangleViewModel(
         repository.documentBibliographicReferences(documentId)
 
     fun importTerminology(uri: Uri) {
-        mutableState.update { it.copy(terminologyNotice = "Importing terminology glossary…") }
+        mutableState.update { it.copy(terminologyNotice = notice(R.string.terminology_importing)) }
         viewModelScope.launch {
             handleErrors {
                 val imported = repository.importTerminologyUri(uri)
@@ -2776,7 +2786,7 @@ class EntangleViewModel(
                 mutableState.update {
                     it.copy(
                         terminologyEntryCount = total,
-                        terminologyNotice = "Imported $imported terminology entries ($total total).",
+                        terminologyNotice = notice(R.string.terminology_imported, imported, total),
                         knowledgeRevision = it.knowledgeRevision + 1,
                     )
                 }
@@ -3650,7 +3660,7 @@ class EntangleViewModel(
             }
         val authStartedMs = SystemClock.elapsedRealtime()
         EntangleTelemetry.clientOrNull()?.onDriveAuthAttempted(mode)
-        mutableState.update { it.copy(cloudBusy = true, cloudNotice = "Contacting Google Drive…") }
+        mutableState.update { it.copy(cloudBusy = true, cloudNotice = notice(R.string.cloud_contacting_drive)) }
         viewModelScope.launch {
             try {
                 val result = repository.startDriveAuthorization(pickBooks, switchAccount)
@@ -3829,6 +3839,11 @@ class EntangleViewModel(
             }
         }
     }
+
+    private fun notice(
+        @androidx.annotation.StringRes id: Int,
+        vararg args: Any,
+    ): String = getApplication<Application>().getString(id, *args)
 
     private suspend fun handleErrors(block: suspend () -> Unit) {
         try {
