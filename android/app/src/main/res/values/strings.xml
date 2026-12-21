@@ -214,6 +214,7 @@
 
     <string name="reader_epub_open_failed">Could not open this EPUB.</string>
     <string name="reader_html_load_failed">Could not load HTML document.</string>
+    <string name="reader_open_pdf_failed">Could not open the original PDF.</string>
     <string name="relationship_save_failed">Could not save. Check that the passage is still indexed.</string>
 
     <!-- Notices -->

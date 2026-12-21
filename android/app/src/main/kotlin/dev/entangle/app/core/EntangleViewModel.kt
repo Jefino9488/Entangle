@@ -2945,7 +2945,7 @@ class EntangleViewModel(
                         durationMs = elapsedMs,
                         throwable = error,
                     )
-                    val message = error.localizedMessage ?: "Could not open the original PDF."
+                    val message = error.localizedMessage ?: notice(R.string.reader_open_pdf_failed)
                     mutableState.update {
                         if (document.mediaType == "application/pdf") {
                             it.copy(preview = null, pdfReaderError = message)

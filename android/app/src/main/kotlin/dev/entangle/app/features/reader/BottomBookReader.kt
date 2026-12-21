@@ -167,6 +167,7 @@ internal fun BottomBookReaderDock(
             document == null || (isPdf && it.pageNumber == state.pdfPageIndex + 1)
         }
 
+    val openFailedMessage = stringResource(R.string.reader_open_pdf_failed)
     LaunchedEffect(document?.id, document?.remoteEtag, document?.localPath, visible, attempt) {
         if (document?.isPdf != true || !visible || totalPages > 0) return@LaunchedEffect
         openingError = null
@@ -177,7 +178,7 @@ internal fun BottomBookReaderDock(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            openingError = error.message ?: "Could not open the original PDF."
+            openingError = error.message ?: openFailedMessage
         }
     }
 
