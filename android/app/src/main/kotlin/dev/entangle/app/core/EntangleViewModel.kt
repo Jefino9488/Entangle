@@ -338,6 +338,14 @@ class EntangleViewModel(
             onError = { error -> handleErrors { throw error } },
         )
     private val assistantJob = JobOwner(viewModelScope)
+    private val assistantAnswerController =
+        AssistantAnswerController(
+            job = assistantJob,
+            source = { question, useModel, documentIds -> repository.answer(question, useModel, documentIds) },
+            state = { mutableState.value },
+            update = { transform -> mutableState.update(transform) },
+            onError = { error -> handleErrors { throw error } },
+        )
     private val linksJob = JobOwner(viewModelScope)
     private var cachedBoundsKey: Pair<String, Int>? = null
     private val slidingPageCache =
@@ -2827,18 +2835,7 @@ class EntangleViewModel(
         useModel: Boolean,
         documentIds: List<String> = emptyList(),
     ) {
-        if (question.isBlank() || mutableState.value.assistantLoading) return
-        mutableState.update { it.copy(assistantLoading = true, assistantAnswer = null, error = null) }
-        assistantJob.launch {
-            try {
-                handleErrors {
-                    val answer = repository.answer(question, useModel, documentIds)
-                    mutableState.update { it.copy(assistantAnswer = answer) }
-                }
-            } finally {
-                mutableState.update { it.copy(assistantLoading = false) }
-            }
-        }
+        assistantAnswerController.ask(question, useModel, documentIds)
     }
 
     fun cancelAnswer() {
