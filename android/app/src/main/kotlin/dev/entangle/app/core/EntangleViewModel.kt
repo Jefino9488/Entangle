@@ -7,7 +7,6 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
-import android.os.Bundle
 import android.os.SystemClock
 import androidx.compose.ui.geometry.Offset
 import androidx.lifecycle.AndroidViewModel
@@ -2329,15 +2328,17 @@ class EntangleViewModel(
     }
 
     private suspend fun restoreBottomReader() {
-        val snapshot = savedState.get<Bundle>("bottomReader") ?: return
-        val anchorId = snapshot.getString("passage") ?: return
-        val passage = repository.readingWindow(anchorId).firstOrNull { it.id == anchorId } ?: return
+        val snapshot =
+            BottomReaderSnapshot.decode(BottomReaderSnapshot.KEYS.associateWith { savedState.get<Any>(it) })
+                ?: return
+        val passage =
+            repository.readingWindow(snapshot.passageId).firstOrNull { it.id == snapshot.passageId } ?: return
         EntangleTelemetry.clientOrNull()?.onReaderPositionRestored(
             readerRole = "secondary_bottom",
             documentId = passage.documentId,
             sourceType = "local",
-            pageIndex = snapshot.getInt("page"),
-            scrollOffset = snapshot.getInt("index"),
+            pageIndex = snapshot.page ?: 0,
+            scrollOffset = snapshot.index ?: 0,
         )
         showBottomReader(passage, snapshot = snapshot)
     }
@@ -2345,19 +2346,23 @@ class EntangleViewModel(
     private fun showBottomReader(
         passage: SourcePassage,
         returnPanel: ReferencePanelState? = null,
-        snapshot: Bundle? = null,
+        snapshot: BottomReaderSnapshot? = null,
     ) {
         val reader =
             BottomReaderState(
                 document = null,
                 passages = listOf(passage),
-                currentIndex = snapshot?.getInt("index") ?: passage.ordinal,
-                detent = BottomReaderDetent.entries.firstOrNull { it.name == snapshot?.getString("detent") } ?: BottomReaderDetent.HALF,
+                currentIndex = snapshot?.index ?: passage.ordinal,
+                detent =
+                    snapshot
+                        ?.detent
+                        ?.let { name -> BottomReaderDetent.entries.firstOrNull { it.name == name } }
+                        ?: BottomReaderDetent.HALF,
                 loading = true,
                 returnPanel = returnPanel,
                 openedPassage = passage,
-                pdfPageIndex = snapshot?.getInt("page") ?: ((passage.pageNumber ?: 1) - 1).coerceAtLeast(0),
-                sessionId = snapshot?.getString("session") ?: UUID.randomUUID().toString(),
+                pdfPageIndex = snapshot?.page ?: ((passage.pageNumber ?: 1) - 1).coerceAtLeast(0),
+                sessionId = snapshot?.sessionId ?: UUID.randomUUID().toString(),
             )
         mutableState.update { it.copy(referencePanel = null, wordLookup = null, bottomReader = reader) }
         saveBottomReader()
@@ -2441,20 +2446,10 @@ class EntangleViewModel(
     }
 
     private fun saveBottomReader() {
-        val reader = mutableState.value.bottomReader
-        val passage = reader?.openedPassage
-        if (reader == null || passage == null) {
-            savedState.remove<Bundle>("bottomReader")
-            return
+        BottomReaderSnapshot.KEYS.forEach { savedState.remove<Any>(it) }
+        BottomReaderSnapshot.of(mutableState.value.bottomReader)?.encode()?.forEach { (key, value) ->
+            savedState[key] = value
         }
-        savedState["bottomReader"] =
-            Bundle().apply {
-                putString("passage", passage.id)
-                putString("session", reader.sessionId)
-                putString("detent", reader.detent.name)
-                putInt("page", reader.pdfPageIndex)
-                putInt("index", reader.currentIndex)
-            }
     }
 
     fun setBottomReaderDetent(detent: BottomReaderDetent) {
