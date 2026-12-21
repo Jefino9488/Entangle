@@ -210,6 +210,34 @@ class EntangleViewModel(
     private val profileStatsStore = UserProfileStatsStore.create(application)
     private val ttsModelManager = TtsModelManager(application)
     private val ttsController = EntangleTtsController(application, ttsModelManager)
+    private val ttsStartController =
+        TtsStartController(
+            scope = viewModelScope,
+            source = { documentId -> repository.passages(documentId) },
+            sink =
+                object : TtsPlaybackSink {
+                    override fun start(
+                        passages: List<SourcePassage>,
+                        index: Int,
+                        charOffset: Int,
+                        documentTitle: String,
+                    ) = ttsController.start(passages, index, charOffset, documentTitle)
+
+                    override fun speakSnippet(
+                        text: String,
+                        passageId: String,
+                        documentId: String,
+                        documentTitle: String,
+                    ) = ttsController.speakSnippet(text, passageId, documentId, documentTitle)
+
+                    override fun seekToPassage(
+                        passageId: String,
+                        charOffset: Int,
+                    ): Boolean = ttsController.seekToPassage(passageId, charOffset)
+                },
+            state = { mutableState.value },
+            onActivePassages = { activeTtsPassages = it },
+        )
     private var activeTtsPassages: List<SourcePassage> = emptyList()
     private val dictionary = WordDictionary(application.assets)
     private val openRouterPreferences = OpenRouterPreferences(application)
@@ -2509,73 +2537,19 @@ class EntangleViewModel(
         bottomReaderOpenedAtMs = 0L
     }
 
-    fun startTtsFromPassage(passageId: String? = null) {
-        startTtsInternal(passageId, charOffset = 0)
-    }
+    fun startTtsFromPassage(passageId: String? = null) = ttsStartController.startFromPassage(passageId)
 
     fun startTtsFromOffset(
         passageId: String,
         charOffset: Int,
-    ) {
-        startTtsInternal(passageId, charOffset)
-    }
+    ) = ttsStartController.startFromOffset(passageId, charOffset)
 
     fun seekTtsPassage(
         passageId: String,
         charOffset: Int = 0,
-    ) {
-        if (!ttsController.seekToPassage(passageId, charOffset)) {
-            startTtsInternal(passageId, charOffset)
-        }
-    }
+    ) = ttsStartController.seek(passageId, charOffset)
 
-    private fun startTtsInternal(
-        passageId: String?,
-        charOffset: Int,
-    ) {
-        val selected = mutableState.value.selectedDocument
-        if (selected != null && selected.mediaType == "application/pdf") {
-            viewModelScope.launch {
-                val allPassages = repository.passages(selected.id)
-                if (allPassages.isEmpty()) return@launch
-                activeTtsPassages = allPassages
-                val idx =
-                    passageId
-                        ?.let { id -> allPassages.indexOfFirst { it.id == id }.takeIf { it >= 0 } }
-                        ?: allPassages.indexOfFirst { it.pageNumber == selected.pageIndex + 1 }.takeIf { it >= 0 }
-                        ?: allPassages.indexOfFirst { (it.pageNumber ?: 1) >= selected.pageIndex + 1 }.takeIf { it >= 0 }
-                        ?: allPassages.lastIndex.coerceAtLeast(0)
-                ttsController.start(allPassages, idx, charOffset, selected.title)
-            }
-            return
-        }
-        val passages = mutableState.value.passages
-        if (passages.isEmpty()) return
-        activeTtsPassages = passages
-        val idx =
-            passageId
-                ?.let { id -> passages.indexOfFirst { it.id == id }.takeIf { it >= 0 } }
-                ?: selected?.let { doc ->
-                    passages
-                        .indexOfFirst {
-                            if (doc.mediaType == "application/pdf") it.pageNumber == doc.pageIndex + 1 else it.ordinal == doc.pageIndex
-                        }.takeIf { it >= 0 }
-                }
-                ?: 0
-        ttsController.start(passages, idx, charOffset, selected?.title.orEmpty())
-    }
-
-    fun speakSelectedText(text: String) {
-        val doc = mutableState.value.selectedDocument ?: return
-        val trimmed = text.trim()
-        if (trimmed.isEmpty()) return
-        ttsController.speakSnippet(
-            text = trimmed,
-            passageId = "sel:${UUID.randomUUID()}",
-            documentId = doc.id,
-            documentTitle = doc.title,
-        )
-    }
+    fun speakSelectedText(text: String) = ttsStartController.speakSelectedText(text)
 
     fun previewTtsVoice(sampleText: String? = null) {
         val chosen = sampleText?.trim()?.takeIf { it.length >= 12 }
