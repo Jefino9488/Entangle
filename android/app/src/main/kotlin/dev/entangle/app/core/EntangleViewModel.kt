@@ -1557,15 +1557,11 @@ class EntangleViewModel(
     ) {
         val panel = mutableState.value.referencePanel ?: return
         val sourcePassage = panel.sourcePassage ?: return
-        val targetRef = panel.references.find { it.id == target } ?: return
-        val rank =
-            if (targetRef.rankIndex > 0) {
-                targetRef.rankIndex
-            } else {
-                (panel.references.indexOfFirst { it.id == target }.takeIf { it >= 0 } ?: 0) + 1
-            }
-        val connId = targetRef.resolvedConnectionId(sourcePassage.id)
-        val stmtId = targetRef.resolvedStatementId(connId, rank)
+        val selection = ReferenceSelection.from(panel, target) ?: return
+        val targetRef = selection.reference
+        val rank = selection.rank
+        val connId = selection.connectionId ?: return
+        val stmtId = selection.statementId ?: return
         val voteStr = if (vote == ConnectionFeedback.HELPFUL) "up" else "down"
         val reqId = panel.retrievalRequestId.ifBlank { activeInteractionId.orEmpty() }
         EntangleTelemetry.clientOrNull()?.onConnectionFeedbackAction(
@@ -1599,16 +1595,14 @@ class EntangleViewModel(
     ) {
         val panel = mutableState.value.referencePanel ?: return
         val sourcePassageObj = panel.sourcePassage
-        val targetRef = panel.references.find { it.id == target }
         val source = sourcePassageObj?.id ?: return
-        if (source == target || targetRef == null) return
+        if (source == target) return
+        val selection = ReferenceSelection.from(panel, target) ?: return
+        val targetRef = selection.reference
         val interactionIdSnapshot = panel.retrievalRequestId.ifBlank { activeInteractionId.orEmpty() }
-        val rank =
-            if (targetRef.rankIndex > 0) {
-                targetRef.rankIndex
-            } else {
-                (panel.references.indexOfFirst { it.id == target }.takeIf { it >= 0 } ?: 0) + 1
-            }
+        val rank = selection.rank
+        val connId = selection.connectionId ?: return
+        val stmtId = selection.statementId ?: return
         val pair = setOf(source, target)
         if (!feedbackWrites.add(pair)) return
         mutableState.update {
@@ -1624,8 +1618,6 @@ class EntangleViewModel(
                             ConnectionFeedback.UNHELPFUL -> "down"
                             null -> null
                         }
-                    val connId = targetRef.resolvedConnectionId(source)
-                    val stmtId = targetRef.resolvedStatementId(connId, rank)
                     EntangleTelemetry.clientOrNull()?.onConnectionFeedbackAction(
                         retrievalRequestId = interactionIdSnapshot,
                         connectionId = connId,
