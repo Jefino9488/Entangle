@@ -908,7 +908,7 @@ class EntangleViewModel(
 
     fun createCategory(name: String) {
         if (mutableState.value.categories.any { it.name.equals(name.trim(), ignoreCase = true) }) {
-            mutableState.update { it.copy(error = "A category with this name already exists.") }
+            mutableState.update { it.copy(error = notice(R.string.error_category_exists)) }
             return
         }
         viewModelScope.launch {
@@ -1186,7 +1186,7 @@ class EntangleViewModel(
         if (panel == null && returnReader == null) selectPassage(passage)
         val previous =
             if (panel?.reviewLoading == true) {
-                panel.copy(reviewLoading = false, reviewRetryable = true, reviewNotice = "AI review paused.")
+                panel.copy(reviewLoading = false, reviewRetryable = true, reviewNotice = notice(R.string.review_paused))
             } else {
                 panel
             }
@@ -1387,7 +1387,7 @@ class EntangleViewModel(
                         durationMs = elapsed,
                         throwable = err,
                     )
-                    updateReferencePanel { it.copy(isLoading = false, error = "Could not retrieve passage connections.") }
+                    updateReferencePanel { it.copy(isLoading = false, error = notice(R.string.connections_load_failed)) }
                 }
             }
     }
@@ -1608,7 +1608,7 @@ class EntangleViewModel(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                updateFeedbackPanel(pair) { current, _ -> current.copy(feedbackNotice = "Could not save connection feedback.") }
+                updateFeedbackPanel(pair) { current, _ -> current.copy(feedbackNotice = notice(R.string.feedback_save_failed)) }
             } finally {
                 feedbackWrites.remove(pair)
                 updateFeedbackPanel(pair) { current, related -> current.copy(feedbackSaving = current.feedbackSaving - related) }
@@ -1637,7 +1637,7 @@ class EntangleViewModel(
                 referencePanel =
                     state.referencePanel?.copy(
                         reviewLoading = false,
-                        reviewNotice = "AI review stopped.",
+                        reviewNotice = notice(R.string.review_stopped),
                         reviewRetryable = true,
                     ),
             )
@@ -2095,7 +2095,7 @@ class EntangleViewModel(
     ): Boolean {
         val document = mutableState.value.documents.find { it.id == passage.documentId }
         if (document == null) {
-            mutableState.update { it.copy(error = "This book is no longer in the library.") }
+            mutableState.update { it.copy(error = notice(R.string.book_missing)) }
             return false
         }
         val page = if (document.mediaType == "application/pdf") pdfPageIndex ?: (passage.pageNumber ?: 1) - 1 else passage.ordinal
@@ -2343,7 +2343,7 @@ class EntangleViewModel(
                         val elapsed = (SystemClock.elapsedRealtime() - loadStartMs).toDouble()
                         emitBottomReaderOutcome(anchor, null, success = false, durationMs = elapsed, failureCategory = "document_missing")
                         updateBottomReader(reader.sessionId) {
-                            it.copy(loading = false, error = "This book is no longer in the library.")
+                            it.copy(loading = false, error = notice(R.string.book_missing))
                         }
                         return@launch
                     }
@@ -2385,7 +2385,7 @@ class EntangleViewModel(
                         durationMs = elapsed,
                         failureCategory = classifyExceptionCategory(err),
                     )
-                    updateBottomReader(reader.sessionId) { it.copy(loading = false, error = "Could not load this book's indexed text.") }
+                    updateBottomReader(reader.sessionId) { it.copy(loading = false, error = notice(R.string.book_text_load_failed)) }
                 }
             }
     }
@@ -3344,7 +3344,7 @@ class EntangleViewModel(
                             readyApkVersion = null,
                             verifiedSha256 = null,
                             needsInstallPermission = false,
-                            error = "Cached update APK was removed. Please download again.",
+                            error = notice(R.string.update_apk_removed),
                         ),
                 )
             }

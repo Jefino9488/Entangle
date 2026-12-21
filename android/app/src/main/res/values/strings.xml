@@ -174,6 +174,14 @@
     <string name="import_scanning_folders">Scanning folders…</string>
     <string name="import_folder_books_imported">Imported %1$d books from folders…</string>
     <string name="cloud_contacting_drive">Contacting Google Drive…</string>
+    <string name="error_category_exists">A category with this name already exists.</string>
+    <string name="review_paused">AI review paused.</string>
+    <string name="connections_load_failed">Could not retrieve passage connections.</string>
+    <string name="feedback_save_failed">Could not save connection feedback.</string>
+    <string name="review_stopped">AI review stopped.</string>
+    <string name="book_missing">This book is no longer in the library.</string>
+    <string name="book_text_load_failed">Could not load this book\'s indexed text.</string>
+    <string name="update_apk_removed">Cached update APK was removed. Please download again.</string>
 
     <!-- Library organization -->
     <string name="organize_matching">Matching books with catalog…</string>
