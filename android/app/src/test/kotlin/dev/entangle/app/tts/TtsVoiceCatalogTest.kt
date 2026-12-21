@@ -14,6 +14,13 @@ class TtsVoiceCatalogTest {
     }
 
     @Test
+    fun everyModelVariantHasAProductName() {
+        TtsModelVariant.entries.forEach { variant ->
+            assertTrue("${variant.id} has a blank product name", variant.productName.isNotBlank())
+        }
+    }
+
+    @Test
     fun catalogLocalesAreNormalized() {
         catalog.forEach { voice ->
             assertEquals("${voice.id} locale", voice.locale, normalizeVoiceLocale(voice.locale))
