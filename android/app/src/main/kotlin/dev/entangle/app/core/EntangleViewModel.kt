@@ -138,6 +138,7 @@ data class AppState(
     val assistantLoading: Boolean = false,
     val assistantMessages: List<ChatMessage> = emptyList(),
     val assistantThinking: Boolean = false,
+    val assistantActivity: String? = null,
     val model: LocalModelInfo? = null,
     val modelImporting: Boolean = false,
     val categories: List<LibraryCategory> = emptyList(),
@@ -2831,10 +2832,15 @@ class EntangleViewModel(
                         model = { messages, tools, allowTools -> openRouterConnector.chatWithTools(messages, tools, allowTools) },
                         toolbox = libraryToolbox,
                         parseArguments = JsonToolArguments::parse,
+                        onToolActivity = { tool -> mutableState.update { it.copy(assistantActivity = tool) } },
                     )
                 val outcome = if (useModel) loop.run(trimmed, scope) else loop.evidenceOnly(trimmed, scope)
                 mutableState.update {
-                    it.copy(assistantMessages = it.assistantMessages + ChatMessage("assistant", outcome.answer), assistantThinking = false)
+                    it.copy(
+                        assistantMessages = it.assistantMessages + ChatMessage("assistant", outcome.answer, citations = outcome.citations),
+                        assistantThinking = false,
+                        assistantActivity = null,
+                    )
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -2847,7 +2853,20 @@ class EntangleViewModel(
                     )
                 }
             } finally {
-                mutableState.update { it.copy(assistantThinking = false) }
+                mutableState.update { it.copy(assistantThinking = false, assistantActivity = null) }
+            }
+        }
+    }
+
+    /** Opens a cited passage in the reader and runs [onOpened] when navigation can proceed. */
+    fun openCitation(
+        passageId: String,
+        onOpened: () -> Unit,
+    ) {
+        viewModelScope.launch {
+            handleErrors {
+                val passage = repository.readingWindow(passageId).firstOrNull { it.id == passageId } ?: return@handleErrors
+                if (jumpToPassage(passage)) onOpened()
             }
         }
     }

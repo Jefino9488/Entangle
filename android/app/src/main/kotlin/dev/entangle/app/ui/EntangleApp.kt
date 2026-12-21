@@ -445,6 +445,7 @@ fun EntangleApp(
                                                 onBack = { navigate(Destination.Library) },
                                                 onOpenHistory = { nav.navigate(HISTORY) { launchSingleTop = true } },
                                                 onOpenSettings = { navigate(Destination.Settings) },
+                                                onOpenReader = { nav.navigate(RESEARCH_READER) { launchSingleTop = true } },
                                             )
                                         }
                                     }

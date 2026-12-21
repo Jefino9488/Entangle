@@ -3,6 +3,7 @@ package dev.entangle.app.features.knowledge
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -32,6 +34,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -83,6 +86,7 @@ internal fun AssistantChatScreen(
     onBack: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenReader: () -> Unit,
 ) {
     var input by rememberSaveable { mutableStateOf("") }
     var scopeThisBook by rememberSaveable { mutableStateOf(true) }
@@ -160,12 +164,17 @@ internal fun AssistantChatScreen(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    items(messages) { message -> MessageRow(message) }
+                    items(messages) { message -> MessageRow(message, onCitation = { id -> viewModel.openCitation(id, onOpenReader) }) }
                     if (state.assistantThinking) {
                         item {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
-                                Text(stringResource(R.string.chat_thinking), style = MaterialTheme.typography.bodySmall)
+                                Text(
+                                    state.assistantActivity
+                                        ?.let { stringResource(R.string.chat_using_tool, it) }
+                                        ?: stringResource(R.string.chat_thinking),
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
                             }
                         }
                     }
@@ -462,11 +471,14 @@ private fun MenuRow(
 }
 
 @Composable
-private fun MessageRow(message: ChatMessage) {
+private fun MessageRow(
+    message: ChatMessage,
+    onCitation: (String) -> Unit,
+) {
     val isUser = message.role == "user"
-    Row(
+    Column(
         Modifier.fillMaxWidth(),
-        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
+        horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
     ) {
         Surface(
             shape = RoundedCornerShape(if (isUser) 20.dp else 6.dp),
@@ -483,6 +495,19 @@ private fun MessageRow(message: ChatMessage) {
                 style = MaterialTheme.typography.bodyLarge,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             )
+        }
+        if (message.citations.isNotEmpty()) {
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()).padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                message.citations.forEach { snippet ->
+                    AssistChip(
+                        onClick = { onCitation(snippet.passageId) },
+                        label = { Text(snippet.book, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    )
+                }
+            }
         }
     }
 }

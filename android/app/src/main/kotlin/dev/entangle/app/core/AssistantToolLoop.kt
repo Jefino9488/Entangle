@@ -14,7 +14,7 @@ data class ToolCall(
 )
 
 /** A passage returned by a tool, usable as a citation. */
-internal data class EvidenceSnippet(
+data class EvidenceSnippet(
     val passageId: String,
     val book: String,
     val text: String,
@@ -36,6 +36,7 @@ data class ChatMessage(
     val content: String = "",
     val toolCallId: String? = null,
     val toolCalls: List<ToolCall> = emptyList(),
+    val citations: List<EvidenceSnippet> = emptyList(),
 )
 
 sealed interface ToolStep {
@@ -85,6 +86,7 @@ internal data class ToolLoopOutcome(
     val toolCalls: Int,
     /** True when the answer was synthesized from evidence instead of written by the model. */
     val degraded: Boolean,
+    val citations: List<EvidenceSnippet> = emptyList(),
 )
 
 /**
@@ -99,6 +101,7 @@ internal class AssistantToolLoop(
     private val toolbox: LibraryToolbox,
     private val maxToolRounds: Int = 2,
     private val parseArguments: (String) -> Map<String, String> = { emptyMap() },
+    private val onToolActivity: (String?) -> Unit = {},
 ) {
     suspend fun run(
         question: String,
@@ -118,27 +121,56 @@ internal class AssistantToolLoop(
             when (val step = model.next(messages, toolbox.tools, allowTools)) {
                 is ToolStep.Final -> {
                     if (step.text.isNotBlank()) {
-                        return ToolLoopOutcome(step.text.trim(), evidence.flatMap { it.passageIds }.distinct(), calls, degraded = false)
+                        return ToolLoopOutcome(
+                            step.text.trim(),
+                            evidence
+                                .flatMap {
+                                    it.passageIds
+                                }.distinct(),
+                            calls,
+                            degraded = false,
+                            citations = evidence.snippets(),
+                        )
                     }
                     if (!allowTools) {
-                        return ToolLoopOutcome(synthesize(evidence), evidence.flatMap { it.passageIds }.distinct(), calls, degraded = true)
+                        return ToolLoopOutcome(
+                            synthesize(evidence),
+                            evidence
+                                .flatMap {
+                                    it.passageIds
+                                }.distinct(),
+                            calls,
+                            degraded = true,
+                            citations = evidence.snippets(),
+                        )
                     }
                 }
                 is ToolStep.Calls -> {
                     if (!allowTools || step.calls.isEmpty()) {
-                        return ToolLoopOutcome(synthesize(evidence), evidence.flatMap { it.passageIds }.distinct(), calls, degraded = true)
+                        return ToolLoopOutcome(
+                            synthesize(evidence),
+                            evidence
+                                .flatMap {
+                                    it.passageIds
+                                }.distinct(),
+                            calls,
+                            degraded = true,
+                            citations = evidence.snippets(),
+                        )
                     }
                     rounds++
                     messages += ChatMessage(role = "assistant", toolCalls = step.calls)
                     for (call in step.calls) {
                         calls++
                         val key = call.name to call.arguments
+                        onToolActivity(call.name)
                         val result =
                             if (!seen.add(key)) {
                                 ToolResult("""{"note":"already called with these arguments; use the previous result"}""")
                             } else {
                                 toolbox.execute(call.name, parseArguments(call.arguments), scope)
                             }
+                        onToolActivity(null)
                         evidence += result
                         messages += ChatMessage(role = "tool", content = result.content, toolCallId = call.id)
                     }
@@ -153,8 +185,16 @@ internal class AssistantToolLoop(
         scope: ToolScope = ToolScope(),
     ): ToolLoopOutcome {
         val evidence = toolbox.evidence(question, scope)
-        return ToolLoopOutcome(synthesize(evidence), evidence.flatMap { it.passageIds }.distinct(), 1, degraded = true)
+        return ToolLoopOutcome(
+            synthesize(evidence),
+            evidence.flatMap { it.passageIds }.distinct(),
+            1,
+            degraded = true,
+            citations = evidence.snippets(),
+        )
     }
+
+    private fun List<ToolResult>.snippets(): List<EvidenceSnippet> = flatMap { it.snippets }.distinctBy { it.passageId }
 
     private fun synthesize(evidence: List<ToolResult>): String =
         evidence
