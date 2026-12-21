@@ -100,7 +100,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
@@ -512,7 +511,10 @@ class EntangleViewModel(
             },
         )
     private var primaryPageDirection = 1
-    private val positionMutex = Mutex()
+    private val positionWriter =
+        ReadingPositionWriter(scope = viewModelScope) { documentId, pageIndex, scrollOffset ->
+            handleErrors { repository.savePosition(documentId, pageIndex, scrollOffset) }
+        }
     private val connectionFeedbackStore = ConnectionFeedbackStore()
     private val connectionFeedbackController =
         ConnectionFeedbackController(
@@ -2221,9 +2223,7 @@ class EntangleViewModel(
                     },
             )
         }
-        viewModelScope.launch {
-            positionMutex.withLock { handleErrors { repository.savePosition(document.id, pageIndex, scrollOffset) } }
-        }
+        positionWriter.save(document.id, pageIndex, scrollOffset)
     }
 
     fun saveReaderScroll(

@@ -172,8 +172,8 @@
     <string name="trail_saved">Saved research trail.</string>
     <string name="import_adding">Adding %1$s…</string>
     <string name="import_adding_book">Adding your book…</string>
-    <string name="import_adding_books">Adding %1$d books…</string>
-    <string name="import_progress">Importing %1$d of %2$d books…</string>
+    <string name="import_adding_books">Adding books: %1$d…</string>
+    <string name="import_progress">Importing books: %1$d of %2$d…</string>
     <string name="import_scanning_folders">Scanning folders…</string>
     <string name="import_folder_books_imported">Books imported from folders: %1$d…</string>
     <string name="cloud_contacting_drive">Contacting Google Drive…</string>
