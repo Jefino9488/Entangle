@@ -6,6 +6,7 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.Build
 import android.os.StatFs
+import androidx.core.content.edit
 import com.google.mediapipe.tasks.audio.texttospeech.SynthesisOptions
 import com.google.mediapipe.tasks.audio.texttospeech.TextToSpeech
 import com.google.mediapipe.tasks.audio.texttospeech.TextToSpeechOptions
@@ -309,12 +310,11 @@ internal class SharedPreferencesGpuProbeStore(
         key: String,
         record: GpuProbeRecord,
     ) {
-        prefs
-            .edit()
-            .putBoolean("${key}_ok", record.supported)
-            .putString("${key}_reason", record.reason)
-            .putLong("${key}_ts", record.checkedAtEpochMs)
-            .apply()
+        prefs.edit {
+            putBoolean("${key}_ok", record.supported)
+            putString("${key}_reason", record.reason)
+            putLong("${key}_ts", record.checkedAtEpochMs)
+        }
     }
 }
 

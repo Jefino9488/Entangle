@@ -3,6 +3,7 @@ package dev.entangle.app.telemetry
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
+import androidx.core.content.edit
 import dev.entangle.app.BuildConfig
 import java.util.UUID
 
@@ -45,11 +46,9 @@ class SharedPrefsTelemetryStorage(
         key: String,
         value: String?,
     ) {
-        prefs
-            .edit()
-            .apply {
-                if (value == null) remove(key) else putString(key, value)
-            }.apply()
+        prefs.edit {
+            if (value == null) remove(key) else putString(key, value)
+        }
     }
 
     override fun getBoolean(
@@ -61,7 +60,7 @@ class SharedPrefsTelemetryStorage(
         key: String,
         value: Boolean,
     ) {
-        prefs.edit().putBoolean(key, value).apply()
+        prefs.edit { putBoolean(key, value) }
     }
 
     override fun contains(key: String): Boolean = prefs.contains(key)
