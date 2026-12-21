@@ -26,6 +26,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -35,6 +36,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -160,6 +162,7 @@ private enum class Destination(
     Settings(R.string.nav_settings, { Icons.Filled.Settings }, { Icons.Outlined.Settings }),
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun EntangleApp(
     viewModel: EntangleViewModel,
@@ -290,7 +293,7 @@ fun EntangleApp(
             return@EntangleTheme
         }
         val hasPendingUpdate = state.appUpdate.availableRelease != null
-        val showFloatingNav = !rail && !reading && !research && !novelStreaming
+        val showFloatingNav = !rail && !reading && !research && !novelStreaming && !WindowInsets.isImeVisible
         val navBarInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val floatingNavClearance = if (showFloatingNav) navBarInset + 74.dp else 0.dp
         val systemBarCutoutInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)

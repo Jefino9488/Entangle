@@ -12,6 +12,8 @@
     <string name="chat_greeting">Hi %1$s, what’s on your mind?</string>
     <string name="chat_reader">reader</string>
     <string name="chat_thinking">Thinking…</string>
+    <string name="chat_no_answer">No answer from the model. Try tagging a book or switching models.</string>
+    <string name="chat_error_generic">Something went wrong. Check your connection or model selection.</string>
     <string name="chat_using_tool">Using %1$s…</string>
     <string name="chat_suggestion_connections">What connects my books?</string>
     <string name="chat_suggestion_explain">Explain a concept from the book I’m reading</string>

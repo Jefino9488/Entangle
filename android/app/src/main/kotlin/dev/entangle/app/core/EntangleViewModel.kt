@@ -2843,9 +2843,12 @@ class EntangleViewModel(
                         onToolActivity = { tool -> mutableState.update { it.copy(assistantActivity = tool) } },
                     )
                 val outcome = if (useModel) loop.run(trimmed, scope) else loop.evidenceOnly(trimmed, scope)
+                val answer =
+                    outcome.answer.trim().takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+                        ?: notice(R.string.chat_no_answer)
                 mutableState.update {
                     it.copy(
-                        assistantMessages = it.assistantMessages + ChatMessage("assistant", outcome.answer, citations = outcome.citations),
+                        assistantMessages = it.assistantMessages + ChatMessage("assistant", answer, citations = outcome.citations),
                         assistantThinking = false,
                         assistantActivity = null,
                     )
@@ -2855,7 +2858,9 @@ class EntangleViewModel(
             } catch (error: Exception) {
                 mutableState.update {
                     it.copy(
-                        assistantMessages = it.assistantMessages + ChatMessage("assistant", error.message.orEmpty()),
+                        assistantMessages =
+                            it.assistantMessages +
+                                ChatMessage("assistant", error.message?.takeIf(String::isNotBlank) ?: notice(R.string.chat_error_generic)),
                         assistantThinking = false,
                         error = error.message,
                     )

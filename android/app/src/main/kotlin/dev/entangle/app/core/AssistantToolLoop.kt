@@ -207,7 +207,9 @@ internal class AssistantToolLoop(
 
     private fun systemPrompt(scope: ToolScope): String =
         buildString {
-            append("Answer using only tool results. Cite passage ids like [book1:p:42]. ")
+            append("Answer using only tool results, directly and in at most six sentences. ")
+            append("Do not summarize an entire book; use the passages that address the question. ")
+            append("Cite each claim with a passage id like [book1:p:42]. ")
             append("Call a tool when you need evidence; never invent a passage id or book title. ")
             scope.currentBookTitle?.let { append("The reader has this book open: \"$it\". ") }
             if (scope.documentTitles.isNotEmpty()) {

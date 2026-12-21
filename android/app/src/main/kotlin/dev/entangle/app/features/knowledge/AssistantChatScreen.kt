@@ -7,11 +7,16 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -57,14 +62,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import dev.entangle.app.R
 import dev.entangle.app.core.AppState
@@ -76,7 +88,7 @@ import dev.entangle.app.ui.LocalEntangleBottomBarPadding
  * Simple chat surface: greeting and suggestions when empty, then a message thread with a
  * rounded composer. The hamburger holds library-wide actions and the gear switches models.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun AssistantChatScreen(
     state: AppState,
@@ -127,7 +139,13 @@ internal fun AssistantChatScreen(
     }
 
     val bottomBarClearance = LocalEntangleBottomBarPadding.current
-    Column(Modifier.fillMaxSize().padding(bottom = bottomBarClearance)) {
+    val imeVisible = WindowInsets.isImeVisible
+    Column(
+        Modifier
+            .fillMaxSize()
+            .imePadding()
+            .padding(bottom = if (imeVisible) 0.dp else bottomBarClearance),
+    ) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -140,9 +158,6 @@ internal fun AssistantChatScreen(
             )
             IconButton(onClick = { modelSheet = true }) {
                 Icon(Icons.Default.Settings, stringResource(R.string.chat_model_settings))
-            }
-            IconButton(onClick = viewModel::clearAssistantChat) {
-                Icon(Icons.Default.Refresh, stringResource(R.string.chat_new))
             }
         }
 
@@ -210,7 +225,7 @@ internal fun AssistantChatScreen(
                 label = {
                     Text(
                         if (aiReady) {
-                            stringResource(R.string.chat_mode_ai, modelName)
+                            stringResource(R.string.chat_mode_ai, modelName.substringBefore('(').trim().take(22))
                         } else {
                             stringResource(R.string.chat_mode_evidence)
                         },
@@ -544,21 +559,37 @@ private fun MessageRow(
                 },
             modifier = Modifier.fillMaxWidth(if (isUser) 0.86f else 1f),
         ) {
-            Text(
-                message.content,
-                style = MaterialTheme.typography.bodyLarge,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-            )
+            if (isUser) {
+                Text(
+                    message.content,
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                )
+            } else {
+                MarkdownText(
+                    message.content,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                )
+            }
         }
         if (message.citations.isNotEmpty()) {
-            Row(
-                Modifier.horizontalScroll(rememberScrollState()).padding(top = 4.dp),
+            FlowRow(
+                Modifier.padding(top = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                message.citations.forEach { snippet ->
+                message.citations.forEachIndexed { index, snippet ->
                     AssistChip(
                         onClick = { onCitation(snippet.passageId) },
-                        label = { Text(snippet.book, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        label = {
+                            Text(
+                                "${index + 1}. ${snippet.book.substringBeforeLast(
+                                    '.',
+                                ).take(18)} · p.${snippet.passageId.substringAfterLast(':')}",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
                     )
                 }
             }
@@ -590,5 +621,62 @@ private fun SuggestionRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+    }
+}
+
+@Composable
+private fun MarkdownText(
+    text: String,
+    modifier: Modifier = Modifier,
+) {
+    Text(
+        remember(text) { markdownToAnnotatedString(text) },
+        style = MaterialTheme.typography.bodyLarge,
+        modifier = modifier,
+    )
+}
+
+/** Minimal markdown: bold, inline code and dash bullets; everything else stays literal. */
+internal fun markdownToAnnotatedString(text: String): AnnotatedString =
+    buildAnnotatedString {
+        text.lines().forEachIndexed { index, line ->
+            if (index > 0) append('\n')
+            val trimmed = line.trimStart()
+            if (trimmed.startsWith("- ") || trimmed.startsWith("* ")) {
+                append("• ")
+                appendInline(trimmed.drop(2))
+            } else {
+                appendInline(line)
+            }
+        }
+    }
+
+private fun AnnotatedString.Builder.appendInline(text: String) {
+    val bold = SpanStyle(fontWeight = FontWeight.SemiBold)
+    val code = SpanStyle(fontFamily = FontFamily.Monospace, background = Color(0x22000000))
+    var index = 0
+    while (index < text.length) {
+        val boldStart = text.indexOf("**", index)
+        val codeStart = text.indexOf('`', index)
+        val next =
+            listOfNotNull(
+                boldStart.takeIf { it >= 0 }?.let { it to true },
+                codeStart.takeIf { it >= 0 }?.let { it to false },
+            ).minByOrNull { it.first }
+        if (next == null) {
+            append(text.substring(index))
+            return
+        }
+        append(text.substring(index, next.first))
+        val delimiter = if (next.second) "**" else "`"
+        val end = text.indexOf(delimiter, next.first + delimiter.length)
+        if (end < 0) {
+            append(text.substring(next.first))
+            return
+        }
+        withStyle(if (next.second) bold else code) {
+            append(text.substring(next.first + delimiter.length, end))
+        }
+        index = end + delimiter.length
     }
 }
