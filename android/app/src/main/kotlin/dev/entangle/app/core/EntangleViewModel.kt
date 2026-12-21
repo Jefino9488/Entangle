@@ -403,7 +403,7 @@ class EntangleViewModel(
                 EntangleTelemetry.clientOrNull()?.onReaderPageLoaded(
                     readerRole = "primary",
                     documentId = document.id,
-                    sourceType = sourceTypeForDocument(document),
+                    sourceType = LibraryMetadataPolicy.sourceType(document),
                     pageIndex = document.pageIndex,
                     durationMs = elapsedMs,
                     renderedPdf = rendered,
@@ -413,7 +413,7 @@ class EntangleViewModel(
                 EntangleTelemetry.clientOrNull()?.onReaderPageFailed(
                     readerRole = "primary",
                     documentId = document.id,
-                    sourceType = sourceTypeForDocument(document),
+                    sourceType = LibraryMetadataPolicy.sourceType(document),
                     pageIndex = document.pageIndex,
                     failureCategory = classifyExceptionFailure(error),
                     durationMs = elapsedMs,
@@ -1091,9 +1091,6 @@ class EntangleViewModel(
         val categories = mutableState.value.categories
         return categories.find { it.id == doc.categoryId }?.name ?: "Uncategorized"
     }
-
-    private fun sourceTypeForDocument(document: LibraryDocument): String =
-        if (document.sourceProvider == "google_drive" || document.isAvailableRemotely) "google_drive" else "local"
 
     fun createCategory(name: String) {
         if (mutableState.value.categories.any { it.name.equals(name.trim(), ignoreCase = true) }) {
@@ -2100,7 +2097,7 @@ class EntangleViewModel(
         }
         loadPreview(document)
         val telemetry = EntangleTelemetry.clientOrNull()
-        val sourceType = sourceTypeForDocument(document)
+        val sourceType = LibraryMetadataPolicy.sourceType(document)
         if (previousDoc != null && previousDoc.id != document.id) {
             telemetry?.onReaderSwitched("primary", "primary", document.id, sourceType)
         }
@@ -2136,7 +2133,7 @@ class EntangleViewModel(
         toMode: String,
         document: LibraryDocument,
     ) {
-        EntangleTelemetry.clientOrNull()?.onReaderSwitched(fromMode, toMode, document.id, sourceTypeForDocument(document))
+        EntangleTelemetry.clientOrNull()?.onReaderSwitched(fromMode, toMode, document.id, LibraryMetadataPolicy.sourceType(document))
     }
 
     private suspend fun loadReaderData(
@@ -2411,7 +2408,7 @@ class EntangleViewModel(
         failureCategory: String? = null,
     ) {
         val telemetry = EntangleTelemetry.clientOrNull() ?: return
-        val sourceType = document?.let(::sourceTypeForDocument) ?: "local"
+        val sourceType = document?.let(LibraryMetadataPolicy::sourceType) ?: "local"
         val attribution = bottomReaderSession.attribution
         val reqId = attribution?.requestId.orEmpty()
         val connId = attribution?.connectionId
