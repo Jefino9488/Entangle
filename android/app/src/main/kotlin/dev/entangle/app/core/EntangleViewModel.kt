@@ -2387,20 +2387,11 @@ class EntangleViewModel(
         snapshot: BottomReaderSnapshot? = null,
     ) {
         val reader =
-            BottomReaderState(
-                document = null,
-                passages = listOf(passage),
-                currentIndex = snapshot?.index ?: passage.ordinal,
-                detent =
-                    snapshot
-                        ?.detent
-                        ?.let { name -> BottomReaderDetent.entries.firstOrNull { it.name == name } }
-                        ?: BottomReaderDetent.HALF,
-                loading = true,
+            BottomReaderFactory.create(
+                passage = passage,
                 returnPanel = returnPanel,
-                openedPassage = passage,
-                pdfPageIndex = snapshot?.page ?: ((passage.pageNumber ?: 1) - 1).coerceAtLeast(0),
-                sessionId = snapshot?.sessionId ?: UUID.randomUUID().toString(),
+                snapshot = snapshot,
+                newSessionId = { UUID.randomUUID().toString() },
             )
         mutableState.update { it.copy(referencePanel = null, wordLookup = null, bottomReader = reader) }
         saveBottomReader()
