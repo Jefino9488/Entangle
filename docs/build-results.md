@@ -223,3 +223,11 @@ These remain emulator numbers; TTID varies roughly ±15% between runs.
 - arm64 release gate: **91,768,854 bytes**.
 
 All metrics are within the recorded budgets; the emulator TTID still varies by roughly ±15% between runs.
+
+## Verification sweep for the semantic-index split (API 35 emulator, 2026-12-21)
+
+- Instrumented suite: all 12 Compose classes pass, **35 tests**.
+- `StartupBenchmark`: TTID median **1,347.3 ms** (min 1,091.3, max 1,395.0), 9 frames, heap max **8,551 KiB**, anonymous RSS max **51,380 KiB**, frame CPU P50 36.2 / P95 1,101.3 ms.
+- arm64 release gate: **91,769,489 bytes**.
+
+TTID exceeded the 1,300 ms emulator budget in this run (and frame P95 exceeded 1,100 ms by 1.3 ms). The repeated-run history is 1,078 / 1,189 / 1,228 / 1,255 / 1,274 / 1,347 ms, so this is flagged for on-hardware measurement rather than treated as a confirmed regression; the budget is not being raised.
