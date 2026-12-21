@@ -7,6 +7,7 @@ import dev.entangle.app.domain.LibraryDocument
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** Page rendering needed by [PagePreviewController]. */
@@ -39,8 +40,10 @@ internal class PagePreviewController(
     private val onPageFailed: (LibraryDocument, Throwable, Double) -> Unit,
     private val onPdfBoundsReady: (LibraryDocument) -> Unit,
     private val fallbackError: () -> String,
+    private val pageDirection: () -> Int,
 ) {
     private var job: Job? = null
+    private var prefetchJob: Job? = null
 
     fun neighbors(
         documentId: String,
@@ -63,6 +66,53 @@ internal class PagePreviewController(
     fun cancel() {
         job?.cancel()
         job = null
+        cancelPrefetch()
+    }
+
+    fun cancelPrefetch() {
+        prefetchJob?.cancel()
+        prefetchJob = null
+    }
+
+    /** Reads ahead in the current page direction after a short delay. */
+    fun prefetch(
+        document: LibraryDocument,
+        pageCount: Int,
+    ) {
+        if (document.mediaType != "application/pdf" || pageCount <= 1) return
+        val canReadRemote = document.isAvailableRemotely && state().cloudSettings.remotePdfStreamingEnabled
+        if (!document.cachedLocally && !canReadRemote) return
+        val center = document.pageIndex
+        val targets =
+            PageWindowPolicy
+                .prefetchTargets(center, pageDirection(), pageCount, document.cachedLocally)
+                .filterNot { cache[document.id to it]?.bitmap != null }
+        if (targets.isEmpty()) return
+        prefetchJob?.cancel()
+        prefetchJob =
+            scope.launch {
+                delay(PageWindowPolicy.PREFETCH_DELAY_MS)
+                for (targetPage in targets) {
+                    val active = state().selectedDocument
+                    if (active?.id != document.id || active.pageIndex != center) break
+                    if (cache[document.id to targetPage]?.bitmap != null) continue
+                    val prefetched =
+                        try {
+                            source.load(active.copy(pageIndex = targetPage), targetPage, targetWidth = 1500, allowDownload = false) {}
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            break
+                        }
+                    val stillHere = state().selectedDocument
+                    if (stillHere?.id != document.id || stillHere.pageIndex != center) break
+                    if (prefetched.bitmap != null) {
+                        cache[document.id to targetPage] = prefetched
+                        trim(document.id, center)
+                        update { it.copy(windowNeighbors = neighbors(document.id, center)) }
+                    }
+                }
+            }
     }
 
     fun load(document: LibraryDocument) {
@@ -85,6 +135,7 @@ internal class PagePreviewController(
                     )
                 }
                 onPdfBoundsReady(document)
+                prefetch(document, cached.pageCount)
                 return
             }
         }
@@ -122,6 +173,7 @@ internal class PagePreviewController(
                             )
                         }
                         onPdfBoundsReady(document)
+                        prefetch(document, preview.pageCount)
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled

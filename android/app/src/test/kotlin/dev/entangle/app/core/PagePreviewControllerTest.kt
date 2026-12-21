@@ -40,6 +40,7 @@ class PagePreviewControllerTest {
                 onPageFailed = { document, error, _ -> failed += document to error },
                 onPdfBoundsReady = { boundsReady += it },
                 fallbackError = { "fallback" },
+                pageDirection = { 1 },
             )
     }
 

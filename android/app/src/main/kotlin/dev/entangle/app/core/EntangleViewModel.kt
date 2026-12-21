@@ -93,7 +93,6 @@ import dev.entangle.app.tts.TtsSettingsPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -235,7 +234,6 @@ class EntangleViewModel(
             ),
         )
     val state = mutableState.asStateFlow()
-    private val windowPrefetchJob = JobOwner(viewModelScope)
     private val boundsJob = JobOwner(viewModelScope)
     private val referenceJob = JobOwner(viewModelScope)
     private val referencePanelController =
@@ -390,6 +388,7 @@ class EntangleViewModel(
             },
             onPdfBoundsReady = ::schedulePdfBoundsIfReady,
             fallbackError = { notice(R.string.reader_open_pdf_failed) },
+            pageDirection = { primaryPageDirection },
         )
     private val openRouterJob = JobOwner(viewModelScope)
     private val appUpdateChecker =
@@ -2039,7 +2038,7 @@ class EntangleViewModel(
         conceptJob.cancel()
         linksJob.cancel()
         boundsJob.cancel()
-        windowPrefetchJob.cancel()
+        pagePreviewController.cancelPrefetch()
         cachedBoundsKey = null
         primaryPageDirection = 1
         slidingPageCache.removeWhere { it.first != document.id }
@@ -2303,7 +2302,7 @@ class EntangleViewModel(
     ) {
         referenceJob.cancel()
         wordLookupSession.cancel()
-        windowPrefetchJob.cancel()
+        pagePreviewController.cancelPrefetch()
         recordBottomReaderClosed()
         bottomReaderOpenedAtMs = SystemClock.elapsedRealtime()
         val sourcePassage = returnPanel?.sourcePassage
@@ -2896,56 +2895,9 @@ class EntangleViewModel(
         pagePreviewController.load(document)
     }
 
-    private fun startSlidingWindowPrefetch(
-        document: LibraryDocument,
-        pageCount: Int,
-    ) {
-        if (document.mediaType != "application/pdf" || pageCount <= 1) return
-        val canReadRemote = document.isAvailableRemotely && mutableState.value.cloudSettings.remotePdfStreamingEnabled
-        if (!document.cachedLocally && !canReadRemote) return
-        val center = document.pageIndex
-        val direction = primaryPageDirection
-        val targets =
-            PageWindowPolicy
-                .prefetchTargets(center, direction, pageCount, document.cachedLocally)
-                .filterNot { slidingPageCache[document.id to it]?.bitmap != null }
-        if (targets.isEmpty()) return
-        windowPrefetchJob.cancel()
-        windowPrefetchJob.launch {
-            delay(PageWindowPolicy.PREFETCH_DELAY_MS)
-            for (targetPage in targets) {
-                val active = mutableState.value.selectedDocument
-                if (active?.id != document.id || active.pageIndex != center) break
-                if (slidingPageCache[document.id to targetPage]?.bitmap != null) continue
-                val prefetched =
-                    try {
-                        repository.loadCloudPreviewWithFallback(
-                            document = active.copy(pageIndex = targetPage),
-                            pageIndex = targetPage,
-                            targetWidth = 1500,
-                            allowDownload = false,
-                        )
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        break
-                    }
-                val stillHere = mutableState.value.selectedDocument
-                if (stillHere?.id != document.id || stillHere.pageIndex != center) break
-                if (prefetched.bitmap != null) {
-                    slidingPageCache[document.id to targetPage] = prefetched
-                    trimSlidingCache(document.id, center)
-                    mutableState.update {
-                        it.copy(windowNeighbors = neighborsFor(document.id, center))
-                    }
-                }
-            }
-        }
-    }
-
     fun releasePreview() {
         pagePreviewController.cancel()
-        windowPrefetchJob.cancel()
+        pagePreviewController.cancelPrefetch()
         boundsJob.cancel()
         cachedBoundsKey = null
         slidingPageCache.clear()
