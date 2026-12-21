@@ -1561,24 +1561,29 @@ class EntangleViewModel(
         val sourcePassage = panel.sourcePassage ?: return
         val selection = ReferenceSelection.from(panel, target) ?: return
         val targetRef = selection.reference
-        val rank = selection.rank
-        val connId = selection.connectionId ?: return
-        val stmtId = selection.statementId ?: return
-        val voteStr = if (vote == ConnectionFeedback.HELPFUL) "up" else "down"
-        val reqId = panel.retrievalRequestId.ifBlank { activeInteractionId.orEmpty() }
+        val payload =
+            ConnectionFeedbackPayload
+                .from(
+                    panel = panel,
+                    selection = selection,
+                    sourcePassage = sourcePassage,
+                    feedback = vote,
+                    interactionId = panel.retrievalRequestId.ifBlank { activeInteractionId.orEmpty() },
+                    categoryOf = ::categoryLabelForDocument,
+                ).copy(feedbackReason = reason)
         EntangleTelemetry.clientOrNull()?.onConnectionFeedbackAction(
-            retrievalRequestId = reqId,
-            connectionId = connId,
-            statementId = stmtId,
-            vote = voteStr,
-            feedbackReason = reason,
-            channel = targetRef.discoveryChannel,
-            rank = rank,
-            retrievalMode = panel.retrievalMode,
-            sourceDocumentId = sourcePassage.documentId,
-            targetDocumentId = targetRef.location.documentId,
-            sourceCategory = categoryLabelForDocument(sourcePassage.documentId),
-            targetCategory = categoryLabelForDocument(targetRef.location.documentId),
+            retrievalRequestId = payload.retrievalRequestId,
+            connectionId = payload.connectionId,
+            statementId = payload.statementId,
+            vote = payload.vote,
+            feedbackReason = payload.feedbackReason,
+            channel = payload.channel,
+            rank = payload.rank,
+            retrievalMode = payload.retrievalMode,
+            sourceDocumentId = payload.sourceDocumentId,
+            targetDocumentId = payload.targetDocumentId,
+            sourceCategory = payload.sourceCategory,
+            targetCategory = payload.targetCategory,
         )
         mutableState.update { state ->
             state.copy(
@@ -1602,10 +1607,18 @@ class EntangleViewModel(
         val selection = ReferenceSelection.from(panel, target) ?: return
         val targetRef = selection.reference
         val interactionIdSnapshot = panel.retrievalRequestId.ifBlank { activeInteractionId.orEmpty() }
-        val rank = selection.rank
-        val connId = selection.connectionId ?: return
-        val stmtId = selection.statementId ?: return
         val pair = setOf(source, target)
+        val payload =
+            ConnectionFeedbackPayload.from(
+                panel = panel,
+                selection = selection,
+                sourcePassage = sourcePassageObj,
+                feedback = feedback,
+                interactionId = interactionIdSnapshot,
+                categoryOf = ::categoryLabelForDocument,
+                previousFeedback = targetRef.feedback,
+                previousReason = targetRef.feedbackReason,
+            )
         if (!feedbackWrites.add(pair)) return
         mutableState.update {
             it.copy(referencePanel = panel.copy(feedbackSaving = panel.feedbackSaving + target, feedbackNotice = null))
@@ -1614,25 +1627,19 @@ class EntangleViewModel(
             try {
                 connectionMutex.withLock {
                     passageConnections.setConnectionFeedback(source, target, feedback)
-                    val voteStr =
-                        when (feedback) {
-                            ConnectionFeedback.HELPFUL -> "up"
-                            ConnectionFeedback.UNHELPFUL -> "down"
-                            null -> null
-                        }
                     EntangleTelemetry.clientOrNull()?.onConnectionFeedbackAction(
-                        retrievalRequestId = interactionIdSnapshot,
-                        connectionId = connId,
-                        statementId = stmtId,
-                        vote = voteStr,
-                        feedbackReason = if (feedback == targetRef.feedback) targetRef.feedbackReason else null,
-                        channel = targetRef.discoveryChannel,
-                        rank = rank,
-                        retrievalMode = panel.retrievalMode,
-                        sourceDocumentId = sourcePassageObj.documentId,
-                        targetDocumentId = targetRef.location.documentId,
-                        sourceCategory = categoryLabelForDocument(sourcePassageObj.documentId),
-                        targetCategory = categoryLabelForDocument(targetRef.location.documentId),
+                        retrievalRequestId = payload.retrievalRequestId,
+                        connectionId = payload.connectionId,
+                        statementId = payload.statementId,
+                        vote = payload.vote,
+                        feedbackReason = payload.feedbackReason,
+                        channel = payload.channel,
+                        rank = payload.rank,
+                        retrievalMode = payload.retrievalMode,
+                        sourceDocumentId = payload.sourceDocumentId,
+                        targetDocumentId = payload.targetDocumentId,
+                        sourceCategory = payload.sourceCategory,
+                        targetCategory = payload.targetCategory,
                     )
                     if (feedback != null) {
                         profileStatsStore.recordFeedbackSubmitted()
