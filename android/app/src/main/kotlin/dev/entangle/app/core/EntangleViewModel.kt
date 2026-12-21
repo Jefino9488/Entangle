@@ -365,7 +365,49 @@ class EntangleViewModel(
             },
         )
     private var appUpdateDownloadJob: Job? = null
-    private var bottomReaderJob: Job? = null
+    private val bottomReaderLoader =
+        BottomReaderContentLoader(
+            scope = viewModelScope,
+            source =
+                object : BottomReaderContentSource {
+                    override suspend fun findDocument(documentId: String) = repository.findDocument(documentId)
+
+                    override suspend fun indexedPdfPageCount(documentId: String) = repository.indexedPdfPageCount(documentId)
+
+                    override suspend fun passages(
+                        documentId: String,
+                        pageNumber: Int,
+                    ) = repository.passages(documentId, pageNumber)
+
+                    override suspend fun passageRange(
+                        documentId: String,
+                        start: Int,
+                        count: Int,
+                    ) = repository.passageRange(documentId, start, count)
+                },
+            now = { SystemClock.elapsedRealtime() },
+            classifyError = ::classifyExceptionCategory,
+            onLoaded = { load ->
+                emitBottomReaderOutcome(
+                    load.anchor,
+                    load.document,
+                    load.success,
+                    load.durationMs,
+                    load.pageNumber,
+                    load.failureCategory,
+                )
+                updateBottomReader(load.sessionId) {
+                    it.copy(
+                        document = load.document ?: it.document,
+                        passages = if (load.success) load.passages else it.passages,
+                        currentIndex = load.currentIndex,
+                        loading = false,
+                        error = load.errorRes?.let(::notice),
+                        indexedPdfPageCount = load.indexedPdfPageCount,
+                    )
+                }
+            },
+        )
     private var primaryPageDirection = 1
     private val positionMutex = Mutex()
     private val connectionMutex = Mutex()
@@ -2330,68 +2372,8 @@ class EntangleViewModel(
     }
 
     private fun loadBottomReaderContent(reader: BottomReaderState) {
-        val anchor = reader.openedPassage ?: return
-        bottomReaderJob?.cancel()
-        bottomReaderJob =
-            viewModelScope.launch {
-                val loadStartMs = SystemClock.elapsedRealtime()
-                try {
-                    val document = reader.document ?: repository.findDocument(anchor.documentId)
-                    if (document == null) {
-                        val elapsed = (SystemClock.elapsedRealtime() - loadStartMs).toDouble()
-                        emitBottomReaderOutcome(anchor, null, success = false, durationMs = elapsed, failureCategory = "document_missing")
-                        updateBottomReader(reader.sessionId) {
-                            it.copy(loading = false, error = notice(R.string.book_missing))
-                        }
-                        return@launch
-                    }
-                    val pageCount = if (document.isPdf) repository.indexedPdfPageCount(document.id) else 0
-                    val passages =
-                        if (document.isPdf) {
-                            repository.passages(document.id, reader.pdfPageIndex + 1)
-                        } else {
-                            val start = ((reader.currentIndex / 16) - 1).coerceAtLeast(0) * 16
-                            repository.passageRange(document.id, start, 48)
-                        }.filter { it.editionId == anchor.editionId }
-                    val first = if (document.isPdf) passages.indexOfFirst { it.id == anchor.id }.coerceAtLeast(0) else reader.currentIndex
-                    val elapsed = (SystemClock.elapsedRealtime() - loadStartMs).toDouble()
-                    emitBottomReaderOutcome(
-                        anchor,
-                        document,
-                        success = true,
-                        durationMs = elapsed,
-                        pageNumber = passagePageNumber(anchor, reader.pdfPageIndex),
-                    )
-                    updateBottomReader(reader.sessionId) {
-                        it.copy(
-                            document = document,
-                            passages = if (passages.isEmpty() && anchor.pageNumber == reader.pdfPageIndex + 1) listOf(anchor) else passages,
-                            currentIndex = if (document.isPdf) first else it.currentIndex,
-                            loading = false,
-                            error = null,
-                            indexedPdfPageCount = pageCount,
-                        )
-                    }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (err: Exception) {
-                    val elapsed = (SystemClock.elapsedRealtime() - loadStartMs).toDouble()
-                    emitBottomReaderOutcome(
-                        anchor,
-                        reader.document,
-                        success = false,
-                        durationMs = elapsed,
-                        failureCategory = classifyExceptionCategory(err),
-                    )
-                    updateBottomReader(reader.sessionId) { it.copy(loading = false, error = notice(R.string.book_text_load_failed)) }
-                }
-            }
+        bottomReaderLoader.load(reader)
     }
-
-    private fun passagePageNumber(
-        anchor: SourcePassage,
-        pdfPageIndex: Int,
-    ): Int = anchor.pageNumber ?: (pdfPageIndex + 1)
 
     private fun emitBottomReaderOutcome(
         anchor: SourcePassage,
@@ -2515,7 +2497,7 @@ class EntangleViewModel(
     fun closeBottomReader() {
         readingClock.flush()
         recordBottomReaderClosed()
-        bottomReaderJob?.cancel()
+        bottomReaderLoader.cancel()
         mutableState.update { it.copy(bottomReader = null) }
         saveBottomReader()
         readingClock.sync()
