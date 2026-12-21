@@ -155,7 +155,7 @@ Run on 2026-12-21 with JDK 17 and Rust 1.96.1:
 | `./gradlew :app:compileDebugAndroidTestKotlin` | pass |
 | `./gradlew :app:compileDebugAndroidTestKotlin :app:checkReleaseApkSize -PrustAbis=arm64-v8a` | pass: androidTest sources compile; arm64 release APK 91,729,686 bytes (< 100 MB) |
 | `python3 -m unittest discover -s docs/benchmarks` | pass |
-| Instrumented `HomeAndReaderUiTest` | **blocked**, not failed: the connected Gradle run started 3 tests and was terminated at 0/3; a direct `am instrument` run reported `Process crashed` after the phone's user swiped the app out of recents (`ProcessSceneCleaner: SwipeUpClean: kill procName=dev.entangle.app`); a retry hung because the device was asleep with the keyguard showing (`mWakefulness=Asleep`, `isKeyguardShowing=true`) and the shell cannot inject input (`SecurityException: INJECT_EVENTS`). The device must be unlocked by its owner to rerun. |
+| Instrumented tests (API 37 arm64 phone) | **partly blocked**: `WordDictionaryTest` passes on device (`OK (1 test)`, 0.412 s), proving the runner and native stack work. Compose UI tests hang: `ActivityScenario` launches `androidx.activity.ComponentActivity` from the app uid with `result code=102`, the activity never resumes, and the test times out; the identical intent launched from the shell (`am start -W ... -f 0x10008000`) resumes normally. This is a MIUI background-activity restriction, not a code failure. Needs the owner to allow the app to start activities (or disable MIUI optimisation), or an emulator. |
 
 Remaining lint warnings are dominated by `UseKtx` (42) and dependency-version
 notices (13); the rest are `ModifierParameter` (5), `EnqueueWork` (2, a false
@@ -175,7 +175,4 @@ positive: the continuation is enqueued through `.fold(...).enqueue()`),
 - **Blockers:** no benchmark library or exported candidate set is available, so
   retrieval relevance cannot be re-evaluated; macrobenchmark and thermal/memory
   profiling need a benchmark harness; multi-window UI checks need an emulator
-  matrix. The only attached phone was left asleep with a keyguard, and the shell
-  cannot inject input (`INJECT_EVENTS` is restricted), so the instrumented UI run
-  must be rerun after its owner unlocks it (API 28 coverage also still needs an
-  emulator).
+  matrix. On the attached phone, non-Compose instrumented tests pass, but Compose UI tests cannot launch their host activity because of a MIUI background-activity restriction (`result code=102` from the app uid, while the same intent from the shell resumes). The owner must allow the app to start activities or provide an emulator; API 28 coverage also needs an emulator.
