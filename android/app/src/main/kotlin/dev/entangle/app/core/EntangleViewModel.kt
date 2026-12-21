@@ -136,6 +136,8 @@ data class AppState(
     val librarySearchResults: List<SourcePassage> = emptyList(),
     val assistantAnswer: AssistantAnswer? = null,
     val assistantLoading: Boolean = false,
+    val assistantMessages: List<ChatMessage> = emptyList(),
+    val assistantThinking: Boolean = false,
     val model: LocalModelInfo? = null,
     val modelImporting: Boolean = false,
     val categories: List<LibraryCategory> = emptyList(),
@@ -350,6 +352,22 @@ class EntangleViewModel(
             setError = { message -> mutableState.update { it.copy(semanticActionError = message) } },
             refreshProgress = { refreshSemanticProgress() },
             failureFallback = { notice(R.string.semantic_action_failed) },
+        )
+    private val libraryToolbox =
+        RustLibraryToolbox(
+            object : LibraryEvidenceSource {
+                override suspend fun search(
+                    query: String,
+                    documentId: String?,
+                ) = repository.search(query, documentId)
+
+                override suspend fun readWindow(passageId: String) = repository.readingWindow(passageId)
+
+                override suspend fun connections(
+                    passageId: String,
+                    otherBooksOnly: Boolean,
+                ) = repository.groupedPassageRelations(passageId, otherBooksOnly, 8)
+            },
         )
     private val searchController =
         LibrarySearchController(
@@ -2791,6 +2809,50 @@ class EntangleViewModel(
     ) {
         assistantAnswerController.ask(question, useModel, documentIds)
     }
+
+    fun sendAssistantMessage(
+        question: String,
+        documentId: String? = mutableState.value.selectedDocument?.id,
+    ) {
+        val trimmed = question.trim()
+        if (trimmed.isEmpty() || mutableState.value.assistantThinking) return
+        mutableState.update {
+            it.copy(assistantMessages = it.assistantMessages + ChatMessage("user", trimmed), assistantThinking = true, error = null)
+        }
+        assistantJob.launch {
+            try {
+                val scope = ToolScope(currentDocumentId = documentId)
+                val useModel =
+                    mutableState.value.openRouter.enabled &&
+                        mutableState.value.openRouter.hasKey &&
+                        mutableState.value.readingSettings.aiOptInEnabled
+                val loop =
+                    AssistantToolLoop(
+                        model = { messages, tools, allowTools -> openRouterConnector.chatWithTools(messages, tools, allowTools) },
+                        toolbox = libraryToolbox,
+                        parseArguments = JsonToolArguments::parse,
+                    )
+                val outcome = if (useModel) loop.run(trimmed, scope) else loop.evidenceOnly(trimmed, scope)
+                mutableState.update {
+                    it.copy(assistantMessages = it.assistantMessages + ChatMessage("assistant", outcome.answer), assistantThinking = false)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                mutableState.update {
+                    it.copy(
+                        assistantMessages = it.assistantMessages + ChatMessage("assistant", error.message.orEmpty()),
+                        assistantThinking = false,
+                        error = error.message,
+                    )
+                }
+            } finally {
+                mutableState.update { it.copy(assistantThinking = false) }
+            }
+        }
+    }
+
+    fun clearAssistantChat() = mutableState.update { it.copy(assistantMessages = emptyList()) }
 
     fun cancelAnswer() {
         if (!assistantJob.isActive) return

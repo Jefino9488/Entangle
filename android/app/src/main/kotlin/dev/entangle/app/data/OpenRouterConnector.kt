@@ -235,6 +235,24 @@ class OpenRouterConnector(
         return models
     }
 
+    /** Assistant chat with optional tool calling; returns tool calls or final prose. */
+    suspend fun chatWithTools(
+        messages: List<dev.entangle.app.core.ChatMessage>,
+        tools: List<dev.entangle.app.core.ToolSpec>,
+        allowTools: Boolean,
+    ): dev.entangle.app.core.ToolStep {
+        val key = withContext(Dispatchers.IO) { preferences.key() } ?: error("Add your API key in Settings first.")
+        val body = OpenRouterProtocol.chatRequest(messages, tools, toolModelId(), allowTools)
+        return OpenRouterProtocol.parseToolStep(transport.request("chat/completions", body, key))
+    }
+
+    private fun toolModelId(): String {
+        val settings = preferences.settings()
+        if (settings.modelId.isNotBlank()) return settings.modelId
+        return preferences.models().firstOrNull { it.free && "tools" in it.supportedParameters }?.id
+            ?: "openrouter/free"
+    }
+
     suspend fun testConnection() {
         val key = withContext(Dispatchers.IO) { preferences.key() } ?: error("Add your API key in Settings first.")
         JSONObject(transport.request("key", apiKey = key)).getJSONObject("data")

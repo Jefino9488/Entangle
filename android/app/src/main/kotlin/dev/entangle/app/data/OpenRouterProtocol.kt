@@ -1,5 +1,9 @@
 package dev.entangle.app.data
 
+import dev.entangle.app.core.ChatMessage
+import dev.entangle.app.core.ToolCall
+import dev.entangle.app.core.ToolSpec
+import dev.entangle.app.core.ToolStep
 import dev.entangle.app.domain.CitationEvidence
 import dev.entangle.app.domain.ContextualReference
 import dev.entangle.app.domain.OpenRouterModel
@@ -334,4 +338,89 @@ object OpenRouterProtocol {
             origin,
         )
     }
+
+    /** Request body for the assistant chat, optionally advertising tools. */
+    fun chatRequest(
+        messages: List<ChatMessage>,
+        tools: List<ToolSpec>,
+        modelId: String,
+        allowTools: Boolean,
+    ): JSONObject {
+        val encoded = JSONArray()
+        for (message in messages) {
+            val row = JSONObject().put("role", message.role)
+            when {
+                message.toolCalls.isNotEmpty() -> {
+                    row.put("content", JSONObject.NULL)
+                    row.put(
+                        "tool_calls",
+                        JSONArray(
+                            message.toolCalls.map { call ->
+                                JSONObject()
+                                    .put("id", call.id)
+                                    .put("type", "function")
+                                    .put("function", JSONObject().put("name", call.name).put("arguments", call.arguments))
+                            },
+                        ),
+                    )
+                }
+                message.role == "tool" -> {
+                    row.put("tool_call_id", message.toolCallId ?: "")
+                    row.put("content", message.content)
+                }
+                else -> row.put("content", message.content)
+            }
+            encoded.put(row)
+        }
+        return JSONObject()
+            .put("model", modelId)
+            .put("messages", encoded)
+            .put("max_tokens", MAX_CHAT_TOKENS)
+            .apply {
+                if (allowTools && tools.isNotEmpty()) {
+                    put(
+                        "tools",
+                        JSONArray(
+                            tools.map { tool ->
+                                JSONObject()
+                                    .put("type", "function")
+                                    .put(
+                                        "function",
+                                        JSONObject()
+                                            .put("name", tool.name)
+                                            .put("description", tool.description)
+                                            .put("parameters", JSONObject(tool.parametersJson)),
+                                    )
+                            },
+                        ),
+                    )
+                }
+            }
+    }
+
+    /** Maps a chat completion to tool calls or final prose. */
+    fun parseToolStep(json: String): ToolStep {
+        val message =
+            JSONObject(json)
+                .getJSONArray("choices")
+                .getJSONObject(0)
+                .getJSONObject("message")
+        val calls = message.optJSONArray("tool_calls")
+        if (calls != null && calls.length() > 0) {
+            return ToolStep.Calls(
+                (0 until calls.length()).map { index ->
+                    val call = calls.getJSONObject(index)
+                    val function = call.getJSONObject("function")
+                    ToolCall(
+                        id = call.optString("id", "call-$index"),
+                        name = function.getString("name"),
+                        arguments = function.optString("arguments", "{}"),
+                    )
+                },
+            )
+        }
+        return ToolStep.Final(message.optString("content", ""))
+    }
+
+    private const val MAX_CHAT_TOKENS = 512
 }

@@ -3,6 +3,7 @@ package dev.entangle.app.core
 import dev.entangle.app.domain.ContextualReference
 import dev.entangle.app.domain.GroupedReferences
 import dev.entangle.app.domain.SourcePassage
+import org.json.JSONObject
 
 /** Library reads the assistant tools need; the ViewModel adapts the Rust-backed repository. */
 internal interface LibraryEvidenceSource {
@@ -122,6 +123,17 @@ internal class RustLibraryToolbox(
         private const val MAX_RESULTS = 6
         private const val EXCERPT_CHARS = 320
     }
+}
+
+/** Parses the model's flat JSON arguments; nested values are stringified. */
+internal object JsonToolArguments {
+    fun parse(raw: String): Map<String, String> =
+        runCatching {
+            val json = JSONObject(raw)
+            buildMap {
+                for (key in json.keys()) put(key, json.optString(key))
+            }
+        }.getOrDefault(emptyMap())
 }
 
 internal object JsonText {

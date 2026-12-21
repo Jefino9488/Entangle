@@ -1,13 +1,13 @@
 package dev.entangle.app.core
 
 /** A tool the model may call, described with a JSON-schema parameter object. */
-internal data class ToolSpec(
+data class ToolSpec(
     val name: String,
     val description: String,
     val parametersJson: String,
 )
 
-internal data class ToolCall(
+data class ToolCall(
     val id: String,
     val name: String,
     val arguments: String,
@@ -31,14 +31,14 @@ internal data class ToolResult(
     }
 }
 
-internal data class ChatMessage(
+data class ChatMessage(
     val role: String,
     val content: String = "",
     val toolCallId: String? = null,
     val toolCalls: List<ToolCall> = emptyList(),
 )
 
-internal sealed interface ToolStep {
+sealed interface ToolStep {
     data class Calls(
         val calls: List<ToolCall>,
     ) : ToolStep

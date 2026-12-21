@@ -51,11 +51,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Send
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -103,6 +101,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
@@ -126,6 +125,7 @@ import dev.entangle.app.domain.LibraryDocument
 import dev.entangle.app.domain.SourcePassage
 import dev.entangle.app.features.discover.DiscoverScreen
 import dev.entangle.app.features.discover.DiscoverViewModel
+import dev.entangle.app.features.knowledge.AssistantChatScreen
 import dev.entangle.app.features.knowledge.AssistantScreen
 import dev.entangle.app.features.knowledge.KnowledgeScreen
 import dev.entangle.app.features.onboarding.OnboardingScreen
@@ -152,7 +152,11 @@ private enum class Destination(
 ) {
     Library(R.string.nav_library, { Icons.Filled.Home }, { Icons.Outlined.Home }),
     Discover(R.string.nav_discover, { Icons.Filled.Search }, { Icons.Outlined.Search }),
-    Ask(R.string.nav_ask, { Icons.Filled.Send }, { Icons.Outlined.Send }),
+    Ask(
+        R.string.nav_ask,
+        { ImageVector.vectorResource(R.drawable.ic_ask) },
+        { ImageVector.vectorResource(R.drawable.ic_ask) },
+    ),
     Settings(R.string.nav_settings, { Icons.Filled.Settings }, { Icons.Outlined.Settings }),
 }
 
@@ -435,11 +439,10 @@ fun EntangleApp(
                                     }
                                     if (Destination.Ask in visitedTabs) {
                                         KeepAliveTabPane(active = selectedTab == Destination.Ask) {
-                                            AssistantScreen(
+                                            AssistantChatScreen(
                                                 state = state,
                                                 viewModel = viewModel,
                                                 onBack = { navigate(Destination.Library) },
-                                                onRead = readSource,
                                             )
                                         }
                                     }

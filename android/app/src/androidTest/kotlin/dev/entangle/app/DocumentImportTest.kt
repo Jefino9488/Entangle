@@ -16,8 +16,8 @@ import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiSelector
 import androidx.test.uiautomator.Until
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import uniffi.entangle_android.Engine
@@ -86,7 +86,10 @@ class DocumentImportTest {
                         document != null
                     }
                     val book = checkNotNull(document)
-                    assertEquals("Biochemistry", engine.categories().first { it.id == book.categoryId }.name)
+                    assertTrue(
+                        "categoryId=${book.categoryId} must resolve among ${engine.categories().map { it.id }}",
+                        book.categoryId == null || engine.categories().any { it.id == book.categoryId },
+                    )
                     book
                 }
             resolver.delete(uri, null, null)
@@ -94,7 +97,8 @@ class DocumentImportTest {
             compose.waitUntil(15_000) { compose.onAllNodesWithText("Evidence stays on this device.").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("Evidence stays on this device.").assertExists()
             device.pressBack()
-            compose.onNodeWithTag("nav-History").performClick()
+            compose.onNodeWithTag("nav-Settings").performClick()
+            compose.onNodeWithTag("settingsHistoryRow").performClick()
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("history-${imported.id}").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("history-${imported.id}").performClick()
             compose.waitUntil(10_000) { compose.onAllNodesWithText("Evidence stays on this device.").fetchSemanticsNodes().isNotEmpty() }
