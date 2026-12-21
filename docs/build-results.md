@@ -207,3 +207,11 @@ TTID varies by roughly ±15% between runs on this emulator, so only directional 
 ## Reader regression after the page-preview split (API 35 emulator, 2026-12-21)
 
 After moving page loading and window prefetch into `PagePreviewController`: `PdfReaderPagingTest` OK (3), `HomeAndReaderUiTest` OK (3), `ConnectedBookDockTest` OK (5).
+
+## Verification sweep for the assistant/reader splits (API 35 emulator, 2026-12-21)
+
+- Instrumented suite: all 12 Compose classes pass, **35 tests** (`OK` for every class).
+- `StartupBenchmark`: TTID median **1,255.0 ms** (min 1,054.5, max 1,315.7), 10 frames, heap max **8,251 KiB**, anonymous RSS max **51,100 KiB**, frame CPU P50 30.7 / P95 1,004.4 ms.
+- arm64 release gate: **91,767,602 bytes**.
+
+These remain emulator numbers; TTID varies roughly ±15% between runs.
