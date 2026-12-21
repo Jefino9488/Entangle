@@ -1661,13 +1661,9 @@ class EntangleViewModel(
         pair: Set<String>,
         update: (ReferencePanelState, String) -> ReferencePanelState,
     ) {
-        fun updateTrail(panel: ReferencePanelState): ReferencePanelState {
-            val previous = panel.previous?.let(::updateTrail)
-            val current = if (previous === panel.previous) panel else panel.copy(previous = previous)
-            val source = current.sourcePassage?.id ?: return current
-            return if (source in pair) update(current, (pair - source).single()) else current
+        mutableState.update {
+            it.copy(referencePanel = it.referencePanel?.let { panel -> ReferencePanelTree.updateTrail(panel, pair, update) })
         }
-        mutableState.update { it.copy(referencePanel = it.referencePanel?.let(::updateTrail)) }
     }
 
     fun stopPassageReview() {
