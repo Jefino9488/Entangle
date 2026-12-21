@@ -611,28 +611,8 @@ class EntangleViewModel(
         val previousDocs = mutableState.value.documents
         val documents = repository.documents()
         val categories = repository.categories()
-        val indexingChanged =
-            documents.map { it.id to it.indexedPassages } != previousDocs.map { it.id to it.indexedPassages }
-        val readyCountChanged =
-            documents.count { it.ingestionState == "ready" } != previousDocs.count { it.ingestionState == "ready" }
-        val cacheChanged =
-            readyCountChanged ||
-                documents.size != previousDocs.size ||
-                documents.map { it.id to it.cachedLocally } != previousDocs.map { it.id to it.cachedLocally }
         val current = mutableState.value.selectedDocument
-        val updated = documents.find { it.id == current?.id }
-        val selectedMetadataChanged =
-            updated == null ||
-                current == null ||
-                updated.indexedPassages != current.indexedPassages ||
-                updated.ingestionState != current.ingestionState ||
-                updated.cachedLocally != current.cachedLocally ||
-                updated.sourceProvider != current.sourceProvider ||
-                updated.sourceLocator != current.sourceLocator ||
-                updated.remoteEtag != current.remoteEtag ||
-                updated.lastReadAt != current.lastReadAt ||
-                updated.title != current.title ||
-                updated.error != current.error
+        val decision = LibraryRefreshPolicy.decide(previousDocs, documents, current)
         mutableState.update { state ->
             state.copy(
                 documents = documents,
@@ -640,20 +620,20 @@ class EntangleViewModel(
                 libraryIndexBytes = repository.libraryIndexBytes(),
                 offlinePins = repository.pinnedDocuments(),
                 catalogMetadata = catalogCache.all(),
-                localPdfCacheBytes = if (cacheChanged) repository.localPdfCacheBytes() else state.localPdfCacheBytes,
+                localPdfCacheBytes = if (decision.cacheChanged) repository.localPdfCacheBytes() else state.localPdfCacheBytes,
                 cloudSettings = repository.cloudSettingsSummary(),
                 selectedDocument =
-                    if (selectedMetadataChanged) {
-                        updated?.copy(pageIndex = current?.pageIndex ?: 0, scrollOffset = current?.scrollOffset ?: 0)
+                    if (decision.selectedMetadataChanged) {
+                        decision.selected?.copy(pageIndex = current?.pageIndex ?: 0, scrollOffset = current?.scrollOffset ?: 0)
                     } else {
                         current
                     },
             )
         }
-        if (indexingChanged) refreshSemanticProgress()
-        if (updated != null && (updated.indexedPassages != current?.indexedPassages || updated.ingestionState != current?.ingestionState)) {
-            loadReaderData(updated.id)
-        } else if (updated != null && readyCountChanged) {
+        if (decision.indexingChanged) refreshSemanticProgress()
+        if (decision.readerDataChanged) {
+            decision.selected?.let { loadReaderData(it.id) }
+        } else if (decision.passageLinksChanged) {
             refreshPassageLinksOnly()
         }
     }
