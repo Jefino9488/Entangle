@@ -237,6 +237,14 @@ class EntangleViewModel(
     private val windowPrefetchJob = JobOwner(viewModelScope)
     private val boundsJob = JobOwner(viewModelScope)
     private val referenceJob = JobOwner(viewModelScope)
+    private val referencePanelController =
+        ReferencePanelController(
+            job = referenceJob,
+            panel = { mutableState.value.referencePanel },
+            applyPanel = { panel -> mutableState.update { it.copy(referencePanel = panel) } },
+            bottomReader = { mutableState.value.bottomReader },
+            restoreBottomReader = { reader -> mutableState.update { it.copy(bottomReader = reader) } },
+        )
     private val wordLookupSession =
         WordLookupSession(
             scope = viewModelScope,
@@ -1661,9 +1669,7 @@ class EntangleViewModel(
         pair: Set<String>,
         update: (ReferencePanelState, String) -> ReferencePanelState,
     ) {
-        mutableState.update {
-            it.copy(referencePanel = it.referencePanel?.let { panel -> ReferencePanelTree.updateTrail(panel, pair, update) })
-        }
+        referencePanelController.updateFeedback(pair, update)
     }
 
     fun stopPassageReview() {
@@ -1727,7 +1733,7 @@ class EntangleViewModel(
 
     private suspend fun updateReferencePanel(update: (ReferencePanelState) -> ReferencePanelState) {
         currentCoroutineContext().ensureActive()
-        mutableState.update { state -> state.copy(referencePanel = state.referencePanel?.let(update)) }
+        referencePanelController.update(update)
     }
 
     fun lookupPdfWord(point: Offset) {
@@ -2200,8 +2206,8 @@ class EntangleViewModel(
     }
 
     fun selectReference(id: String) {
-        val panel = mutableState.value.referencePanel
-        val selection = panel?.let { ReferenceSelection.from(it, id) }
+        val panel = referencePanelController.current()
+        val selection = referencePanelController.select(id)
         if (selection != null && panel != null) {
             val connectionId = selection.connectionId
             val statementId = selection.statementId
@@ -2227,11 +2233,9 @@ class EntangleViewModel(
                 selection.index,
             )
         }
-        mutableState.update { it.copy(referencePanel = it.referencePanel?.copy(selectedReferenceId = id)) }
     }
 
-    fun selectReferenceGroup(group: ConnectionGroup) =
-        mutableState.update { it.copy(referencePanel = it.referencePanel?.copy(selectedGroup = group)) }
+    fun selectReferenceGroup(group: ConnectionGroup) = referencePanelController.selectGroup(group)
 
     fun saveCurrentResearchTrail() {
         val panel = mutableState.value.referencePanel ?: return
@@ -2653,22 +2657,9 @@ class EntangleViewModel(
 
     suspend fun referenceReadingWindow(id: String): List<SourcePassage> = repository.readingWindow(id)
 
-    fun backToReferences() {
-        val panel = mutableState.value.referencePanel ?: return
-        val outcome = ReferenceNavigationPolicy.back(panel, mutableState.value.bottomReader)
-        if (outcome.cancelPendingReview) referenceJob.cancel()
-        mutableState.update { state ->
-            state.copy(
-                referencePanel = outcome.panel,
-                bottomReader = outcome.bottomReaderToShow ?: state.bottomReader,
-            )
-        }
-    }
+    fun backToReferences() = referencePanelController.back()
 
-    fun dismissReferences() {
-        referenceJob.cancel()
-        mutableState.update { it.copy(referencePanel = null) }
-    }
+    fun dismissReferences() = referencePanelController.dismiss()
 
     fun saveAnnotation(annotation: ReaderAnnotation) {
         viewModelScope.launch {
