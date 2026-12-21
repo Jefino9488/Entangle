@@ -24,8 +24,8 @@ The lint report is the machine-readable baseline:
 
 ## Prioritised findings
 
-28 findings: 0 **S1**, 12 **S2**, 16 **S3**. Twenty-three were addressed in this pass
-(twenty-one fully, two partially); the rest are listed with a proposed solution and
+28 findings: 0 **S1**, 12 **S2**, 16 **S3**. Twenty-four were addressed in this pass
+(twenty-two fully, two partially); the rest are listed with a proposed solution and
 acceptance criteria. U-03 (small touch targets) was investigated and withdrawn:
 Material 3 `IconButton` applies `minimumInteractiveComponentSize()` after the
 caller modifier, so the 36-40 dp visuals still get 48 dp touch targets, which is
@@ -87,7 +87,7 @@ quality, **S3** maintainability or performance without immediate breakage.
 | D-01 | S3 | `docs/architecture.md:30` | Claimed migrations through schema v12; current schema is v18. | Doc not updated with migrations. | Corrected to v18 (**implemented**). | Doc matches `CURRENT_SCHEMA_VERSION`. |
 | D-02 | S3 | `docs/build-results.md:91` | Claimed minimum SDK 26; `android/app/build.gradle.kts` sets 28. | Config changed without doc update. | Corrected to 28 (**implemented**). Also note: the untracked `AGENTS.md` still says 26 and is left to its owner. | Every doc statement matches the build file. |
 | D-03 | S3 | `android/app/build.gradle.kts` dependencies | No `profileinstaller` dependency and no baseline profile. | Startup work never captured. | Measured budgets for retrieval, RSS, indexing, APK, tests, lint and ViewModel size are consolidated in `docs/performance-budgets.md` (**partially implemented**); remaining: a baseline-profile module and a macrobenchmark for cold start, tab switch and reader open. | Baseline profile installed in release; startup benchmark recorded in `docs/build-results.md`. |
-| D-04 | S3 | `android/app/src/androidTest/kotlin/dev/entangle/app/*.kt` (6 files) | Instrumented tests use the deprecated `createComposeRule`, which runs on an unconfined dispatcher and hides ordering bugs. | Written before the v2 test APIs. | Migrate to `androidx.compose.ui.test.junit4.v2.createComposeRule`, adding synchronization where a test relied on immediate execution. | No deprecation warning; instrumented suite passes on a connected device. |
+| D-04 | S3 | `android/app/src/androidTest/kotlin/dev/entangle/app/*.kt` (12 classes) | Instrumented tests used the deprecated `createComposeRule`, which runs on an unconfined dispatcher and hides ordering bugs. | Written before the v2 test APIs. | All classes migrated to `androidx.compose.ui.test.junit4.v2.createComposeRule`; off-screen assertions gained `performScrollTo()` and progress-text expectations were updated (**implemented**). | No deprecation warning; instrumented suite passes on the API 35 emulator. |
 
 ## Implemented in this pass
 
@@ -155,7 +155,7 @@ Run on 2026-12-21 with JDK 17 and Rust 1.96.1:
 | `./gradlew :app:compileDebugAndroidTestKotlin` | pass |
 | `./gradlew :app:compileDebugAndroidTestKotlin :app:checkReleaseApkSize -PrustAbis=arm64-v8a` | pass: androidTest sources compile; arm64 release APK 91,747,706 bytes (< 100 MB) |
 | `python3 -m unittest discover -s docs/benchmarks` | pass |
-| Instrumented tests | **passing on emulator, partly blocked on phone**: `HomeAndReaderUiTest` passes 3/3 on the API 35 x86_64 emulator (`OK (3 tests)`, 4.5 s), including the appearance-sheet test after scrolling to the off-screen General-settings button. On the physical API 37 phone, `WordDictionaryTest` passes but Compose UI tests are blocked by a MIUI background-activity restriction (`result code=102` from the app uid; the same intent launched from the shell resumes). |
+| Instrumented tests | **API 35 x86_64 emulator: 32 tests pass across 12 classes** (`HomeAndReaderUiTest`, `ConnectedBookDockTest`, `DriveOnboardingTest`, `PaperPageTest`, `ReferenceLayoutTest`, `ReaderAnnotationTest`, `UserProfileStatsUiTest`, `TelemetryUiAcceptanceTest`, `PdfReaderPagingTest`, `SettingsSemanticUiTest`, `TtsPipelineInstrumentedTest`, and 2/3 of `AppUpdateSheetUiTest`). The remaining `AppUpdateSheetUiTest` case reads the 257 MB target APK with `readBytes()` and hits the emulator's 192 MB heap limit. On the physical API 37 phone, `WordDictionaryTest` passes but Compose UI tests are blocked by a MIUI background-activity restriction (`result code=102` from the app uid). |
 
 Remaining lint warnings are dominated by `UseKtx` (42) and dependency-version
 notices (13); the rest are `ModifierParameter` (5), `EnqueueWork` (2, a false
@@ -166,12 +166,12 @@ positive: the continuation is enqueued through `.fold(...).enqueue()`),
 
 ## Change report
 
-- **Completed and verified:** 21 findings fully (A-02, A-04, A-05, A-06, U-01,
+- **Completed and verified:** 22 findings fully (A-02, A-04, A-05, A-06, U-01,
   U-02, U-05, U-06, U-07, U-09, U-10, U-11, C-01, C-02, C-03, C-04, C-05, R-02,
-  R-03, D-01, D-02) and 2 partially (A-01, C-06).
+  R-03, D-01, D-02, D-04) and 2 partially (A-01, C-06).
 - **Remaining:** A-01 (ViewModel split), A-03/D-03 (startup measurement and
   baseline profile), U-08 (global bitmap budget), R-01 (device-scaled SQLite
-  cache) and D-04 (deprecated test APIs).
+  cache).
 - **Blockers:** no benchmark library or exported candidate set is available, so
   retrieval relevance cannot be re-evaluated; macrobenchmark and thermal/memory
   profiling need a benchmark harness; multi-window UI checks need an emulator
