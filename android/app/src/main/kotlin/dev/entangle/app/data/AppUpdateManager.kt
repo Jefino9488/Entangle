@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import androidx.core.content.edit
 import dev.entangle.app.BuildConfig
 import dev.entangle.app.domain.AppUpdateRelease
 import kotlinx.coroutines.Dispatchers
@@ -167,7 +168,7 @@ class AppUpdateManager(
         }
 
     fun setIncludePreReleases(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_INCLUDE_PRERELEASES, enabled).apply()
+        prefs.edit { putBoolean(KEY_INCLUDE_PRERELEASES, enabled) }
     }
 
     fun lastCheckedAtMs(): Long? = prefs.getLong(KEY_LAST_CHECKED_MS, 0L).takeIf { it > 0L }
@@ -210,7 +211,7 @@ class AppUpdateManager(
                 url = AppUpdateProtocol.RELEASES_API_URL,
                 accept = "application/vnd.github+json",
             )
-        prefs.edit().putLong(KEY_LAST_CHECKED_MS, System.currentTimeMillis()).apply()
+        prefs.edit { putLong(KEY_LAST_CHECKED_MS, System.currentTimeMillis()) }
         return AppUpdateProtocol.selectLatestUpdate(
             releasesJson = json,
             currentVersionName = currentVersionName,
@@ -254,11 +255,10 @@ class AppUpdateManager(
                         "Downloaded APK failed SHA-256 integrity verification."
                     }
                 }
-                prefs
-                    .edit()
-                    .putString(KEY_VERIFIED_TAG, release.tagName)
-                    .putString(KEY_VERIFIED_SHA256, actualHash)
-                    .apply()
+                prefs.edit {
+                    putString(KEY_VERIFIED_TAG, release.tagName)
+                    putString(KEY_VERIFIED_SHA256, actualHash)
+                }
                 VerifiedUpdateApk(dest, actualHash)
             } catch (t: Throwable) {
                 dest.delete()

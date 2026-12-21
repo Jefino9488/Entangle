@@ -5,6 +5,7 @@ import android.app.DownloadManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.entangle.app.data.DiscoverCatalogHint
@@ -77,7 +78,7 @@ internal class DiscoverViewModel(
     fun rememberZLibraryHost(host: String) {
         val clean = host.removePrefix("www.").trim().lowercase()
         val matched = zLibraryMirrors.firstOrNull { clean == it || clean.endsWith(".$it") } ?: return
-        discoverPrefs.edit().putString("zlib_preferred_host", matched).apply()
+        discoverPrefs.edit { putString("zlib_preferred_host", matched) }
     }
 
     fun setPendingCatalogHint(
