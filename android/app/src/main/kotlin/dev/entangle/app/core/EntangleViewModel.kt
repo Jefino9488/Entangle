@@ -2679,14 +2679,13 @@ class EntangleViewModel(
 
     fun backToReferences() {
         val panel = mutableState.value.referencePanel ?: return
-        if (panel.reading == null && panel.selectedReferenceId == null) referenceJob?.cancel()
-        val previous = panel.back()
+        val outcome = ReferenceNavigationPolicy.back(panel, mutableState.value.bottomReader)
+        if (outcome.cancelPendingReview) referenceJob?.cancel()
         mutableState.update { state ->
-            if (previous == null && panel.returnReader != null) {
-                state.copy(referencePanel = null, bottomReader = state.bottomReader ?: panel.returnReader)
-            } else {
-                state.copy(referencePanel = previous)
-            }
+            state.copy(
+                referencePanel = outcome.panel,
+                bottomReader = outcome.bottomReaderToShow ?: state.bottomReader,
+            )
         }
     }
 
