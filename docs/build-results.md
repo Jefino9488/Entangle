@@ -184,3 +184,14 @@ The pre-warm is kept: removing it made both startup and frame CPU worse in this 
 ## Baseline profile (API 35 emulator, 2026-12-21)
 
 `BaselineProfileBenchmark` (test-only `:benchmark`) launched the app, walked all four tabs and generated a startup profile with 26,614 rules. AGP consumes `android/app/src/main/baselineProfiles/baseline-prof.txt` automatically: the release APK contains `assets/dexopt/baseline.prof` and `baseline.profm`, and `androidx.profileinstaller` is already on the classpath. The committed profile should be regenerated when major screens change. A repeat of the 5-iteration cold-start benchmark after packaging measured TTID median 1,227.8 ms (min 965.2, max 1,272.3) versus 1,077.8 ms before, i.e. no demonstrated improvement on the emulator within its variance; on-hardware measurement is required.
+
+## Macrobenchmark startup memory (API 35 emulator, 2026-12-21)
+
+`StartupBenchmark` now also collects `MemoryUsageMetric(Mode.Max, [HeapSize, RssAnon, Gpu])` over 5 cold starts (TTID median 1,189.7 ms in this run):
+
+| Metric | Median | Min-max |
+| --- | --- | --- |
+| Heap max | 8,783 KiB | 8,074-9,035 KiB |
+| Anonymous RSS max | 51,980 KiB | 51,320-52,516 KiB |
+
+GPU memory was not reported on the emulator. These are startup figures; reader-paging memory still needs a book in the emulator library.

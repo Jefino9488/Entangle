@@ -1,6 +1,8 @@
 package dev.entangle.benchmark
 
+import androidx.benchmark.macro.ExperimentalMetricApi
 import androidx.benchmark.macro.FrameTimingMetric
+import androidx.benchmark.macro.MemoryUsageMetric
 import androidx.benchmark.macro.StartupMode
 import androidx.benchmark.macro.StartupTimingMetric
 import androidx.benchmark.macro.junit4.MacrobenchmarkRule
@@ -23,11 +25,24 @@ class StartupBenchmark {
     @get:Rule
     val benchmarkRule = MacrobenchmarkRule()
 
+    @OptIn(ExperimentalMetricApi::class)
     @Test
     fun coldStartup() =
         benchmarkRule.measureRepeated(
             packageName = "dev.entangle.app",
-            metrics = listOf(StartupTimingMetric(), FrameTimingMetric()),
+            metrics =
+                listOf(
+                    StartupTimingMetric(),
+                    FrameTimingMetric(),
+                    MemoryUsageMetric(
+                        MemoryUsageMetric.Mode.Max,
+                        listOf(
+                            MemoryUsageMetric.SubMetric.HeapSize,
+                            MemoryUsageMetric.SubMetric.RssAnon,
+                            MemoryUsageMetric.SubMetric.Gpu,
+                        ),
+                    ),
+                ),
             iterations = 5,
             startupMode = StartupMode.COLD,
             setupBlock = { pressHome() },
