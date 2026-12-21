@@ -170,10 +170,6 @@ positive: the continuation is enqueued through `.fold(...).enqueue()`),
 - **Completed and verified:** 23 findings fully (A-02, A-04, A-05, A-06, U-01,
   U-02, U-05, U-06, U-07, U-09, U-10, U-11, C-01, C-02, C-03, C-04, C-05, R-02,
   R-03, D-01, D-02, D-04) and 3 partially (A-01, R-01, D-03).
-- **Remaining:** A-01 (ViewModel split), A-03/D-03 (startup measurement and
-  baseline profile), U-08 (global bitmap budget), R-01 (device-scaled SQLite
-  cache).
-- **Blockers:** no benchmark library or exported candidate set is available, so
-  retrieval relevance cannot be re-evaluated; macrobenchmark and thermal/memory
-  profiling need a benchmark harness; multi-window UI checks need an emulator
-  matrix. On the attached phone, non-Compose instrumented tests pass, but Compose UI tests cannot launch their host activity because of a MIUI background-activity restriction (`result code=102` from the app uid, while the same intent from the shell resumes). The owner must allow the app to start activities or provide an emulator; API 28 coverage also needs an emulator.
+- **Remaining:** A-01 (further ViewModel split needs a coordinated per-domain state redesign), A-03 (on-hardware startup/frame evidence), U-08 (reader-paging memory profiling with real content), R-01 (a representative benchmark library showing cache sensitivity; the host harness found none).
+- **In place but needing hardware:** a test-only `:benchmark` macrobenchmark module (startup, frame timing, memory), a packaged baseline profile, and responsive runs at phone/tablet/compact sizes on the API 35 emulator.
+- **Blockers:** no representative benchmark library or judged qrels candidate set is available, so retrieval relevance and cache-size tuning cannot be decided; thermal/on-hardware memory profiling needs a physical device session (the attached phone is Redmi K50i hardware but its MIUI build blocks Compose test-host activity starts from the app uid; non-Compose instrumented tests pass there), and API 28 coverage needs an emulator.
