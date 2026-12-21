@@ -41,7 +41,8 @@ enum class NarrationProfile(
 enum class TtsModelVariant(
     val id: String,
     val engineKind: SpeechEngineKind,
-    val title: String,
+    /** Product name; deliberately not translated. UI descriptors come from string resources. */
+    val productName: String,
     val fileName: String,
     val downloadUrl: String,
     val sizeBytes: Long,
@@ -53,7 +54,7 @@ enum class TtsModelVariant(
     PHONON_31M_CPU(
         id = "phonon_31m_en",
         engineKind = SpeechEngineKind.PHONON_31M,
-        title = "Phonon-31M (Default)",
+        productName = "Phonon-31M",
         fileName = "phonon_int8.litertlm",
         downloadUrl =
             "https://huggingface.co/litert-community/phonon-31m-en/resolve/" +
@@ -67,7 +68,7 @@ enum class TtsModelVariant(
     KOKORO_82M_GPU(
         id = "kokoro_82m_gpu",
         engineKind = SpeechEngineKind.KOKORO_82M,
-        title = "Kokoro-82M (GPU)",
+        productName = "Kokoro-82M",
         fileName = "kokoro_int8_gpu_fp16.litertlm",
         downloadUrl =
             "https://huggingface.co/litert-community/Kokoro-82M/resolve/" +
@@ -81,7 +82,7 @@ enum class TtsModelVariant(
     KOKORO_82M_CPU(
         id = "kokoro_82m_cpu",
         engineKind = SpeechEngineKind.KOKORO_82M,
-        title = "Kokoro-82M (CPU · Advanced)",
+        productName = "Kokoro-82M",
         fileName = "kokoro_int8_fp16.litertlm",
         downloadUrl =
             "https://huggingface.co/litert-community/Kokoro-82M/resolve/" +

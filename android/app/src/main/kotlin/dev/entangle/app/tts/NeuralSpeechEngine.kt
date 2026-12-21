@@ -114,7 +114,7 @@ internal class NeuralSpeechEngine(
             } catch (t: Throwable) {
                 closeNativeEngine()
                 throw NeuralEngineUnavailableException(
-                    "Unable to initialize ${variant.title}: ${t.message ?: t.javaClass.simpleName}",
+                    "Unable to initialize ${variant.productName}: ${t.message ?: t.javaClass.simpleName}",
                     t,
                 )
             }

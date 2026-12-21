@@ -1072,7 +1072,7 @@ internal class EntangleTtsController internal constructor(
                 fallbackNotice = "Switched to Phonon while Kokoro hardware acceleration is unavailable.",
             )
         }
-        return systemPlan("${failedVariant.title} unavailable — using System voice.")
+        return systemPlan("${failedVariant.productName} unavailable — using System voice.")
     }
 
     private fun buildPlanForVariant(
