@@ -2986,62 +2986,12 @@ class EntangleViewModel(
         mutableState.update { it.copy(readingSettings = updated) }
     }
 
-    fun createCustomDomainProfile(
-        name: String,
-        description: String,
-        categoriesCsv: String,
-        vocabCsv: String,
-    ) {
-        val trimmedName = name.trim()
-        if (trimmedName.isBlank()) return
-        val id = "custom:${trimmedName.lowercase().replace(Regex("[^a-z0-9]+"), "-")}"
-        val categories =
-            categoriesCsv
-                .split(',')
-                .map { it.trim() }
-                .filter { it.isNotBlank() }
-                .map { cat ->
-                    dev.entangle.app.domain.DomainCategoryTemplate(
-                        name = cat,
-                        keywords = cat.lowercase().split(Regex("\\s+")).filter { it.length >= 3 },
-                    )
-                }
-        val vocab =
-            vocabCsv
-                .split(',')
-                .map { it.trim().lowercase().replace(' ', '_') }
-                .filter { it.isNotBlank() }
-        viewModelScope.launch {
-            handleErrors {
-                repository.createDomainProfile(id, trimmedName, description.trim(), categories, vocab)
-                repository.applyDomainProfile(id)
-                val profiles = repository.domainProfiles()
-                val cats = repository.categories()
-                val scopes = repository.knowledgeScopes()
-                val updated = mutableState.value.readingSettings.copy(activeDomainId = id)
-                preferences.save(updated)
-                mutableState.update {
-                    it.copy(
-                        readingSettings = updated,
-                        domainProfiles = profiles,
-                        categories = cats,
-                        knowledgeScopes = scopes,
-                    )
-                }
-            }
-        }
-    }
-
     fun setSearchLens(lens: dev.entangle.app.domain.SearchLens) {
         mutableState.update { it.copy(searchLens = lens) }
         val currentQuery = mutableState.value.multiLensResult?.query
         if (!currentQuery.isNullOrBlank()) {
             searchWithLens(currentQuery, lens)
         }
-    }
-
-    fun setActiveScope(scopeId: String?) {
-        mutableState.update { it.copy(activeScopeId = scopeId) }
     }
 
     fun searchWithLens(
@@ -3083,8 +3033,6 @@ class EntangleViewModel(
         }
 
     suspend fun loadBookCoverBitmap(document: LibraryDocument): Bitmap? = repository.loadCoverThumbnail(document)
-
-    fun dismissCloudNotice() = mutableState.update { it.copy(cloudNotice = null) }
 
     fun updateCloudLifecycleOptions(
         cacheBudget: CacheBudgetOption,
