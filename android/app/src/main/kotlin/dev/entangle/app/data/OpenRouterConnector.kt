@@ -87,7 +87,7 @@ class OpenRouterHttpTransport : OpenRouterTransport {
                                 while (continuation.isActive) {
                                     val count = input.read(buffer)
                                     if (count < 0) break
-                                    require(output.size() + count <= 4 * 1024 * 1024) { "OpenRouter response exceeded its size limit." }
+                                    require(output.size() + count <= MAX_RESPONSE_BYTES) { "OpenRouter response exceeded its size limit." }
                                     output.write(buffer, 0, count)
                                 }
                                 output.toByteArray()
@@ -106,6 +106,13 @@ class OpenRouterHttpTransport : OpenRouterTransport {
 internal class ReviewRequestException(
     message: String,
 ) : Exception(message)
+
+/** Bound on a streamed OpenRouter response body. */
+private const val MAX_RESPONSE_BYTES = 4L * 1024 * 1024
+
+/** Reviews are cached per request fingerprint. */
+private const val REVIEW_CACHE_MAX_BYTES = 64L * 1024
+private const val REVIEW_CACHE_TTL_MS = 24L * 60 * 60 * 1000
 
 class OpenRouterConnector(
     context: Context,
@@ -187,7 +194,10 @@ class OpenRouterConnector(
         val file = File(directory, "$fingerprint.json")
         val cached =
             withContext(Dispatchers.IO) {
-                if (file.isFile && file.length() <= 64 * 1024 && System.currentTimeMillis() - file.lastModified() < 86_400_000) {
+                if (file.isFile &&
+                    file.length() <= REVIEW_CACHE_MAX_BYTES &&
+                    System.currentTimeMillis() - file.lastModified() < REVIEW_CACHE_TTL_MS
+                ) {
                     runCatching { OpenRouterProtocol.validate(file.readText(), input, model.id) }.getOrNull()
                 } else {
                     null
