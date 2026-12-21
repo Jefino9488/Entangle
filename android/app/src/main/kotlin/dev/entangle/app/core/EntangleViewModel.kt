@@ -337,7 +337,33 @@ class EntangleViewModel(
     private var cachedBoundsKey: Pair<String, Int>? = null
     private val slidingPageCache = linkedMapOf<Pair<String, Int>, DocumentPreview>()
     private var openRouterJob: Job? = null
-    private var appUpdateCheckJob: Job? = null
+    private val appUpdateChecker =
+        AppUpdateChecker(
+            scope = viewModelScope,
+            gateway =
+                object : AppUpdateCheckGateway {
+                    override fun includePreReleases(): Boolean = appUpdateManager.includePreReleases()
+
+                    override fun lastCheckedAtMs(): Long? = appUpdateManager.lastCheckedAtMs()
+
+                    override fun canInstallPackages(): Boolean = appUpdateManager.canInstallPackages()
+
+                    override suspend fun checkForUpdates(
+                        includePreReleases: Boolean,
+                        currentVersionName: String,
+                        currentIsDebug: Boolean,
+                    ) = appUpdateManager.checkForUpdates(includePreReleases, currentVersionName, currentIsDebug)
+
+                    override fun existingVerifiedApk(release: dev.entangle.app.domain.AppUpdateRelease) =
+                        appUpdateManager.existingVerifiedApk(release)
+                },
+            currentVersionName = BuildConfig.VERSION_NAME,
+            currentIsDebug = BuildConfig.DEBUG,
+            state = { mutableState.value.appUpdate },
+            update = { transform ->
+                mutableState.update { it.copy(appUpdate = transform(it.appUpdate)) }
+            },
+        )
     private var appUpdateDownloadJob: Job? = null
     private var bottomReaderJob: Job? = null
     private var primaryPageDirection = 1
@@ -3127,79 +3153,7 @@ class EntangleViewModel(
         }
     }
 
-    fun checkForAppUpdates(manual: Boolean = true) {
-        if (mutableState.value.appUpdate.checking || mutableState.value.appUpdate.downloading) return
-        appUpdateCheckJob?.cancel()
-        appUpdateCheckJob =
-            viewModelScope.launch {
-                mutableState.update {
-                    it.copy(
-                        appUpdate =
-                            it.appUpdate.copy(
-                                checking = true,
-                                error = if (manual) null else it.appUpdate.error,
-                                statusNotice = AppUpdateNoticePolicy.checking(manual, it.appUpdate.statusNotice),
-                            ),
-                    )
-                }
-                try {
-                    val includePre = appUpdateManager.includePreReleases()
-                    val release =
-                        appUpdateManager.checkForUpdates(
-                            includePreReleases = includePre,
-                            currentVersionName = BuildConfig.VERSION_NAME,
-                            currentIsDebug = BuildConfig.DEBUG,
-                        )
-                    val readyExisting = release?.let { appUpdateManager.existingVerifiedApk(it) }
-                    mutableState.update {
-                        it.copy(
-                            appUpdate =
-                                it.appUpdate.copy(
-                                    checking = false,
-                                    includePreReleases = includePre,
-                                    availableRelease = release,
-                                    readyApkPath = readyExisting?.file?.absolutePath,
-                                    readyApkVersion = if (readyExisting != null) release.versionName else null,
-                                    verifiedSha256 = readyExisting?.sha256Hex,
-                                    needsInstallPermission =
-                                        readyExisting != null && !appUpdateManager.canInstallPackages(),
-                                    lastCheckedAtMs = appUpdateManager.lastCheckedAtMs(),
-                                    error = null,
-                                    statusNotice =
-                                        AppUpdateNoticePolicy.afterCheck(
-                                            release = release,
-                                            readyExisting = readyExisting != null,
-                                            manual = manual,
-                                            currentVersionName = BuildConfig.VERSION_NAME,
-                                        ),
-                                ),
-                        )
-                    }
-                } catch (
-                    cancelled: CancellationException,
-                ) {
-                    throw cancelled
-                } catch (
-                    error: Exception,
-                ) {
-                    mutableState.update {
-                        it.copy(
-                            appUpdate =
-                                it.appUpdate.copy(
-                                    checking = false,
-                                    statusNotice = if (manual) null else it.appUpdate.statusNotice,
-                                    error =
-                                        if (manual) {
-                                            error.message ?: "Could not check for updates."
-                                        } else {
-                                            it.appUpdate.error
-                                        },
-                                ),
-                        )
-                    }
-                }
-            }
-    }
+    fun checkForAppUpdates(manual: Boolean = true) = appUpdateChecker.check(manual)
 
     fun downloadAndPrepareUpdate() {
         val release = mutableState.value.appUpdate.availableRelease ?: return
