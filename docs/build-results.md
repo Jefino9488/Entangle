@@ -135,3 +135,14 @@ Source/text/passage/archive budgets are 64 MiB / 64 MiB / 10,000 passages / 128 
 *(Historical v1 note — superseded in schema v11/v12)*: At the initial 2026-11-21 MVP checkpoint, graph edges described co-occurrence and shared mentions while typed semantic relationship extraction and FastEmbed/ONNX dense vector retrieval were deferred. Both are now implemented in schema v12 (`grouped_passage_relations()`). OCR, rich EPUB/DOCX layout, EPUB CFIs, and optional server export/sync remain deferred.
 
 Ferrous's reference build remains blocked by its locked Rust 1.97.1 requirement and absent Flutter configuration. Entangle's independent APK is verified. Dependency inventories and the original reference license are preserved; a production release needs a selected new-source license and artifact-specific notices.
+
+## Startup and post-start memory measurement (API 35 emulator, 2026-12-21)
+
+Harness: `infrastructure/android-build/measure-startup.sh` (5 cold starts, 3 s settle, PSS sampled after each start; x86_64 emulator, not the Redmi hardware).
+
+| Build | Cold start median (min-max) | Post-start PSS median (min-max) |
+| --- | --- | --- |
+| Pre-warm tabs after 300 ms | 1,838 ms (1,730-2,091) | 124,367 KiB (124,085-189,293) |
+| Compose tabs on demand | 1,787 ms (1,602-2,024) | 124,252 KiB (124,128-124,365) |
+
+The cold-start ranges overlap and the median PSS differs by about 0.1%, so removing the pre-warm was not justified by measurement and was reverted. A macrobenchmark is still required to evaluate startup CPU and first tab-switch latency.
