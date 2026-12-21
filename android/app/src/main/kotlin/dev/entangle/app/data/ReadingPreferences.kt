@@ -1,6 +1,7 @@
 package dev.entangle.app.data
 
 import android.content.Context
+import androidx.core.content.edit
 import dev.entangle.app.domain.BookFolder
 import dev.entangle.app.domain.ReadingSettings
 
@@ -55,38 +56,37 @@ class ReadingPreferences(
 
     fun save(settings: ReadingSettings) {
         val normalized = settings.normalized()
-        preferences
-            .edit()
-            .putString("theme", normalized.theme)
-            .putFloat("fontSize", normalized.fontSize)
-            .putFloat("lineSpacing", normalized.lineSpacing)
-            .putBoolean("serif", normalized.serif)
-            .putBoolean("keepScreenOn", normalized.keepScreenOn)
-            .putBoolean("originalPdf", normalized.originalPdf)
-            .putBoolean("showConnections", normalized.showConnections)
-            .putBoolean("pageFold", normalized.pageFold)
-            .putBoolean("otherBooksOnly", normalized.otherBooksOnly)
-            .putBoolean("onboardingCompleted", normalized.onboardingCompleted)
-            .putString("activeDomainId", normalized.activeDomainId)
-            .putBoolean("aiOptInEnabled", normalized.aiOptInEnabled)
-            .putBoolean("hapticsEnabled", normalized.hapticsEnabled)
-            .putString("semanticRetrievalMode", normalized.semanticRetrievalMode)
-            .putBoolean("justifyText", normalized.justifyText)
-            .putBoolean("pdfNightInvert", normalized.pdfNightInvert)
-            .putBoolean("onlineCatalogLookup", normalized.onlineCatalogLookup)
-            .putString("epubScrollMode", normalized.epubScrollMode)
-            .putString("fontFace", normalized.fontFace)
-            .putInt("fontWeight", normalized.fontWeight)
-            .putString("textAlign", normalized.textAlign)
-            .putBoolean("twoPageLandscape", normalized.twoPageLandscape)
-            .putString("pageMargins", normalized.pageMargins)
-            .putString("ttsEnginePreference", normalized.ttsEnginePreference)
-            .putString("ttsPhononVoiceId", normalized.ttsPhononVoiceId)
-            .putString("ttsKokoroVoiceId", normalized.ttsKokoroVoiceId)
-            .putString("ttsNarrationProfile", normalized.ttsNarrationProfile)
-            .putFloat("ttsSpeed", normalized.ttsSpeed)
-            .putBoolean("ttsAllowKokoroCpuAdvanced", normalized.ttsAllowKokoroCpuAdvanced)
-            .apply()
+        preferences.edit {
+            putString("theme", normalized.theme)
+            putFloat("fontSize", normalized.fontSize)
+            putFloat("lineSpacing", normalized.lineSpacing)
+            putBoolean("serif", normalized.serif)
+            putBoolean("keepScreenOn", normalized.keepScreenOn)
+            putBoolean("originalPdf", normalized.originalPdf)
+            putBoolean("showConnections", normalized.showConnections)
+            putBoolean("pageFold", normalized.pageFold)
+            putBoolean("otherBooksOnly", normalized.otherBooksOnly)
+            putBoolean("onboardingCompleted", normalized.onboardingCompleted)
+            putString("activeDomainId", normalized.activeDomainId)
+            putBoolean("aiOptInEnabled", normalized.aiOptInEnabled)
+            putBoolean("hapticsEnabled", normalized.hapticsEnabled)
+            putString("semanticRetrievalMode", normalized.semanticRetrievalMode)
+            putBoolean("justifyText", normalized.justifyText)
+            putBoolean("pdfNightInvert", normalized.pdfNightInvert)
+            putBoolean("onlineCatalogLookup", normalized.onlineCatalogLookup)
+            putString("epubScrollMode", normalized.epubScrollMode)
+            putString("fontFace", normalized.fontFace)
+            putInt("fontWeight", normalized.fontWeight)
+            putString("textAlign", normalized.textAlign)
+            putBoolean("twoPageLandscape", normalized.twoPageLandscape)
+            putString("pageMargins", normalized.pageMargins)
+            putString("ttsEnginePreference", normalized.ttsEnginePreference)
+            putString("ttsPhononVoiceId", normalized.ttsPhononVoiceId)
+            putString("ttsKokoroVoiceId", normalized.ttsKokoroVoiceId)
+            putString("ttsNarrationProfile", normalized.ttsNarrationProfile)
+            putFloat("ttsSpeed", normalized.ttsSpeed)
+            putBoolean("ttsAllowKokoroCpuAdvanced", normalized.ttsAllowKokoroCpuAdvanced)
+        }
     }
 
     fun readFolders(): List<BookFolder> {
@@ -109,7 +109,7 @@ class ReadingPreferences(
                 .filterNot { it.startsWith("$uri\t") }
                 .toMutableSet()
         next.add("$uri\t${label.ifBlank { uri }}")
-        preferences.edit().putStringSet("bookFolders", next).apply()
+        preferences.edit { putStringSet("bookFolders", next) }
     }
 
     fun removeFolder(uri: String) {
@@ -119,7 +119,7 @@ class ReadingPreferences(
                 .orEmpty()
                 .filterNot { it.startsWith("$uri\t") || it == uri }
                 .toSet()
-        preferences.edit().putStringSet("bookFolders", next).apply()
+        preferences.edit { putStringSet("bookFolders", next) }
     }
 
     fun importedSourceKeys(): Set<String> = preferences.getStringSet("importedSourceKeys", emptySet()).orEmpty()
@@ -127,6 +127,6 @@ class ReadingPreferences(
     fun markSourceImported(key: String) {
         val next = importedSourceKeys().toMutableSet()
         next.add(key)
-        preferences.edit().putStringSet("importedSourceKeys", next).apply()
+        preferences.edit { putStringSet("importedSourceKeys", next) }
     }
 }
