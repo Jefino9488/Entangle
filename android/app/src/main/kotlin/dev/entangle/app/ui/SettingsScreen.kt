@@ -26,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
@@ -89,6 +90,7 @@ internal fun SettingsScreen(
     viewModel: EntangleViewModel,
     onConnectDrive: (Boolean) -> Unit,
     onPickDrive: () -> Unit,
+    onOpenHistory: () -> Unit,
 ) {
     val settings = state.readingSettings
     val haptics = rememberEntangleHaptics(settings.hapticsEnabled)
@@ -754,6 +756,17 @@ internal fun SettingsScreen(
                         activeSheet = "profile"
                     },
                     tag = "settingsProfileRow",
+                )
+                HorizontalDivider(Modifier.padding(start = 56.dp))
+                SettingsRow(
+                    icon = Icons.Default.DateRange,
+                    title = stringResource(R.string.settings_history_title),
+                    subtitle = stringResource(R.string.settings_history_subtitle),
+                    onClick = {
+                        haptics.tap()
+                        onOpenHistory()
+                    },
+                    tag = "settingsHistoryRow",
                 )
             }
         }

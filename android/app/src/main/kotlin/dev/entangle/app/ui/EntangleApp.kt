@@ -51,9 +51,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Send
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -101,7 +103,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
@@ -141,6 +142,7 @@ private const val KNOWLEDGE = "Knowledge"
 private const val ASSISTANT = "Assistant"
 private const val READER = "Reader"
 private const val RESEARCH_READER = "ResearchReader"
+private const val HISTORY = "History"
 private val IMMERSIVE_ROUTES = setOf(READER, RESEARCH_READER, KNOWLEDGE, ASSISTANT)
 
 private enum class Destination(
@@ -150,11 +152,7 @@ private enum class Destination(
 ) {
     Library(R.string.nav_library, { Icons.Filled.Home }, { Icons.Outlined.Home }),
     Discover(R.string.nav_discover, { Icons.Filled.Search }, { Icons.Outlined.Search }),
-    History(
-        R.string.nav_history,
-        { ImageVector.vectorResource(R.drawable.ic_history) },
-        { ImageVector.vectorResource(R.drawable.ic_history) },
-    ),
+    Ask(R.string.nav_ask, { Icons.Filled.Send }, { Icons.Outlined.Send }),
     Settings(R.string.nav_settings, { Icons.Filled.Settings }, { Icons.Outlined.Settings }),
 }
 
@@ -435,18 +433,24 @@ fun EntangleApp(
                                             )
                                         }
                                     }
-                                    if (Destination.History in visitedTabs) {
-                                        KeepAliveTabPane(active = selectedTab == Destination.History) {
-                                            HistoryScreen(
-                                                state.documents,
-                                                onOpen = openReader,
-                                                onLibrary = { navigate(Destination.Library) },
+                                    if (Destination.Ask in visitedTabs) {
+                                        KeepAliveTabPane(active = selectedTab == Destination.Ask) {
+                                            AssistantScreen(
+                                                state = state,
+                                                viewModel = viewModel,
+                                                onBack = { navigate(Destination.Library) },
+                                                onRead = readSource,
                                             )
                                         }
                                     }
                                     if (Destination.Settings in visitedTabs) {
                                         KeepAliveTabPane(active = selectedTab == Destination.Settings) {
-                                            SettingsScreen(state, viewModel, connectDrive, pickDrive)
+                                            SettingsScreen(state, viewModel, connectDrive, pickDrive, onOpenHistory = {
+                                                nav.navigate(HISTORY) {
+                                                    launchSingleTop =
+                                                        true
+                                                }
+                                            })
                                         }
                                     }
                                 }
@@ -520,6 +524,11 @@ fun EntangleApp(
                                         onUpdateReadingSettings = viewModel::updateReadingSettings,
                                         exitLabel = if (readerRoute == RESEARCH_READER) "Back to research" else "Back",
                                     )
+                                }
+                            }
+                            composable(HISTORY) {
+                                androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
+                                    HistoryScreen(state.documents, onOpen = openReader, onLibrary = { nav.popBackStack() })
                                 }
                             }
                             composable(KNOWLEDGE) { KnowledgeScreen(state, viewModel, { nav.popBackStack() }, readSource) }
