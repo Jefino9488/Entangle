@@ -195,3 +195,11 @@ The pre-warm is kept: removing it made both startup and frame CPU worse in this 
 | Anonymous RSS max | 51,980 KiB | 51,320-52,516 KiB |
 
 GPU memory was not reported on the emulator. These are startup figures; reader-paging memory still needs a book in the emulator library.
+
+## Regression sweep after the A-01 splits (API 35 emulator, 2026-12-21)
+
+- Instrumented suite: all 12 Compose classes pass, **35 tests** (`OK` for every class).
+- `StartupBenchmark`: TTID median **1,222.9 ms** (min 1,035.8, max 1,661.7), 8 frames, heap max **8,359 KiB**, anonymous RSS max **51,288 KiB**, frame CPU P50 32.7 / P95 1,049.4 ms.
+- arm64 release gate: **91,767,170 bytes**.
+
+TTID varies by roughly ±15% between runs on this emulator, so only directional conclusions should be drawn from a single run.
