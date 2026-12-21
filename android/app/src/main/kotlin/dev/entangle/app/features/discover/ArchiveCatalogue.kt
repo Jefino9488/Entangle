@@ -18,8 +18,10 @@ internal enum class ArchiveCatalogue(
     val label: String,
     val host: String,
     val usesWebBrowser: Boolean = false,
+    /** Signed-in account page for browser-based providers. */
+    val accountPath: String? = null,
 ) {
-    ZLibrary("Z-Library", "z-library.sk", usesWebBrowser = true),
+    ZLibrary("Z-Library", "z-library.sk", usesWebBrowser = true, accountPath = "/my"),
     Anna("Anna’s Archive", "annas-archive.gl", usesWebBrowser = true),
     InternetArchive("Internet Archive", "archive.org"),
     Gutenberg("Project Gutenberg", "www.gutenberg.org"),

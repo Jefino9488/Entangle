@@ -420,10 +420,19 @@ internal fun CatalogueScreen(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            TextButton(onClick = {
-                                signInSheetUrl = "https://${request.effectiveHost()}/login"
-                            }) {
-                                Text(stringResource(R.string.catalogue_sign_in))
+                            Row {
+                                if (provider.accountPath != null) {
+                                    TextButton(onClick = {
+                                        signInSheetUrl = "https://${request.effectiveHost()}${provider.accountPath}"
+                                    }) {
+                                        Text(stringResource(R.string.catalogue_my_library))
+                                    }
+                                }
+                                TextButton(onClick = {
+                                    signInSheetUrl = "https://${request.effectiveHost()}/login"
+                                }) {
+                                    Text(stringResource(R.string.catalogue_sign_in))
+                                }
                             }
                         }
                     }
