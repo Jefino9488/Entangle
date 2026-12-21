@@ -552,8 +552,11 @@ class EntangleViewModel(
             },
         )
     private var activeInteractionId: String? = null
-    private var bottomReaderOpenedAtMs: Long = 0L
-    private var bottomReaderAttribution: BottomReaderAttribution? = null
+    private val bottomReaderSession =
+        BottomReaderSession(
+            now = { SystemClock.elapsedRealtime() },
+            onClosed = { passage, dwellMs -> AppDiagnostics.recordBottomReaderClosed(passage, dwellMs) },
+        )
     private val readingClock =
         ReadingSessionClock(
             scope = viewModelScope,
@@ -2344,16 +2347,16 @@ class EntangleViewModel(
         wordLookupSession.cancel()
         pagePreviewController.cancelPrefetch()
         recordBottomReaderClosed()
-        bottomReaderOpenedAtMs = SystemClock.elapsedRealtime()
         val sourcePassage = returnPanel?.sourcePassage
         val matchedRef = returnPanel?.references?.find { it.id == passage.id }
-        bottomReaderAttribution =
+        bottomReaderSession.opened(
             BottomReaderAttribution.from(
                 passage = passage,
                 returnPanel = returnPanel,
                 activeInteractionId = activeInteractionId,
                 nowMs = SystemClock.elapsedRealtime(),
-            )
+            ),
+        )
         if (sourcePassage != null) {
             EntangleTelemetry.clientOrNull()?.onReaderSwitched("primary", "secondary_bottom", passage.documentId, "local")
         }
@@ -2424,7 +2427,7 @@ class EntangleViewModel(
     ) {
         val telemetry = EntangleTelemetry.clientOrNull() ?: return
         val sourceType = document?.let(::sourceTypeForDocument) ?: "local"
-        val attribution = bottomReaderAttribution
+        val attribution = bottomReaderSession.attribution
         val reqId = attribution?.requestId.orEmpty()
         val connId = attribution?.connectionId
         val stmtId = attribution?.statementId
@@ -2533,13 +2536,7 @@ class EntangleViewModel(
     }
 
     private fun recordBottomReaderClosed() {
-        if (bottomReaderOpenedAtMs <= 0L) return
-        val reader = mutableState.value.bottomReader
-        AppDiagnostics.recordBottomReaderClosed(
-            reader?.currentPassage ?: reader?.openedPassage,
-            (SystemClock.elapsedRealtime() - bottomReaderOpenedAtMs).coerceAtLeast(0L),
-        )
-        bottomReaderOpenedAtMs = 0L
+        bottomReaderSession.closed(mutableState.value.bottomReader)
     }
 
     fun startTtsFromPassage(passageId: String? = null) = ttsStartController.startFromPassage(passageId)
