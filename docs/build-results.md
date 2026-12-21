@@ -146,3 +146,14 @@ Harness: `infrastructure/android-build/measure-startup.sh` (5 cold starts, 3 s s
 | Compose tabs on demand | 1,787 ms (1,602-2,024) | 124,252 KiB (124,128-124,365) |
 
 The cold-start ranges overlap and the median PSS differs by about 0.1%, so removing the pre-warm was not justified by measurement and was reverted. A macrobenchmark is still required to evaluate startup CPU and first tab-switch latency.
+
+## Repeated-run tab-switch frame timing (API 35 emulator, 2026-12-21)
+
+Harness: `infrastructure/android-build/measure_frames.py --serial emulator-5554 --runs 5` (startup `TotalTime`, then `gfxinfo` while tapping Discover → History → Settings → Home).
+
+| Build | Start median | Janky frames median | p95 median |
+| --- | --- | --- | --- |
+| Pre-warm tabs after 300 ms | 1,802 ms | 10.00% | 77 ms |
+| Compose tabs on demand | 1,775 ms | 9.78% | 117 ms |
+
+Startup is unchanged within noise, but on-demand composition moves work into the first tab switches (p95 77 → 117 ms). The pre-warm is kept; these are emulator numbers, not Redmi hardware.
