@@ -203,3 +203,7 @@ GPU memory was not reported on the emulator. These are startup figures; reader-p
 - arm64 release gate: **91,767,170 bytes**.
 
 TTID varies by roughly ±15% between runs on this emulator, so only directional conclusions should be drawn from a single run.
+
+## Reader regression after the page-preview split (API 35 emulator, 2026-12-21)
+
+After moving page loading and window prefetch into `PagePreviewController`: `PdfReaderPagingTest` OK (3), `HomeAndReaderUiTest` OK (3), `ConnectedBookDockTest` OK (5).
