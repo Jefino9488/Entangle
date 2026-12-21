@@ -783,7 +783,8 @@ class EntangleViewModel(
             it.copy(
                 importing = true,
                 error = null,
-                importStatus = if (uris.size == 1) "Adding your book…" else "Adding ${uris.size} books…",
+                importStatus =
+                    if (uris.size == 1) notice(R.string.import_adding_book) else notice(R.string.import_adding_books, uris.size),
             )
         }
         viewModelScope.launch {
@@ -794,7 +795,11 @@ class EntangleViewModel(
                         mutableState.update {
                             it.copy(
                                 importStatus =
-                                    if (uris.size == 1) "Adding your book…" else "Importing ${index + 1} of ${uris.size} books…",
+                                    if (uris.size == 1) {
+                                        notice(R.string.import_adding_book)
+                                    } else {
+                                        notice(R.string.import_progress, index + 1, uris.size)
+                                    },
                             )
                         }
                         val document = repository.importDocument(uri)
