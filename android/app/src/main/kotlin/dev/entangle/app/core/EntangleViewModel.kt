@@ -2107,19 +2107,17 @@ class EntangleViewModel(
 
     fun changePage(pageIndex: Int) {
         val document = mutableState.value.selectedDocument ?: return
+        val state = mutableState.value
         val count =
-            when (document.mediaType) {
-                "application/pdf" ->
-                    maxOf(
-                        mutableState.value.preview?.pageCount ?: 1,
-                        if (mutableState.value.pdfFallbackDocumentId == document.id) mutableState.value.pdfFallbackPageCount else 1,
-                    )
-                "application/vnd.comicbook+zip", "application/x-cbz" ->
-                    CbzMangaArchive.listEntries(document.localPath).size.coerceAtLeast(1)
-                else ->
-                    mutableState.value.passages.size
-                        .coerceAtLeast(1)
-            }
+            ReaderPageCountPolicy.count(
+                mediaType = document.mediaType,
+                previewPageCount = state.preview?.pageCount,
+                pdfFallbackPageCount = state.pdfFallbackPageCount,
+                pdfFallbackDocumentId = state.pdfFallbackDocumentId,
+                documentId = document.id,
+                passageCount = state.passages.size,
+                mangaEntryCount = { CbzMangaArchive.listEntries(document.localPath).size },
+            )
         if (pageIndex !in 0 until count || pageIndex == document.pageIndex) return
         AppDiagnostics.recordPageChanged(document, pageIndex)
         profileStatsStore.recordPageTurned(document.id, document.title)
