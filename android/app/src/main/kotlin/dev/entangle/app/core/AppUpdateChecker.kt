@@ -99,7 +99,14 @@ internal class AppUpdateChecker(
                         it.copy(
                             checking = false,
                             statusNotice = if (manual) null else it.statusNotice,
-                            error = if (manual) error.message ?: "Could not check for updates." else it.error,
+                            error =
+                                if (manual) {
+                                    error.message?.let(
+                                        NoticeText::of,
+                                    ) ?: NoticeText(R.string.update_check_failed)
+                                } else {
+                                    it.error
+                                },
                         )
                     }
                 }
@@ -169,7 +176,7 @@ internal class AppUpdateChecker(
                             downloading = false,
                             downloadProgress = null,
                             statusNotice = null,
-                            error = error.message ?: "Could not download update.",
+                            error = error.message?.let(NoticeText::of) ?: NoticeText(R.string.update_download_failed),
                         )
                     }
                 }

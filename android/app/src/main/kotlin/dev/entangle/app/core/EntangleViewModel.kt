@@ -3150,7 +3150,7 @@ class EntangleViewModel(
                             readyApkVersion = null,
                             verifiedSha256 = null,
                             needsInstallPermission = false,
-                            error = notice(R.string.update_apk_removed),
+                            error = NoticeText(R.string.update_apk_removed),
                         ),
                 )
             }
@@ -3200,7 +3200,7 @@ class EntangleViewModel(
                         it.copy(
                             appUpdate =
                                 it.appUpdate.copy(
-                                    error = err.message ?: "Open Android Settings to allow installs from Entangle.",
+                                    error = err.message?.let(NoticeText::of) ?: NoticeText(R.string.update_open_settings_failed),
                                 ),
                         )
                     }
@@ -3216,7 +3216,7 @@ class EntangleViewModel(
                     it.copy(
                         appUpdate =
                             it.appUpdate.copy(
-                                error = err.message ?: "Could not launch the Android package installer.",
+                                error = err.message?.let(NoticeText::of) ?: NoticeText(R.string.update_launch_installer_failed),
                             ),
                     )
                 }

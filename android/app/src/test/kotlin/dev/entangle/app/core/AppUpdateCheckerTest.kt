@@ -96,19 +96,19 @@ class AppUpdateCheckerTest {
 
         checker.check(manual = true)
 
-        assertEquals("network down", state.error)
+        assertEquals(NoticeText.of("network down"), state.error)
         assertNull(state.statusNotice)
         assertFalse(state.checking)
     }
 
     @Test
     fun backgroundFailureKeepsPreviousErrorAndNotice() {
-        state = AppUpdateState(error = "old", statusNotice = NoticeText(R.string.update_checking))
+        state = AppUpdateState(error = NoticeText.of("old"), statusNotice = NoticeText(R.string.update_checking))
         gateway.failure = IllegalStateException("network down")
 
         checker.check(manual = false)
 
-        assertEquals("old", state.error)
+        assertEquals(NoticeText.of("old"), state.error)
         assertEquals(NoticeText(R.string.update_checking), state.statusNotice)
     }
 
@@ -151,7 +151,7 @@ class AppUpdateCheckerTest {
 
         checker.download()
 
-        assertEquals("disk full", state.error)
+        assertEquals(NoticeText.of("disk full"), state.error)
         assertFalse(state.downloading)
         assertNull(state.downloadProgress)
         assertNull(verified)

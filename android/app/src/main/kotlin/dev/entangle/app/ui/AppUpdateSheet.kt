@@ -185,7 +185,7 @@ internal fun AppUpdateSheet(
             }
             state.error?.let { err ->
                 Text(
-                    err,
+                    err.resolve(),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.testTag("appUpdateError"),

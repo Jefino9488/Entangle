@@ -207,6 +207,10 @@
     <string name="update_download_cancelled">Update download canceled.</string>
     <string name="update_permission_granted">Install permission granted. Opening installer…</string>
     <string name="update_enable_install_source">Enable \'Allow from this source\' in Settings, then return to Entangle.</string>
+    <string name="update_check_failed">Could not check for updates.</string>
+    <string name="update_download_failed">Could not download update.</string>
+    <string name="update_open_settings_failed">Open Android Settings to allow installs from Entangle.</string>
+    <string name="update_launch_installer_failed">Could not launch the Android package installer.</string>
 
     <string name="reader_epub_open_failed">Could not open this EPUB.</string>
     <string name="reader_html_load_failed">Could not load HTML document.</string>
