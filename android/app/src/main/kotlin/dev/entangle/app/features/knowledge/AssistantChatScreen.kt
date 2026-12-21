@@ -116,7 +116,8 @@ internal fun AssistantChatScreen(
     val modelName = activeModel?.name ?: stringResource(R.string.chat_model_default)
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    LaunchedEffect(messages.size, state.assistantThinking) {
+    val imeVisible = WindowInsets.isImeVisible
+    LaunchedEffect(messages.size, state.assistantThinking, imeVisible) {
         if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
     }
 
@@ -139,7 +140,6 @@ internal fun AssistantChatScreen(
     }
 
     val bottomBarClearance = LocalEntangleBottomBarPadding.current
-    val imeVisible = WindowInsets.isImeVisible
     Column(
         Modifier
             .fillMaxSize()
