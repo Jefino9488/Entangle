@@ -2913,7 +2913,7 @@ class EntangleViewModel(
         documentId: String,
         centerPage: Int,
     ) {
-        val keepRange = (centerPage - 2)..(centerPage + 4)
+        val keepRange = PageWindowPolicy.retainRange(centerPage)
         slidingPageCache.keys.removeAll { (docId, page) -> docId != documentId || page !in keepRange }
     }
 
@@ -3037,21 +3037,15 @@ class EntangleViewModel(
         if (!document.cachedLocally && !canReadRemote) return
         val center = document.pageIndex
         val direction = primaryPageDirection
-        val candidates =
-            if (document.cachedLocally) {
-                listOf(center + direction, center + 2 * direction, center - direction)
-            } else {
-                listOf(center + direction)
-            }
         val targets =
-            candidates
-                .filter { it in 0 until pageCount }
+            PageWindowPolicy
+                .prefetchTargets(center, direction, pageCount, document.cachedLocally)
                 .filterNot { slidingPageCache[document.id to it]?.bitmap != null }
         if (targets.isEmpty()) return
         windowPrefetchJob?.cancel()
         windowPrefetchJob =
             viewModelScope.launch {
-                delay(250)
+                delay(PageWindowPolicy.PREFETCH_DELAY_MS)
                 for (targetPage in targets) {
                     val active = mutableState.value.selectedDocument
                     if (active?.id != document.id || active.pageIndex != center) break
