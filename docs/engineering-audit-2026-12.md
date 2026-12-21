@@ -153,7 +153,7 @@ Run on 2026-12-21 with JDK 17 and Rust 1.96.1:
 | `./gradlew :app:compileDebugKotlin :app:ktlintCheck :app:testDebugUnitTest` | pass: 170 unit tests, 0 failed |
 | `./gradlew :app:lintDebug` | pass: 0 errors, 70 warnings, 0 hints (was 74 warnings + 5 hints) |
 | `./gradlew :app:compileDebugAndroidTestKotlin` | pass |
-| `./gradlew :app:compileDebugAndroidTestKotlin :app:checkReleaseApkSize -PrustAbis=arm64-v8a` | pass: androidTest sources compile; arm64 release APK 91,729,686 bytes (< 100 MB) |
+| `./gradlew :app:compileDebugAndroidTestKotlin :app:checkReleaseApkSize -PrustAbis=arm64-v8a` | pass: androidTest sources compile; arm64 release APK 91,747,706 bytes (< 100 MB) |
 | `python3 -m unittest discover -s docs/benchmarks` | pass |
 | Instrumented tests (API 37 arm64 phone) | **partly blocked**: `WordDictionaryTest` passes on device (`OK (1 test)`, 0.412 s), proving the runner and native stack work. Compose UI tests hang: `ActivityScenario` launches `androidx.activity.ComponentActivity` from the app uid with `result code=102`, the activity never resumes, and the test times out; the identical intent launched from the shell (`am start -W ... -f 0x10008000`) resumes normally. This is a MIUI background-activity restriction, not a code failure. Needs the owner to allow the app to start activities (or disable MIUI optimisation), or an emulator. |
 

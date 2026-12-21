@@ -168,11 +168,11 @@
     <string name="openrouter_connection_failed">Connection test failed.</string>
     <string name="openrouter_models_load_failed">Could not load OpenRouter models.</string>
     <string name="terminology_importing">Importing terminology glossary…</string>
-    <string name="terminology_imported">Imported %1$d terminology entries (%2$d total).</string>
+    <string name="terminology_imported">Terminology entries imported: %1$d (of %2$d).</string>
     <string name="trail_saved">Saved research trail.</string>
     <string name="import_adding">Adding %1$s…</string>
     <string name="import_scanning_folders">Scanning folders…</string>
-    <string name="import_folder_books_imported">Imported %1$d books from folders…</string>
+    <string name="import_folder_books_imported">Books imported from folders: %1$d…</string>
     <string name="cloud_contacting_drive">Contacting Google Drive…</string>
     <string name="error_category_exists">A category with this name already exists.</string>
     <string name="review_paused">AI review paused.</string>
