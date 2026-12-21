@@ -84,6 +84,7 @@
     <string name="action_keep">Keep</string>
 
     <!-- Settings: semantic index -->
+    <string name="semantic_action_failed">Could not update semantic indexing</string>
     <string name="semantic_no_model">No model imported</string>
     <string name="semantic_model_files_missing">Model files missing</string>
     <string name="semantic_ready">Ready</string>

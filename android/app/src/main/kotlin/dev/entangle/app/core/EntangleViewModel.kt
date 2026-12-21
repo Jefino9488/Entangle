@@ -338,6 +338,19 @@ class EntangleViewModel(
             onCatalogMetadataChanged = { mutableState.update { it.copy(catalogMetadata = catalogCache.all()) } },
         )
     private val conceptJob = JobOwner(viewModelScope)
+    private val semanticIndexController =
+        SemanticIndexController(
+            scope = viewModelScope,
+            importModelAction = repository::importSemanticModel,
+            removeModelAction = repository::removeSemanticModel,
+            startIndexAction = repository::startSemanticIndex,
+            pauseIndexAction = repository::pauseSemanticIndex,
+            isBusy = { mutableState.value.semanticModelBusy },
+            setBusy = { busy -> mutableState.update { it.copy(semanticModelBusy = busy) } },
+            setError = { message -> mutableState.update { it.copy(semanticActionError = message) } },
+            refreshProgress = { refreshSemanticProgress() },
+            failureFallback = { notice(R.string.semantic_action_failed) },
+        )
     private val searchController =
         LibrarySearchController(
             scope = viewModelScope,
@@ -2741,30 +2754,13 @@ class EntangleViewModel(
         }
     }
 
-    fun importSemanticModel(uri: Uri) = semanticAction { repository.importSemanticModel(uri) }
+    fun importSemanticModel(uri: Uri) = semanticIndexController.importModel(uri)
 
-    fun removeSemanticModel() = semanticAction { repository.removeSemanticModel() }
+    fun removeSemanticModel() = semanticIndexController.removeModel()
 
-    fun startSemanticIndex() = semanticAction { repository.startSemanticIndex() }
+    fun startSemanticIndex() = semanticIndexController.startIndex()
 
-    fun pauseSemanticIndex() = semanticAction { repository.pauseSemanticIndex() }
-
-    private fun semanticAction(action: suspend () -> Unit) {
-        if (mutableState.value.semanticModelBusy) return
-        mutableState.update { it.copy(semanticModelBusy = true, semanticActionError = null) }
-        viewModelScope.launch {
-            try {
-                action()
-                refreshSemanticProgress()
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                mutableState.update { it.copy(semanticActionError = error.message ?: "Could not update semantic indexing") }
-            } finally {
-                mutableState.update { it.copy(semanticModelBusy = false) }
-            }
-        }
-    }
+    fun pauseSemanticIndex() = semanticIndexController.pauseIndex()
 
     suspend fun knowledgeEvidence(
         relationshipId: String,
