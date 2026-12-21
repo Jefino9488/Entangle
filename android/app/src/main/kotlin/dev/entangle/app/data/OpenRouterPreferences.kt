@@ -72,8 +72,15 @@ class OpenRouterPreferences(
             OpenRouterProtocol.parseModels(preferences.getString("models", "{\"data\":[]}")!!)
         }.getOrDefault(emptyList())
 
-    fun saveModels(json: String) {
-        preferences.edit().putString("models", json).apply()
+    fun modelsEtag(): String? = preferences.getString("modelsEtag", null)
+
+    fun saveModels(
+        json: String,
+        etag: String? = null,
+    ) {
+        val editor = preferences.edit().putString("models", json)
+        if (etag != null) editor.putString("modelsEtag", etag) else editor.remove("modelsEtag")
+        editor.apply()
     }
 
     private fun encryptionKey(): SecretKey {

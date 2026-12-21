@@ -21,12 +21,24 @@ import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+data class OpenRouterResponse(
+    val body: String,
+    val etag: String? = null,
+    val notModified: Boolean = false,
+)
+
 interface OpenRouterTransport {
     suspend fun request(
         path: String,
         body: JSONObject? = null,
         apiKey: String? = null,
     ): String
+
+    /** Conditional GET used by the model catalog; test transports default to an unconditional request. */
+    suspend fun requestConditional(
+        path: String,
+        etag: String?,
+    ): OpenRouterResponse = OpenRouterResponse(request(path))
 }
 
 /** Only the official HTTPS endpoint receives credentials; redirects and response logging are disabled. */
@@ -35,7 +47,19 @@ class OpenRouterHttpTransport : OpenRouterTransport {
         path: String,
         body: JSONObject?,
         apiKey: String?,
-    ): String =
+    ): String = execute(path, body, apiKey, etag = null).body
+
+    override suspend fun requestConditional(
+        path: String,
+        etag: String?,
+    ): OpenRouterResponse = execute(path, body = null, apiKey = null, etag = etag)
+
+    private suspend fun execute(
+        path: String,
+        body: JSONObject?,
+        apiKey: String?,
+        etag: String?,
+    ): OpenRouterResponse =
         suspendCancellableCoroutine { continuation ->
             require(path == "key" || path == "chat/completions" || path.startsWith("models?"))
             val connection = URL("https://openrouter.ai/api/v1/$path").openConnection() as HttpsURLConnection
@@ -54,6 +78,7 @@ class OpenRouterHttpTransport : OpenRouterTransport {
                         connection.setRequestProperty("Accept", "application/json")
                         connection.setRequestProperty("X-OpenRouter-Title", "Entangle")
                         if (apiKey != null) connection.setRequestProperty("Authorization", "Bearer $apiKey")
+                        if (etag != null) connection.setRequestProperty("If-None-Match", etag)
                         if (body != null) {
                             connection.requestMethod = "POST"
                             connection.doOutput = true
@@ -61,6 +86,12 @@ class OpenRouterHttpTransport : OpenRouterTransport {
                             connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
                         }
                         val status = connection.responseCode
+                        if (status == HttpsURLConnection.HTTP_NOT_MODIFIED) {
+                            if (continuation.isActive) {
+                                continuation.resume(OpenRouterResponse(body = "", etag = etag, notModified = true))
+                            }
+                            return@Runnable
+                        }
                         if (status !in 200..299) {
                             throw ReviewRequestException(
                                 when (status) {
@@ -92,7 +123,14 @@ class OpenRouterHttpTransport : OpenRouterTransport {
                                 }
                                 output.toByteArray()
                             }
-                        if (continuation.isActive) continuation.resume(String(bytes, Charsets.UTF_8))
+                        if (continuation.isActive) {
+                            continuation.resume(
+                                OpenRouterResponse(
+                                    body = String(bytes, Charsets.UTF_8),
+                                    etag = connection.getHeaderField("ETag"),
+                                ),
+                            )
+                        }
                     } catch (error: Exception) {
                         if (continuation.isActive) continuation.resumeWithException(error)
                     } finally {
@@ -102,6 +140,31 @@ class OpenRouterHttpTransport : OpenRouterTransport {
             )
         }
 }
+
+internal sealed interface CatalogFetch {
+    data class Reuse(
+        val models: List<OpenRouterModel>,
+    ) : CatalogFetch
+
+    data class Parse(
+        val json: String,
+        val etag: String?,
+    ) : CatalogFetch
+
+    data object RetryUnconditional : CatalogFetch
+}
+
+internal fun catalogFetch(
+    cached: List<OpenRouterModel>,
+    response: OpenRouterResponse,
+): CatalogFetch =
+    when {
+        !response.notModified -> CatalogFetch.Parse(response.body, response.etag)
+        cached.isNotEmpty() -> CatalogFetch.Reuse(cached)
+        else -> CatalogFetch.RetryUnconditional
+    }
+
+private const val MODELS_PATH = "models?output_modalities=text&endpoints=%2Fapi%2Fv1%2Fchat%2Fcompletions&limit=1000"
 
 internal class ReviewRequestException(
     message: String,
@@ -129,7 +192,18 @@ class OpenRouterConnector(
     )
 
     suspend fun models(): List<OpenRouterModel> {
-        val json = transport.request("models?output_modalities=text&endpoints=%2Fapi%2Fv1%2Fchat%2Fcompletions&limit=1000")
+        val cached = preferences.models()
+        val response = transport.requestConditional(MODELS_PATH, preferences.modelsEtag())
+        val (json, etag) =
+            when (val outcome = catalogFetch(cached, response)) {
+                is CatalogFetch.Reuse -> return outcome.models
+                is CatalogFetch.Parse -> outcome.json to outcome.etag
+                CatalogFetch.RetryUnconditional -> {
+                    val fresh = transport.requestConditional(MODELS_PATH, etag = null)
+                    if (fresh.notModified) return cached
+                    fresh.body to fresh.etag
+                }
+            }
         val models = OpenRouterProtocol.parseModels(json)
         val compact =
             JSONObject()
@@ -157,7 +231,7 @@ class OpenRouterConnector(
                         },
                     ),
                 ).toString()
-        preferences.saveModels(compact)
+        preferences.saveModels(compact, etag)
         return models
     }
 

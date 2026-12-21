@@ -25,7 +25,7 @@ The lint report is the machine-readable baseline:
 ## Prioritised findings
 
 28 findings: 0 **S1**, 12 **S2**, 16 **S3**. Twenty-four were addressed in this pass
-(twenty-two fully, two partially); the rest are listed with a proposed solution and
+(twenty-three fully, one partially); the rest are listed with a proposed solution and
 acceptance criteria. U-03 (small touch targets) was investigated and withdrawn:
 Material 3 `IconButton` applies `minimumInteractiveComponentSize()` after the
 caller modifier, so the 36-40 dp visuals still get 48 dp touch targets, which is
@@ -70,7 +70,7 @@ quality, **S3** maintainability or performance without immediate breakage.
 | C-03 | S3 | `data/AppUpdateManager.kt:270`, `tts/EntanglePlaybackService.kt:318` (baseline) | SDK guards for API 26 are dead because `minSdk = 28` (lint `ObsoleteSdkInt` x2). | minSdk raised without cleaning guards. | Removed guards (**implemented**). | Lint `ObsoleteSdkInt` clean. |
 | C-04 | S3 | `data/IngestionWorker.kt` | Failures never retried while `SemanticIndexWorker` retried `IndexBusy`. | Worker policies evolved separately. | Tested `IngestionOutcomePolicy` retries recognised transient failures (busy/locked/timeout/IO/OOM) up to three attempts and keeps permanent failures terminal (**implemented**). | Unit tests cover markers, case handling, permanent failures and the retry cap. |
 | C-05 | S3 | `data/GoogleDriveClient.kt` | `Thread.sleep(wait)` in the retry path with inline backoff math. | Blocking retry copied from synchronous code. | Named, tested `DriveRetryPolicy` and an interrupt-aware sleep that restores the interrupt and throws `InterruptedIOException`; the synchronous `HttpURLConnection` API stays on IO dispatchers by design (**implemented**). | Retry timing unit-tested; interrupted requests abort promptly. |
-| C-06 | S3 | `data/OpenRouterConnector.kt` | Model-catalog cache used magic `64 * 1024` bytes and `86_400_000` ms, and the response cap was inline. | Inline tuning. | Named constants for the response cap and review-cache size/TTL (**partially implemented**); remaining: conditional (ETag) revalidation. | Stale catalog refreshes without downloading an unchanged payload. |
+| C-06 | S3 | `data/OpenRouterConnector.kt`, `data/OpenRouterPreferences.kt` | Model-catalog cache used magic size/TTL values, and every refresh downloaded the catalog again. | Inline tuning, no revalidation. | Named constants, plus conditional GET: the ETag is persisted with the catalog, sent as `If-None-Match`, and a 304 reuses cached models; a pure `catalogFetch` policy (tested) decides reuse/refetch/parse (**implemented**). | Stale catalog refreshes without downloading an unchanged payload. |
 
 ### Storage, Rust and performance
 
@@ -166,9 +166,9 @@ positive: the continuation is enqueued through `.fold(...).enqueue()`),
 
 ## Change report
 
-- **Completed and verified:** 22 findings fully (A-02, A-04, A-05, A-06, U-01,
+- **Completed and verified:** 23 findings fully (A-02, A-04, A-05, A-06, U-01,
   U-02, U-05, U-06, U-07, U-09, U-10, U-11, C-01, C-02, C-03, C-04, C-05, R-02,
-  R-03, D-01, D-02, D-04) and 2 partially (A-01, C-06).
+  R-03, D-01, D-02, D-04) and 1 partially (A-01).
 - **Remaining:** A-01 (ViewModel split), A-03/D-03 (startup measurement and
   baseline profile), U-08 (global bitmap budget), R-01 (device-scaled SQLite
   cache).
