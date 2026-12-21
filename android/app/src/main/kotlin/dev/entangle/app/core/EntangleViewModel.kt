@@ -81,7 +81,6 @@ import dev.entangle.app.domain.UserProfile
 import dev.entangle.app.domain.WordLookupState
 import dev.entangle.app.features.reader.clearBottomReaderPageCache
 import dev.entangle.app.telemetry.EntangleTelemetry
-import dev.entangle.app.telemetry.TelemetryRedactor
 import dev.entangle.app.telemetry.TelemetryStatusSnapshot
 import dev.entangle.app.tts.NarrationProfile
 import dev.entangle.app.tts.SpeechEngineKind
@@ -347,13 +346,7 @@ class EntangleViewModel(
     private val feedbackWrites = mutableSetOf<Set<String>>()
     private var activeInteractionId: String? = null
     private var bottomReaderOpenedAtMs: Long = 0L
-    private var activeBottomReaderRequestId: String? = null
-    private var activeBottomReaderConnectionId: String? = null
-    private var activeBottomReaderStatementId: String? = null
-    private var activeBottomReaderChannel: String? = null
-    private var activeBottomReaderRank: Int = 0
-    private var activeBottomReaderSourceDocId: String? = null
-    private var activeBottomReaderStartedMs: Long = 0L
+    private var bottomReaderAttribution: BottomReaderAttribution? = null
     private val readingClock =
         ReadingSessionClock(
             scope = viewModelScope,
@@ -2251,36 +2244,15 @@ class EntangleViewModel(
         windowPrefetchJob?.cancel()
         recordBottomReaderClosed()
         bottomReaderOpenedAtMs = SystemClock.elapsedRealtime()
-        val matchedRef = returnPanel?.references?.find { it.id == passage.id }
         val sourcePassage = returnPanel?.sourcePassage
-        val reqId = returnPanel?.retrievalRequestId?.ifBlank { activeInteractionId.orEmpty() } ?: activeInteractionId.orEmpty()
-        val rank =
-            matchedRef?.let { ref ->
-                if (ref.rankIndex >
-                    0
-                ) {
-                    ref.rankIndex
-                } else {
-                    (returnPanel.references.indexOfFirst { it.id == ref.id }.takeIf { it >= 0 } ?: 0) + 1
-                }
-            } ?: 0
-        val connId =
-            when {
-                sourcePassage != null && matchedRef != null -> matchedRef.resolvedConnectionId(sourcePassage.id)
-                matchedRef != null ->
-                    matchedRef.connectionId.ifBlank {
-                        TelemetryRedactor.connectionId(sourcePassage?.id.orEmpty(), passage.id, matchedRef.discoveryChannel)
-                    }
-                else -> TelemetryRedactor.connectionId(sourcePassage?.id.orEmpty(), passage.id, "DIRECT")
-            }
-        val stmtId = matchedRef?.resolvedStatementId(connId, rank) ?: TelemetryRedactor.statementId(connId, emptyList(), "DIRECT", rank)
-        activeBottomReaderRequestId = reqId
-        activeBottomReaderConnectionId = connId
-        activeBottomReaderStatementId = stmtId
-        activeBottomReaderChannel = matchedRef?.discoveryChannel ?: "DIRECT"
-        activeBottomReaderRank = rank
-        activeBottomReaderSourceDocId = sourcePassage?.documentId
-        activeBottomReaderStartedMs = SystemClock.elapsedRealtime()
+        val matchedRef = returnPanel?.references?.find { it.id == passage.id }
+        bottomReaderAttribution =
+            BottomReaderAttribution.from(
+                passage = passage,
+                returnPanel = returnPanel,
+                activeInteractionId = activeInteractionId,
+                nowMs = SystemClock.elapsedRealtime(),
+            )
         if (sourcePassage != null) {
             EntangleTelemetry.clientOrNull()?.onReaderSwitched("primary", "secondary_bottom", passage.documentId, "local")
         }
@@ -2405,17 +2377,18 @@ class EntangleViewModel(
     ) {
         val telemetry = EntangleTelemetry.clientOrNull() ?: return
         val sourceType = document?.let(::sourceTypeForDocument) ?: "local"
-        val reqId = activeBottomReaderRequestId.orEmpty()
-        val connId = activeBottomReaderConnectionId
-        val stmtId = activeBottomReaderStatementId
-        val sourceDocId = activeBottomReaderSourceDocId
+        val attribution = bottomReaderAttribution
+        val reqId = attribution?.requestId.orEmpty()
+        val connId = attribution?.connectionId
+        val stmtId = attribution?.statementId
+        val sourceDocId = attribution?.sourceDocumentId
         if (sourceDocId != null && connId != null && stmtId != null) {
             telemetry.onConnectionResultOpened(
                 retrievalRequestId = reqId,
                 connectionId = connId,
                 statementId = stmtId,
-                channel = activeBottomReaderChannel ?: "DIRECT",
-                rank = activeBottomReaderRank,
+                channel = attribution?.channel ?: "DIRECT",
+                rank = attribution?.rank ?: 0,
                 sourceDocumentId = sourceDocId,
                 targetDocumentId = anchor.documentId,
                 retrievalMode = mutableState.value.readingSettings.semanticRetrievalMode,
