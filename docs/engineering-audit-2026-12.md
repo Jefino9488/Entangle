@@ -153,7 +153,7 @@ Run on 2026-12-21 with JDK 17 and Rust 1.96.1:
 | `./gradlew :app:compileDebugKotlin :app:ktlintCheck :app:testDebugUnitTest` | pass: 170 unit tests, 0 failed |
 | `./gradlew :app:lintDebug` | pass: 0 errors, 70 warnings, 0 hints (was 74 warnings + 5 hints) |
 | `./gradlew :app:compileDebugAndroidTestKotlin` | pass |
-| `./gradlew :app:compileDebugAndroidTestKotlin :app:checkReleaseApkSize -PrustAbis=arm64-v8a` | pass: androidTest sources compile; arm64 release APK 91,749,018 bytes (< 100 MB) |
+| `./gradlew :app:compileDebugAndroidTestKotlin :app:checkReleaseApkSize -PrustAbis=arm64-v8a` | pass: androidTest sources compile; arm64 release APK 91,750,786 bytes (< 100 MB) |
 | `python3 -m unittest discover -s docs/benchmarks` | pass |
 | Instrumented tests | **API 35 x86_64 emulator: 32 tests pass across 12 classes** (`HomeAndReaderUiTest`, `ConnectedBookDockTest`, `DriveOnboardingTest`, `PaperPageTest`, `ReferenceLayoutTest`, `ReaderAnnotationTest`, `UserProfileStatsUiTest`, `TelemetryUiAcceptanceTest`, `PdfReaderPagingTest`, `SettingsSemanticUiTest`, `TtsPipelineInstrumentedTest`, and 2/3 of `AppUpdateSheetUiTest`). The remaining `AppUpdateSheetUiTest` case reads the 257 MB target APK with `readBytes()` and hits the emulator's 192 MB heap limit. On the physical API 37 phone, `WordDictionaryTest` passes but Compose UI tests are blocked by a MIUI background-activity restriction (`result code=102` from the app uid). |
 | Responsive UI (API 35 emulator) | pass: `HomeAndReaderUiTest` (3) and `ReferenceLayoutTest` (4) pass at the default phone size, at 1280x800 dp (tablet, `wm size 2560x1600` / density 320) and at 360x640 dp (compact, `wm size 720x1280` / density 320). `wm` overrides were applied to the emulator only and reset afterwards. |
