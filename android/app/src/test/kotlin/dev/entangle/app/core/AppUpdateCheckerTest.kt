@@ -5,6 +5,7 @@ import dev.entangle.app.data.VerifiedUpdateApk
 import dev.entangle.app.domain.AppUpdateRelease
 import dev.entangle.app.domain.AppUpdateState
 import dev.entangle.app.domain.NoticeText
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -22,6 +23,8 @@ class AppUpdateCheckerTest {
     private val scope = CoroutineScope(Dispatchers.Unconfined + Job())
     private val gateway = FakeGateway()
     private var state = AppUpdateState()
+    private val history = mutableListOf<AppUpdateState>()
+    private var verified: VerifiedUpdateApk? = null
     private lateinit var checker: AppUpdateChecker
     private val release =
         AppUpdateRelease(
@@ -45,7 +48,11 @@ class AppUpdateCheckerTest {
                 currentVersionName = "1.0.0",
                 currentIsDebug = false,
                 state = { state },
-                update = { transform -> state = transform(state) },
+                update = { transform ->
+                    state = transform(state)
+                    history += state
+                },
+                onVerifiedApk = { verified = it },
             )
     }
 
@@ -105,12 +112,75 @@ class AppUpdateCheckerTest {
         assertEquals(NoticeText(R.string.update_checking), state.statusNotice)
     }
 
+    @Test
+    fun downloadPublishesProgressAndTheVerifiedPackage() {
+        gateway.release = release
+        checker.check(manual = true)
+        history.clear()
+
+        checker.download()
+
+        assertTrue(history.any { it.downloadProgress == 0.5f && it.downloadedBytes == 50L })
+        assertFalse(state.downloading)
+        assertEquals(1f, state.downloadProgress)
+        assertEquals("/tmp/app.apk", state.readyApkPath)
+        assertEquals("1.2.3", state.readyApkVersion)
+        assertEquals("sha-d", state.verifiedSha256)
+        assertFalse(state.needsInstallPermission)
+        assertEquals(NoticeText(R.string.update_verified_opening), state.statusNotice)
+        assertEquals(gateway.downloadResult, verified)
+    }
+
+    @Test
+    fun downloadWithoutInstallPermissionFlagsIt() {
+        gateway.release = release
+        gateway.canInstall = false
+        checker.check(manual = true)
+
+        checker.download()
+
+        assertTrue(state.needsInstallPermission)
+        assertEquals(NoticeText(R.string.update_verified_allow_installs), state.statusNotice)
+    }
+
+    @Test
+    fun downloadFailureIsReported() {
+        gateway.release = release
+        checker.check(manual = true)
+        gateway.downloadFailure = IllegalStateException("disk full")
+
+        checker.download()
+
+        assertEquals("disk full", state.error)
+        assertFalse(state.downloading)
+        assertNull(state.downloadProgress)
+        assertNull(verified)
+    }
+
+    @Test
+    fun cancellingADownloadKeepsTheCancelledNotice() {
+        gateway.release = release
+        checker.check(manual = true)
+        gateway.downloadGate = CompletableDeferred()
+
+        checker.download()
+        checker.cancelDownload()
+        gateway.downloadGate?.complete(Unit)
+
+        assertEquals(NoticeText(R.string.update_download_cancelled), state.statusNotice)
+        assertFalse(state.downloading)
+        assertNull(verified)
+    }
+
     private class FakeGateway : AppUpdateCheckGateway {
         var includePre = false
         var canInstall = true
         var release: AppUpdateRelease? = null
         var ready: VerifiedUpdateApk? = null
         var failure: Exception? = null
+        var downloadResult = VerifiedUpdateApk(File("/tmp/app.apk"), "sha-d")
+        var downloadFailure: Exception? = null
+        var downloadGate: CompletableDeferred<Unit>? = null
 
         override fun includePreReleases(): Boolean = includePre
 
@@ -128,5 +198,15 @@ class AppUpdateCheckerTest {
         }
 
         override fun existingVerifiedApk(release: AppUpdateRelease): VerifiedUpdateApk? = ready
+
+        override suspend fun downloadAndVerify(
+            release: AppUpdateRelease,
+            onProgress: (downloaded: Long, total: Long) -> Unit,
+        ): VerifiedUpdateApk {
+            onProgress(50L, 100L)
+            downloadGate?.await()
+            downloadFailure?.let { throw it }
+            return downloadResult
+        }
     }
 }

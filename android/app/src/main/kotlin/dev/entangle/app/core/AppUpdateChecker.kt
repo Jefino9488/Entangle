@@ -1,8 +1,10 @@
 package dev.entangle.app.core
 
+import dev.entangle.app.R
 import dev.entangle.app.data.VerifiedUpdateApk
 import dev.entangle.app.domain.AppUpdateRelease
 import dev.entangle.app.domain.AppUpdateState
+import dev.entangle.app.domain.NoticeText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -23,6 +25,11 @@ internal interface AppUpdateCheckGateway {
     ): AppUpdateRelease?
 
     fun existingVerifiedApk(release: AppUpdateRelease): VerifiedUpdateApk?
+
+    suspend fun downloadAndVerify(
+        release: AppUpdateRelease,
+        onProgress: (downloaded: Long, total: Long) -> Unit,
+    ): VerifiedUpdateApk
 }
 
 /**
@@ -38,8 +45,10 @@ internal class AppUpdateChecker(
     private val currentIsDebug: Boolean,
     private val state: () -> AppUpdateState,
     private val update: ((AppUpdateState) -> AppUpdateState) -> Unit,
+    private val onVerifiedApk: (VerifiedUpdateApk) -> Unit,
 ) {
     private var job: Job? = null
+    private var downloadJob: Job? = null
 
     fun check(manual: Boolean) {
         val current = state()
@@ -95,6 +104,88 @@ internal class AppUpdateChecker(
                     }
                 }
             }
+    }
+
+    fun download() {
+        val current = state()
+        val release = current.availableRelease ?: return
+        if (current.downloading) return
+        downloadJob?.cancel()
+        downloadJob =
+            scope.launch {
+                update {
+                    it.copy(
+                        downloading = true,
+                        downloadProgress = 0f,
+                        downloadedBytes = 0L,
+                        totalBytes = release.apkSizeBytes,
+                        error = null,
+                        statusNotice = NoticeText(R.string.update_downloading, listOf(release.versionName)),
+                    )
+                }
+                try {
+                    val verified =
+                        gateway.downloadAndVerify(release) { downloaded, total ->
+                            val fraction =
+                                if (total > 0L) {
+                                    (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                                } else {
+                                    null
+                                }
+                            update {
+                                it.copy(
+                                    downloadProgress = fraction,
+                                    downloadedBytes = downloaded,
+                                    totalBytes = total,
+                                )
+                            }
+                        }
+                    val permitted = gateway.canInstallPackages()
+                    update {
+                        it.copy(
+                            downloading = false,
+                            downloadProgress = 1f,
+                            readyApkPath = verified.file.absolutePath,
+                            readyApkVersion = release.versionName,
+                            verifiedSha256 = verified.sha256Hex,
+                            needsInstallPermission = !permitted,
+                            error = null,
+                            statusNotice = AppUpdateNoticePolicy.afterDownload(permitted),
+                        )
+                    }
+                    onVerifiedApk(verified)
+                } catch (cancelled: CancellationException) {
+                    update {
+                        it.copy(
+                            downloading = false,
+                            downloadProgress = null,
+                            statusNotice = NoticeText(R.string.update_download_cancelled),
+                        )
+                    }
+                    throw cancelled
+                } catch (error: Exception) {
+                    update {
+                        it.copy(
+                            downloading = false,
+                            downloadProgress = null,
+                            statusNotice = null,
+                            error = error.message ?: "Could not download update.",
+                        )
+                    }
+                }
+            }
+    }
+
+    fun cancelDownload() {
+        downloadJob?.cancel()
+        downloadJob = null
+        update {
+            it.copy(
+                downloading = false,
+                downloadProgress = null,
+                statusNotice = NoticeText(R.string.update_download_cancelled),
+            )
+        }
     }
 
     fun cancel() {

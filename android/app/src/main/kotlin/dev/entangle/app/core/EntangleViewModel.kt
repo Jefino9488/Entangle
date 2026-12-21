@@ -356,6 +356,11 @@ class EntangleViewModel(
 
                     override fun existingVerifiedApk(release: dev.entangle.app.domain.AppUpdateRelease) =
                         appUpdateManager.existingVerifiedApk(release)
+
+                    override suspend fun downloadAndVerify(
+                        release: dev.entangle.app.domain.AppUpdateRelease,
+                        onProgress: (downloaded: Long, total: Long) -> Unit,
+                    ) = appUpdateManager.downloadAndVerify(release, onProgress)
                 },
             currentVersionName = BuildConfig.VERSION_NAME,
             currentIsDebug = BuildConfig.DEBUG,
@@ -363,8 +368,8 @@ class EntangleViewModel(
             update = { transform ->
                 mutableState.update { it.copy(appUpdate = transform(it.appUpdate)) }
             },
+            onVerifiedApk = { verified -> launchInstallIntentForVerified(verified.file) },
         )
-    private var appUpdateDownloadJob: Job? = null
     private val bottomReaderLoader =
         BottomReaderContentLoader(
             scope = viewModelScope,
@@ -3127,107 +3132,10 @@ class EntangleViewModel(
 
     fun checkForAppUpdates(manual: Boolean = true) = appUpdateChecker.check(manual)
 
-    fun downloadAndPrepareUpdate() {
-        val release = mutableState.value.appUpdate.availableRelease ?: return
-        if (mutableState.value.appUpdate.downloading) return
-        appUpdateDownloadJob?.cancel()
-        appUpdateDownloadJob =
-            viewModelScope.launch {
-                mutableState.update {
-                    it.copy(
-                        appUpdate =
-                            it.appUpdate.copy(
-                                downloading = true,
-                                downloadProgress = 0f,
-                                downloadedBytes = 0L,
-                                totalBytes = release.apkSizeBytes,
-                                error = null,
-                                statusNotice = NoticeText(R.string.update_downloading, listOf(release.versionName)),
-                            ),
-                    )
-                }
-                try {
-                    val verified =
-                        appUpdateManager.downloadAndVerify(release) { downloaded, total ->
-                            val frac =
-                                if (total > 0L) {
-                                    (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-                                } else {
-                                    null
-                                }
-                            mutableState.update {
-                                it.copy(
-                                    appUpdate =
-                                        it.appUpdate.copy(
-                                            downloadProgress = frac,
-                                            downloadedBytes = downloaded,
-                                            totalBytes = total,
-                                        ),
-                                )
-                            }
-                        }
-                    val permitted = appUpdateManager.canInstallPackages()
-                    mutableState.update {
-                        it.copy(
-                            appUpdate =
-                                it.appUpdate.copy(
-                                    downloading = false,
-                                    downloadProgress = 1f,
-                                    readyApkPath = verified.file.absolutePath,
-                                    readyApkVersion = release.versionName,
-                                    verifiedSha256 = verified.sha256Hex,
-                                    needsInstallPermission = !permitted,
-                                    error = null,
-                                    statusNotice = AppUpdateNoticePolicy.afterDownload(permitted),
-                                ),
-                        )
-                    }
-                    launchInstallIntentForVerified(verified.file)
-                } catch (
-                    cancelled: CancellationException,
-                ) {
-                    mutableState.update {
-                        it.copy(
-                            appUpdate =
-                                it.appUpdate.copy(
-                                    downloading = false,
-                                    downloadProgress = null,
-                                    statusNotice = NoticeText(R.string.update_download_cancelled),
-                                ),
-                        )
-                    }
-                    throw cancelled
-                } catch (
-                    error: Exception,
-                ) {
-                    mutableState.update {
-                        it.copy(
-                            appUpdate =
-                                it.appUpdate.copy(
-                                    downloading = false,
-                                    downloadProgress = null,
-                                    statusNotice = null,
-                                    error = error.message ?: "Could not download update.",
-                                ),
-                        )
-                    }
-                }
-            }
-    }
+    fun downloadAndPrepareUpdate() = appUpdateChecker.download()
 
     fun cancelAppUpdateDownload() {
-        appUpdateDownloadJob?.cancel()
-        appUpdateDownloadJob = null
-        mutableState.update {
-            it.copy(
-                appUpdate =
-                    it.appUpdate.copy(
-                        downloading = false,
-                        downloadProgress = null,
-                        statusNotice = NoticeText(R.string.update_download_cancelled),
-                    ),
-            )
-        }
+        appUpdateChecker.cancelDownload()
     }
 
     fun requestInstallReadyUpdate() {
