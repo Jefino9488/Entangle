@@ -36,8 +36,6 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -90,7 +88,8 @@ internal fun AssistantChatScreen(
 ) {
     var input by rememberSaveable { mutableStateOf("") }
     var scopeThisBook by rememberSaveable { mutableStateOf(true) }
-    var scopeMenu by remember { mutableStateOf(false) }
+    var taggedIds by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    var bookPicker by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     var modelSheet by remember { mutableStateOf(false) }
     var notesSheet by remember { mutableStateOf(false) }
@@ -111,8 +110,19 @@ internal fun AssistantChatScreen(
 
     fun send(text: String) {
         if (text.isBlank() || state.assistantThinking) return
-        viewModel.sendAssistantMessage(text, if (scopeThisBook) state.selectedDocument?.id else null)
+        val ids =
+            when {
+                taggedIds.isNotEmpty() -> taggedIds
+                scopeThisBook -> listOfNotNull(state.selectedDocument?.id)
+                else -> emptyList()
+            }
+        viewModel.sendAssistantMessage(
+            question = text,
+            documentId = state.selectedDocument?.id,
+            documentIds = ids,
+        )
         input = ""
+        taggedIds = emptyList()
         focus.clearFocus()
     }
 
@@ -224,6 +234,21 @@ internal fun AssistantChatScreen(
             }
         }
 
+        if (taggedIds.isNotEmpty()) {
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                taggedIds.forEach { id ->
+                    val title = state.documents.firstOrNull { it.id == id }?.title ?: id
+                    AssistChip(
+                        onClick = { taggedIds = taggedIds - id },
+                        label = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    )
+                }
+            }
+        }
+
         Surface(
             shape = CircleShape,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -233,31 +258,15 @@ internal fun AssistantChatScreen(
                 Modifier.padding(start = 6.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box {
-                    IconButton(onClick = { scopeMenu = true }) {
-                        Icon(Icons.Default.Add, stringResource(R.string.chat_scope_menu))
-                    }
-                    DropdownMenu(expanded = scopeMenu, onDismissRequest = { scopeMenu = false }) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.chat_scope_all)) },
-                            onClick = {
-                                scopeThisBook = false
-                                scopeMenu = false
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.chat_scope_book)) },
-                            enabled = hasBook,
-                            onClick = {
-                                scopeThisBook = true
-                                scopeMenu = false
-                            },
-                        )
-                    }
+                IconButton(onClick = { bookPicker = true }) {
+                    Text("@", style = MaterialTheme.typography.titleLarge)
                 }
                 BasicTextField(
                     value = input,
-                    onValueChange = { input = it },
+                    onValueChange = {
+                        input = it
+                        if (it.endsWith("@")) bookPicker = true
+                    },
                     modifier = Modifier.weight(1f).testTag("assistantChatInput"),
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
                     maxLines = 4,
@@ -288,6 +297,51 @@ internal fun AssistantChatScreen(
                         stringResource(R.string.chat_send),
                         tint = MaterialTheme.colorScheme.onPrimary,
                     )
+                }
+            }
+        }
+    }
+
+    if (bookPicker) {
+        ModalBottomSheet(onDismissRequest = { bookPicker = false }, sheetState = sheetState) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
+                Text(stringResource(R.string.chat_tag_title), style = MaterialTheme.typography.titleLarge)
+                Text(
+                    stringResource(R.string.chat_tag_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (state.documents.isEmpty()) {
+                    Text(
+                        stringResource(R.string.chat_tag_empty),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 12.dp),
+                    )
+                } else {
+                    LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                        items(state.documents) { document ->
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        taggedIds =
+                                            if (document.id in taggedIds) taggedIds - document.id else taggedIds + document.id
+                                    }.padding(vertical = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    if (document.id in taggedIds) Icons.Default.Check else Icons.Default.Add,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                                Text(document.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+                TextButton(onClick = { bookPicker = false }, modifier = Modifier.align(Alignment.End)) {
+                    Text(stringResource(R.string.action_done))
                 }
             }
         }

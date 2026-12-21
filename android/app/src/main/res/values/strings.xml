@@ -21,6 +21,9 @@
     <string name="chat_scope_book">This book</string>
     <string name="chat_scope_all">All books</string>
     <string name="chat_scope_menu">Search scope</string>
+    <string name="chat_tag_title">Tag books</string>
+    <string name="chat_tag_hint">Tagged books are searched first. Type @ in the message to open this list.</string>
+    <string name="chat_tag_empty">No books in your library yet.</string>
     <string name="chat_input_hint">Ask Entangle</string>
     <string name="chat_send">Send</string>
     <string name="chat_model_settings">Switch model</string>

@@ -2814,6 +2814,7 @@ class EntangleViewModel(
     fun sendAssistantMessage(
         question: String,
         documentId: String? = mutableState.value.selectedDocument?.id,
+        documentIds: List<String> = emptyList(),
     ) {
         val trimmed = question.trim()
         if (trimmed.isEmpty() || mutableState.value.assistantThinking) return
@@ -2822,7 +2823,14 @@ class EntangleViewModel(
         }
         assistantJob.launch {
             try {
-                val scope = ToolScope(currentDocumentId = documentId)
+                val documents = mutableState.value.documents
+                val scope =
+                    ToolScope(
+                        documentIds = documentIds,
+                        currentDocumentId = documentId,
+                        currentBookTitle = documentId?.let { id -> documents.firstOrNull { it.id == id }?.title },
+                        documentTitles = documentIds.mapNotNull { id -> documents.firstOrNull { it.id == id }?.title },
+                    )
                 val useModel =
                     mutableState.value.openRouter.enabled &&
                         mutableState.value.openRouter.hasKey &&

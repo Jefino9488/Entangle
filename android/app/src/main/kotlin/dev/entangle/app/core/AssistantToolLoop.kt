@@ -62,6 +62,8 @@ internal fun interface ToolModel {
 internal data class ToolScope(
     val documentIds: List<String> = emptyList(),
     val currentDocumentId: String? = null,
+    val currentBookTitle: String? = null,
+    val documentTitles: List<String> = emptyList(),
 )
 
 internal interface LibraryToolbox {
@@ -109,7 +111,7 @@ internal class AssistantToolLoop(
     ): ToolLoopOutcome {
         val messages =
             mutableListOf(
-                ChatMessage("system", SYSTEM_PROMPT),
+                ChatMessage("system", systemPrompt(scope)),
                 ChatMessage("user", question),
             )
         val seen = mutableSetOf<Pair<String, String>>()
@@ -203,10 +205,18 @@ internal class AssistantToolLoop(
             .take(MAX_SYNTHESIZED)
             .joinToString("\n") { "• ${it.book} — ${it.text} [${it.passageId}]" }
 
+    private fun systemPrompt(scope: ToolScope): String =
+        buildString {
+            append("Answer using only tool results. Cite passage ids like [book1:p:42]. ")
+            append("Call a tool when you need evidence; never invent a passage id or book title. ")
+            scope.currentBookTitle?.let { append("The reader has this book open: \"$it\". ") }
+            if (scope.documentTitles.isNotEmpty()) {
+                append("The reader tagged these books: ${scope.documentTitles.joinToString("; ") { "\"$it\"" }}. ")
+            }
+            append("If the question says 'this book' or 'the book I am reading', use the open book instead of asking which one.")
+        }
+
     private companion object {
         const val MAX_SYNTHESIZED = 6
-        const val SYSTEM_PROMPT =
-            "Answer using only tool results. Cite passage ids like [book1:p:42]. " +
-                "Call a tool when you need more evidence. Never invent a passage id."
     }
 }

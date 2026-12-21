@@ -62,7 +62,8 @@ internal class RustLibraryToolbox(
                 if (query.isEmpty()) {
                     ToolResult.error("missing query")
                 } else {
-                    result(source.search(query, scope.currentDocumentId))
+                    val passages = source.search(query, scope.currentDocumentId)
+                    result(if (scope.documentIds.isEmpty()) passages else passages.filter { it.documentId in scope.documentIds })
                 }
             }
             WINDOW -> {
