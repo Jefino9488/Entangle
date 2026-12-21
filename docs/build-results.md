@@ -215,3 +215,11 @@ After moving page loading and window prefetch into `PagePreviewController`: `Pdf
 - arm64 release gate: **91,767,602 bytes**.
 
 These remain emulator numbers; TTID varies roughly ±15% between runs.
+
+## Verification sweep for the bounds/folder policies (API 35 emulator, 2026-12-21)
+
+- Instrumented suite: all 12 Compose classes pass, **35 tests**.
+- `StartupBenchmark`: TTID median **1,274.3 ms** (min 1,086.3, max 1,614.7), 9 frames, heap max **8,811 KiB**, anonymous RSS max **51,848 KiB**, frame CPU P50 32.7 / P95 986.0 ms.
+- arm64 release gate: **91,768,854 bytes**.
+
+All metrics are within the recorded budgets; the emulator TTID still varies by roughly ±15% between runs.
