@@ -431,8 +431,7 @@ class EntangleViewModel(
         )
     private var primaryPageDirection = 1
     private val positionMutex = Mutex()
-    private val connectionMutex = Mutex()
-    private val feedbackWrites = mutableSetOf<Set<String>>()
+    private val connectionFeedbackStore = ConnectionFeedbackStore()
     private var activeInteractionId: String? = null
     private var bottomReaderOpenedAtMs: Long = 0L
     private var bottomReaderAttribution: BottomReaderAttribution? = null
@@ -1299,7 +1298,7 @@ class EntangleViewModel(
                         previous = previous,
                         returnReader = returnReader,
                         otherBooksOnly = otherBooksOnly,
-                        feedbackSaving = feedbackWrites.filter { passage.id in it }.map { (it - passage.id).single() }.toSet(),
+                        feedbackSaving = connectionFeedbackStore.feedbackSavingFor(passage.id),
                         retrievalRequestId = retrievalRequestId,
                         retrievalMode = activeMode,
                     ),
@@ -1308,7 +1307,7 @@ class EntangleViewModel(
         referenceJob.launch {
             try {
                 val reviewCandidates =
-                    connectionMutex.withLock {
+                    connectionFeedbackStore.withLock {
                         val outcome = passageConnections.groupedPassageRelationsProfiled(passage.id, otherBooksOnly, 8)
                         val rawGrouped = outcome?.grouped
                         val rawFallback =
@@ -1619,13 +1618,13 @@ class EntangleViewModel(
                 previousFeedback = targetRef.feedback,
                 previousReason = targetRef.feedbackReason,
             )
-        if (!feedbackWrites.add(pair)) return
+        if (!connectionFeedbackStore.begin(pair)) return
         mutableState.update {
             it.copy(referencePanel = panel.copy(feedbackSaving = panel.feedbackSaving + target, feedbackNotice = null))
         }
         viewModelScope.launch {
             try {
-                connectionMutex.withLock {
+                connectionFeedbackStore.withLock {
                     passageConnections.setConnectionFeedback(source, target, feedback)
                     EntangleTelemetry.clientOrNull()?.onConnectionFeedbackAction(
                         retrievalRequestId = payload.retrievalRequestId,
@@ -1666,7 +1665,7 @@ class EntangleViewModel(
             } catch (_: Exception) {
                 updateFeedbackPanel(pair) { current, _ -> current.copy(feedbackNotice = notice(R.string.feedback_save_failed)) }
             } finally {
-                feedbackWrites.remove(pair)
+                connectionFeedbackStore.end(pair)
                 updateFeedbackPanel(pair) { current, related -> current.copy(feedbackSaving = current.feedbackSaving - related) }
             }
         }
