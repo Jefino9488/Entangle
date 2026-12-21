@@ -16,8 +16,8 @@ on the reference device first.
 | Rust workspace tests | 65 core + 93 bindings | must not decrease | `cargo test --workspace --exclude entangle-inference` |
 | Android lint | 0 errors, 70 warnings | 0 errors; warnings must not increase | `:app:lintDebug` |
 | `EntangleViewModel` size | 3,855 lines | 3,860 lines, lowered as slices move out | `ViewModelSizeBudgetTest` |
-| Cold start, first frame | **TBD** | TBD after macrobenchmark baseline | Macrobenchmark (not yet available) |
-| Tab switch, reader first paint | **TBD** | TBD after macrobenchmark baseline | Macrobenchmark (not yet available) |
+| Cold start, time-to-initial-display (API 35 emulator) | 1,077.8 ms median | <= 1,300 ms median | `:benchmark:connectedBenchmarkAndroidTest` (`StartupBenchmark`) |
+| Tab switch, frame CPU p95 (API 35 emulator) | 859.1 ms | <= 1,100 ms | `:benchmark:connectedBenchmarkAndroidTest` |
 
 ## Rules
 

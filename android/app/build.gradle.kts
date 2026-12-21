@@ -134,9 +134,22 @@ android {
                 signingConfig = signingConfigs.getByName("release")
             }
         }
+        // Release-shaped, installable, profileable target for macrobenchmarks.
+        create("benchmark") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
+            isDebuggable = false
+            isMinifyEnabled = false
+            isShrinkResources = false
+        }
     }
     if (bundleSemanticModel.get()) {
         sourceSets.getByName("release").assets.srcDir(files(generatedEmbeddingAssets).builtBy(stageBundledEmbedding))
+    }
+    sourceSets {
+        // The benchmark variant is release-shaped, so it uses the release diagnostics stub.
+        getByName("benchmark").java.srcDir("src/release/kotlin")
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

@@ -169,3 +169,14 @@ Harness: `cargo test -p entangle-core --release --locked sqlite_cache_size_bench
 | 64 MiB | 0.2 ms |
 
 No cache-size sensitivity was measurable at this corpus size, so the 4 MiB default was kept. `SqliteMemoryConfig` and `Store::open_with_memory` now allow the value to be changed when a representative library shows a difference.
+
+## Macrobenchmark cold startup (API 35 emulator, 2026-12-21)
+
+Harness: test-only `:benchmark` module (`StartupBenchmark`, `StartupTimingMetric` + `FrameTimingMetric`, 5 iterations, `ANDROID_SERIAL=emulator-5554 ./gradlew :benchmark:connectedBenchmarkAndroidTest`). Emulator numbers are not representative of the Redmi hardware.
+
+| Build | TTID median (min-max) | Frames median | Frame CPU P50 / P95 / P99 |
+| --- | --- | --- | --- |
+| Pre-warm tabs | 1,077.8 ms (1,032.5-1,248.6) | 10 | 30.8 / 859.1 / 1,009.5 ms |
+| Compose tabs on demand | 1,258.1 ms (1,136.0-1,294.5) | 10 | 34.5 / 1,022.7 / 1,071.2 ms |
+
+The pre-warm is kept: removing it made both startup and frame CPU worse in this repeated-run harness.
