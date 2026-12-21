@@ -1227,18 +1227,20 @@ class EntangleViewModel(
     }
 
     private fun schedulePdfBoundsIfReady(document: LibraryDocument) {
-        if (document.mediaType != "application/pdf" || Build.VERSION.SDK_INT < 35) return
         val state = mutableState.value
-        val current = state.selectedDocument ?: return
-        if (current.id != document.id || current.pageIndex != document.pageIndex) return
-        val pagePassages = state.passages.filter { it.documentId == document.id && it.pageNumber == document.pageIndex + 1 }
-        if (pagePassages.isEmpty()) return
-        val targetKey = document.id to document.pageIndex
-        if (cachedBoundsKey == targetKey && state.pdfPassageBounds.isNotEmpty()) return
-        val previewReady =
-            document.cachedLocally ||
-                (state.preview?.let { it.pageIndex == document.pageIndex && it.bitmap != null } == true)
-        if (!previewReady) return
+        val request =
+            PdfBoundsRequest(
+                document = document,
+                selected = state.selectedDocument,
+                passages = state.passages,
+                preview = state.preview,
+                cachedKey = cachedBoundsKey,
+                existingBounds = state.pdfPassageBounds,
+                sdkInt = Build.VERSION.SDK_INT,
+            )
+        if (!PdfBoundsPolicy.shouldCompute(request)) return
+        val pagePassages = request.pagePassages
+        val targetKey = request.targetKey
         boundsJob.cancel()
         boundsJob.launch {
             val bounds = computePdfBoundsSafely(document, pagePassages)
