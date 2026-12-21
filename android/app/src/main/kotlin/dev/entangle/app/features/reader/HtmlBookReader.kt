@@ -24,7 +24,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.viewinterop.AndroidView
+import dev.entangle.app.R
 import dev.entangle.app.data.EpubChapter
 import dev.entangle.app.domain.ReadingSettings
 import dev.entangle.app.features.discover.sanitizeNovelChapterBody
@@ -70,6 +72,7 @@ internal fun HtmlBookReader(
     var sessionReady by remember(session) { mutableStateOf(false) }
     var pageLoaded by remember(session) { mutableStateOf(false) }
     var error by remember(session) { mutableStateOf<String?>(null) }
+    val loadFailedMessage = stringResource(R.string.reader_html_load_failed)
     var webView by remember(session) { mutableStateOf<WebView?>(null) }
     var lastHandledCommandId by remember(session) { mutableLongStateOf(-1L) }
     val chaptersJson = remember(chapters) { JSONArray(chapters.map { it.anchor }).toString() }
@@ -98,7 +101,7 @@ internal fun HtmlBookReader(
             }
             sessionReady = true
         } catch (_: Exception) {
-            error = "Could not load HTML document."
+            error = loadFailedMessage
         }
     }
 

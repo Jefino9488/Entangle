@@ -208,6 +208,10 @@
     <string name="update_permission_granted">Install permission granted. Opening installer…</string>
     <string name="update_enable_install_source">Enable \'Allow from this source\' in Settings, then return to Entangle.</string>
 
+    <string name="reader_epub_open_failed">Could not open this EPUB.</string>
+    <string name="reader_html_load_failed">Could not load HTML document.</string>
+    <string name="relationship_save_failed">Could not save. Check that the passage is still indexed.</string>
+
     <!-- Notices -->
     <string name="lookup_open_text_view">Open Text view to look up words on this Android version.</string>
     <string name="lookup_hold_word">Hold directly on a printed word. Scanned pages need selectable text.</string>

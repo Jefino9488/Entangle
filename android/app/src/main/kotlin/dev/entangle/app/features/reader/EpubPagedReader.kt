@@ -32,8 +32,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import dev.entangle.app.R
 import dev.entangle.app.data.EpubChapter
 import dev.entangle.app.domain.ReaderAnnotation
 import dev.entangle.app.domain.ReadingSettings
@@ -220,6 +222,7 @@ internal fun EpubPagedReader(
     var pageLoaded by remember(session) { mutableStateOf(false) }
     var firstPainted by remember(session) { mutableStateOf(false) }
     var error by remember(session) { mutableStateOf<String?>(null) }
+    val openFailedMessage = stringResource(R.string.reader_epub_open_failed)
     var webView by remember(session) { mutableStateOf<WebView?>(null) }
     var lastHandledCommandId by remember(session) { mutableLongStateOf(-1L) }
     var lastHandledSearchId by remember(session) { mutableLongStateOf(-1L) }
@@ -265,7 +268,7 @@ internal fun EpubPagedReader(
             }
             sessionReady = true
         } catch (_: Exception) {
-            error = "Could not open this EPUB."
+            error = openFailedMessage
         }
     }
 

@@ -100,6 +100,7 @@ internal fun ReaderRelationshipDialog(
                 enabled = !saving,
             )
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            val saveFailedMessage = stringResource(R.string.relationship_save_failed)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(onDismiss, enabled = !saving) { Text(stringResource(R.string.action_cancel)) }
                 Button(
@@ -114,7 +115,7 @@ internal fun ReaderRelationshipDialog(
                                 } catch (cancelled: CancellationException) {
                                     throw cancelled
                                 } catch (_: Exception) {
-                                    error = "Could not save. Check that the passage is still indexed."
+                                    error = saveFailedMessage
                                 } finally {
                                     saving = false
                                 }
