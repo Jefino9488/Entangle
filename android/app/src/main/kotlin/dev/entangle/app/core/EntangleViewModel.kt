@@ -432,6 +432,43 @@ class EntangleViewModel(
     private var primaryPageDirection = 1
     private val positionMutex = Mutex()
     private val connectionFeedbackStore = ConnectionFeedbackStore()
+    private val connectionFeedbackController =
+        ConnectionFeedbackController(
+            scope = viewModelScope,
+            store = connectionFeedbackStore,
+            panels = referencePanelController,
+            persist = { source, target, feedback -> passageConnections.setConnectionFeedback(source, target, feedback) },
+            categoryOf = ::categoryLabelForDocument,
+            failureNotice = { notice(R.string.feedback_save_failed) },
+            onCompleted = { completion ->
+                val payload = completion.payload
+                EntangleTelemetry.clientOrNull()?.onConnectionFeedbackAction(
+                    retrievalRequestId = payload.retrievalRequestId,
+                    connectionId = payload.connectionId,
+                    statementId = payload.statementId,
+                    vote = payload.vote,
+                    feedbackReason = payload.feedbackReason,
+                    channel = payload.channel,
+                    rank = payload.rank,
+                    retrievalMode = payload.retrievalMode,
+                    sourceDocumentId = payload.sourceDocumentId,
+                    targetDocumentId = payload.targetDocumentId,
+                    sourceCategory = payload.sourceCategory,
+                    targetCategory = payload.targetCategory,
+                )
+                if (completion.feedback != null) {
+                    profileStatsStore.recordFeedbackSubmitted()
+                    refreshProfileAndStats()
+                }
+                AppDiagnostics.recordConnectionFeedback(
+                    completion.interactionId,
+                    completion.sourcePassage,
+                    completion.reference,
+                    completion.feedback,
+                )
+                refreshTelemetryStatus()
+            },
+        )
     private var activeInteractionId: String? = null
     private var bottomReaderOpenedAtMs: Long = 0L
     private var bottomReaderAttribution: BottomReaderAttribution? = null
@@ -1599,76 +1636,7 @@ class EntangleViewModel(
         target: String,
         feedback: ConnectionFeedback?,
     ) {
-        val panel = mutableState.value.referencePanel ?: return
-        val sourcePassageObj = panel.sourcePassage
-        val source = sourcePassageObj?.id ?: return
-        if (source == target) return
-        val selection = ReferenceSelection.from(panel, target) ?: return
-        val targetRef = selection.reference
-        val interactionIdSnapshot = panel.retrievalRequestId.ifBlank { activeInteractionId.orEmpty() }
-        val pair = setOf(source, target)
-        val payload =
-            ConnectionFeedbackPayload.from(
-                panel = panel,
-                selection = selection,
-                sourcePassage = sourcePassageObj,
-                feedback = feedback,
-                interactionId = interactionIdSnapshot,
-                categoryOf = ::categoryLabelForDocument,
-                previousFeedback = targetRef.feedback,
-                previousReason = targetRef.feedbackReason,
-            )
-        if (!connectionFeedbackStore.begin(pair)) return
-        mutableState.update {
-            it.copy(referencePanel = panel.copy(feedbackSaving = panel.feedbackSaving + target, feedbackNotice = null))
-        }
-        viewModelScope.launch {
-            try {
-                connectionFeedbackStore.withLock {
-                    passageConnections.setConnectionFeedback(source, target, feedback)
-                    EntangleTelemetry.clientOrNull()?.onConnectionFeedbackAction(
-                        retrievalRequestId = payload.retrievalRequestId,
-                        connectionId = payload.connectionId,
-                        statementId = payload.statementId,
-                        vote = payload.vote,
-                        feedbackReason = payload.feedbackReason,
-                        channel = payload.channel,
-                        rank = payload.rank,
-                        retrievalMode = payload.retrievalMode,
-                        sourceDocumentId = payload.sourceDocumentId,
-                        targetDocumentId = payload.targetDocumentId,
-                        sourceCategory = payload.sourceCategory,
-                        targetCategory = payload.targetCategory,
-                    )
-                    if (feedback != null) {
-                        profileStatsStore.recordFeedbackSubmitted()
-                        refreshProfileAndStats()
-                    }
-                    AppDiagnostics.recordConnectionFeedback(
-                        interactionIdSnapshot,
-                        sourcePassageObj,
-                        targetRef.copy(feedbackReason = null),
-                        feedback,
-                    )
-                    updateFeedbackPanel(pair) { current, related ->
-                        current.withUpdatedReference(related) {
-                            it.copy(
-                                feedback = feedback,
-                                feedbackReason = if (feedback == it.feedback) it.feedbackReason else null,
-                            )
-                        }
-                    }
-                    refreshTelemetryStatus()
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                updateFeedbackPanel(pair) { current, _ -> current.copy(feedbackNotice = notice(R.string.feedback_save_failed)) }
-            } finally {
-                connectionFeedbackStore.end(pair)
-                updateFeedbackPanel(pair) { current, related -> current.copy(feedbackSaving = current.feedbackSaving - related) }
-            }
-        }
+        connectionFeedbackController.submit(target, feedback, activeInteractionId)
     }
 
     private fun updateFeedbackPanel(
