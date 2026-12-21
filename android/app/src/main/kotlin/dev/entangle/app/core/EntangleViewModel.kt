@@ -1730,13 +1730,6 @@ class EntangleViewModel(
         connectionFeedbackController.submit(target, feedback, activeInteractionId)
     }
 
-    private fun updateFeedbackPanel(
-        pair: Set<String>,
-        update: (ReferencePanelState, String) -> ReferencePanelState,
-    ) {
-        referencePanelController.updateFeedback(pair, update)
-    }
-
     fun stopPassageReview() {
         if (mutableState.value.referencePanel?.reviewLoading != true) return
         referenceJob.cancel()
@@ -2845,16 +2838,6 @@ class EntangleViewModel(
             }
         }
     }
-
-    private fun neighborsFor(
-        documentId: String,
-        pageIndex: Int,
-    ): Map<Int, Bitmap> = pagePreviewController.neighbors(documentId, pageIndex)
-
-    private fun trimSlidingCache(
-        documentId: String,
-        centerPage: Int,
-    ) = pagePreviewController.trim(documentId, centerPage)
 
     fun retryOriginalPdf() {
         mutableState.value.selectedDocument?.let(::loadPreview)
