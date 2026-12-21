@@ -910,15 +910,14 @@ class EntangleViewModel(
                         val found = FolderScanner.scanTree(getApplication(), treeUri)
                         for (file in found) {
                             val uriKey = file.uri.toString()
-                            if (uriKey in knownKeys || file.dedupKey in knownKeys || file.displayName.lowercase() in existingTitles) {
+                            if (!FolderImportPolicy.isNew(uriKey, file.dedupKey, file.displayName, knownKeys, existingTitles)) {
                                 continue
                             }
                             runCatching {
                                 val doc = repository.importDocumentWithName(file.uri, file.displayName)
                                 preferences.markSourceImported(uriKey)
                                 preferences.markSourceImported(file.dedupKey)
-                                knownKeys.add(uriKey)
-                                knownKeys.add(file.dedupKey)
+                                knownKeys.addAll(FolderImportPolicy.keysAfterImport(uriKey, file.dedupKey))
                                 existingTitles.add(file.displayName.lowercase())
                                 if (doc.ingestionState != "ready") {
                                     IngestionWorker.enqueue(getApplication(), doc.id)
