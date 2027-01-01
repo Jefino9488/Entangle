@@ -23,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -31,8 +32,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import dev.entangle.app.R
 import dev.entangle.app.data.EpubChapter
 import dev.entangle.app.domain.ReaderAnnotation
 import dev.entangle.app.domain.ReadingSettings
@@ -101,7 +104,7 @@ internal fun resolveEpubStyle(settings: ReadingSettings): EpubTypographyStyle {
         }
     return EpubTypographyStyle(
         fontFamily = fontFamily,
-        fontWeight = settings.fontWeight.coerceIn(300, 600),
+        fontWeight = settings.normalized().fontWeight,
         fontSizePx = settings.fontSize.toInt().coerceIn(12, 34),
         lineSpacing = settings.lineSpacing.coerceIn(1.0f, 2.2f),
         textAlignCss = effectiveAlign,
@@ -219,10 +222,11 @@ internal fun EpubPagedReader(
     var pageLoaded by remember(session) { mutableStateOf(false) }
     var firstPainted by remember(session) { mutableStateOf(false) }
     var error by remember(session) { mutableStateOf<String?>(null) }
+    val openFailedMessage = stringResource(R.string.reader_epub_open_failed)
     var webView by remember(session) { mutableStateOf<WebView?>(null) }
-    var lastHandledCommandId by remember(session) { mutableStateOf(-1L) }
-    var lastHandledSearchId by remember(session) { mutableStateOf(-1L) }
-    var lastClearSelSeq by remember(session) { mutableStateOf(clearSelectionSeq) }
+    var lastHandledCommandId by remember(session) { mutableLongStateOf(-1L) }
+    var lastHandledSearchId by remember(session) { mutableLongStateOf(-1L) }
+    var lastClearSelSeq by remember(session) { mutableLongStateOf(clearSelectionSeq) }
 
     val anchorsJson =
         remember(chapters) {
@@ -264,7 +268,7 @@ internal fun EpubPagedReader(
             }
             sessionReady = true
         } catch (_: Exception) {
-            error = "Could not open this EPUB."
+            error = openFailedMessage
         }
     }
 

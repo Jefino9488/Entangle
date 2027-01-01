@@ -5,4 +5,3 @@ CREATE INDEX IF NOT EXISTS passages_edition_page_ordinal ON passages(edition_id,
 ALTER TABLE documents ADD COLUMN pdf_next_page INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE documents ADD COLUMN pdf_page_count INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE documents ADD COLUMN pdf_skipped_pages INTEGER NOT NULL DEFAULT 0;
-PRAGMA user_version = 9;

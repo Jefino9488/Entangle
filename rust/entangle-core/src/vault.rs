@@ -144,6 +144,17 @@ impl Store {
                 "Restore the backup into an empty Entangle library".into(),
             ));
         }
+        {
+            let snapshot = Connection::open(path)?;
+            let version: i32 =
+                snapshot.pragma_query_value(None, "user_version", |row| row.get(0))?;
+            if version > crate::CURRENT_SCHEMA_VERSION {
+                return Err(CoreError::Validation(
+                    "This backup was made by a newer version of Entangle. Update Entangle before restoring it."
+                        .into(),
+                ));
+            }
+        }
         let snapshot = Store::open(path)?;
         let db = &snapshot.connection;
         let integrity: String = db.pragma_query_value(None, "quick_check", |row| row.get(0))?;

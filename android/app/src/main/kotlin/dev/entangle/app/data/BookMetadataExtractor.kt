@@ -17,6 +17,29 @@ internal data class ExtractedBookMetadata(
 
 internal object BookMetadataExtractor {
     private val isbnPattern = Regex("""\b(?:97[89][-\s]?)?(?:\d[-\s]?){9}[\dXx]\b""")
+    private val parentheticalPattern = Regex("""\(([^)]{3,80})\)""")
+    private val nonAuthorParentheticalWords =
+        setOf(
+            "a",
+            "an",
+            "and",
+            "book",
+            "complete",
+            "edition",
+            "for",
+            "guide",
+            "in",
+            "novel",
+            "of",
+            "on",
+            "or",
+            "series",
+            "the",
+            "to",
+            "vol",
+            "volume",
+            "with",
+        )
 
     fun extractFromFile(
         file: File?,
@@ -118,7 +141,15 @@ internal object BookMetadataExtractor {
 
     internal fun cleanSearchTitle(raw: String): String {
         val base = EntangleFormatting.readableBookTitle(raw)
-        return base
+        var cleaned = base
+        authorHintsFromTitle(base).forEach { author ->
+            cleaned =
+                cleaned.replace(
+                    Regex("""\s*\(\s*${Regex.escape(author)}\s*\)""", RegexOption.IGNORE_CASE),
+                    "",
+                )
+        }
+        return cleaned
             .replace(
                 Regex(
                     """\s*\([^)]*\b(?:z[\s-]?lib|z library|anna|libgen|pdfdrive|oceanofpdf|epub|pdf)\b[^)]*\)""",
@@ -132,17 +163,68 @@ internal object BookMetadataExtractor {
             .ifBlank { base.ifBlank { raw.trim() } }
     }
 
+    /**
+     * Extracts likely author names embedded in filename parentheticals such as
+     * `The Art of Being Alone (Renuka Gavrani) (z-library).pdf`.
+     */
+    internal fun authorHintsFromTitle(raw: String): List<String> =
+        parentheticalPattern
+            .findAll(raw.substringBeforeLast('.'))
+            .mapNotNull { match -> authorFromParenthetical(match.groupValues[1]) }
+            .distinctBy { it.lowercase() }
+            .toList()
+
+    private fun authorFromParenthetical(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.length !in 4..60 || trimmed.any(Char::isDigit)) return null
+        val words = trimmed.split(Regex("""\s+""")).filter { it.isNotBlank() }
+        if (words.size !in 2..4) return null
+        if (words.any { it.lowercase() in nonAuthorParentheticalWords }) return null
+        if (!words.all { word -> word.firstOrNull()?.isUpperCase() == true }) return null
+        if (trimmed.any { it in ",;:/\\" }) return null
+        return words.joinToString(" ")
+    }
+
     internal fun normalizeIsbn(raw: String): String? {
-        val match = isbnPattern.find(raw)?.value ?: raw
-        val digits =
-            match
-                .uppercase()
-                .filter { it.isDigit() || it == 'X' }
-        return when (digits.length) {
-            13 -> if (digits.startsWith("978") || digits.startsWith("979")) digits else null
-            10 -> if (digits.dropLast(1).all { it.isDigit() }) digits else null
-            else -> null
+        val candidates =
+            isbnPattern
+                .findAll(raw)
+                .map { it.value }
+                .toList()
+                .ifEmpty { listOf(raw) }
+        return candidates.firstNotNullOfOrNull { candidate ->
+            val digits =
+                candidate
+                    .uppercase()
+                    .filter { it.isDigit() || it == 'X' }
+            when {
+                digits.length == 13 && (digits.startsWith("978") || digits.startsWith("979")) && isValidIsbn13(digits) -> digits
+                digits.length == 10 && isValidIsbn10(digits) -> digits
+                else -> null
+            }
         }
+    }
+
+    private fun isValidIsbn13(value: String): Boolean {
+        val sum =
+            value
+                .take(12)
+                .mapIndexed { index, digit ->
+                    digit.digitToInt() * if (index % 2 == 0) 1 else 3
+                }.sum()
+        return value.last().digitToInt() == (10 - sum % 10) % 10
+    }
+
+    private fun isValidIsbn10(value: String): Boolean {
+        if (!value.take(9).all(Char::isDigit)) return false
+        val check = if (value.last() == 'X') 10 else value.last().digitToIntOrNull() ?: return false
+        val sum =
+            value
+                .take(9)
+                .mapIndexed { index, digit ->
+                    (10 - index) * digit.digitToInt()
+                }.sum()
+        return (sum + check) % 11 == 0
     }
 
     private fun localTagName(node: Node): String {

@@ -6,11 +6,14 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.Build
 import android.os.StatFs
+import androidx.core.content.edit
 import com.google.mediapipe.tasks.audio.texttospeech.SynthesisOptions
 import com.google.mediapipe.tasks.audio.texttospeech.TextToSpeech
 import com.google.mediapipe.tasks.audio.texttospeech.TextToSpeechOptions
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.core.Delegate
+import dev.entangle.app.R
+import dev.entangle.app.domain.NoticeText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -62,7 +65,7 @@ data class TtsModelManagerState(
     val gpuProbe: GpuProbeRecord? = null,
     val busyVariant: TtsModelVariant? = null,
     val lastError: String? = null,
-    val statusNotice: String? = null,
+    val statusNotice: NoticeText? = null,
 ) {
     fun isInstalled(variant: TtsModelVariant): Boolean = installedModels.containsKey(variant)
 
@@ -307,12 +310,11 @@ internal class SharedPreferencesGpuProbeStore(
         key: String,
         record: GpuProbeRecord,
     ) {
-        prefs
-            .edit()
-            .putBoolean("${key}_ok", record.supported)
-            .putString("${key}_reason", record.reason)
-            .putLong("${key}_ts", record.checkedAtEpochMs)
-            .apply()
+        prefs.edit {
+            putBoolean("${key}_ok", record.supported)
+            putString("${key}_reason", record.reason)
+            putLong("${key}_ts", record.checkedAtEpochMs)
+        }
     }
 }
 
@@ -404,7 +406,7 @@ internal class TtsModelManager internal constructor(
                 it.copy(
                     busyVariant = variant,
                     lastError = null,
-                    statusNotice = "Preparing ${variant.title}…",
+                    statusNotice = NoticeText(R.string.tts_preparing, listOf(variant.productName)),
                     activeDownload =
                         TtsDownloadProgress(
                             variant,
@@ -423,7 +425,7 @@ internal class TtsModelManager internal constructor(
                 check(availableBytes >= neededBytes) {
                     val neededMb = neededBytes / (1024 * 1024)
                     val availMb = availableBytes / (1024 * 1024)
-                    "Not enough free storage for ${variant.title} (needs ~$neededMb MB, $availMb MB available)."
+                    "Not enough free storage for ${variant.productName} (needs ~$neededMb MB, $availMb MB available)."
                 }
 
                 // 1. Resumable HTTP download
@@ -433,7 +435,7 @@ internal class TtsModelManager internal constructor(
                 mutableState.update {
                     it.copy(
                         activeDownload = TtsDownloadProgress(variant, spec.sizeBytes, spec.sizeBytes, "Verifying SHA-256"),
-                        statusNotice = "Verifying checksum…",
+                        statusNotice = NoticeText(R.string.tts_verifying_checksum),
                     )
                 }
                 val actualSha = computeSha256(partialFile)
@@ -458,7 +460,7 @@ internal class TtsModelManager internal constructor(
                 mutableState.update {
                     it.copy(
                         activeDownload = TtsDownloadProgress(variant, spec.sizeBytes, spec.sizeBytes, "Running compatibility test"),
-                        statusNotice = "Testing runtime compatibility…",
+                        statusNotice = NoticeText(R.string.tts_testing_runtime),
                     )
                 }
                 val outcome = probe.runCompatibilityProbe(stagedModel, variant, cacheDir)
@@ -495,7 +497,7 @@ internal class TtsModelManager internal constructor(
                         activeDownload = null,
                         busyVariant = null,
                         lastError = null,
-                        statusNotice = "${variant.title} installed and verified offline.",
+                        statusNotice = NoticeText(R.string.tts_installed_verified, listOf(variant.productName)),
                     )
                 }
                 Result.success(installed)
@@ -504,12 +506,12 @@ internal class TtsModelManager internal constructor(
                     it.copy(
                         activeDownload = null,
                         busyVariant = null,
-                        statusNotice = "Download paused — progress kept for resume.",
+                        statusNotice = NoticeText(R.string.tts_download_paused),
                     )
                 }
                 throw cancelled
             } catch (t: Throwable) {
-                val message = t.message ?: "Could not install ${variant.title}."
+                val message = t.message ?: "Could not install ${variant.productName}."
                 refreshInstalled()
                 mutableState.update {
                     it.copy(
@@ -531,9 +533,15 @@ internal class TtsModelManager internal constructor(
 
     suspend fun verifyInstalled(variant: TtsModelVariant): Result<InstalledTtsModel> =
         withContext(Dispatchers.IO) {
-            mutableState.update { it.copy(busyVariant = variant, lastError = null, statusNotice = "Testing ${variant.title}…") }
+            mutableState.update {
+                it.copy(
+                    busyVariant = variant,
+                    lastError = null,
+                    statusNotice = NoticeText(R.string.tts_testing_variant, listOf(variant.productName)),
+                )
+            }
             try {
-                val existing = readInstalledVariant(variant) ?: error("${variant.title} is not installed.")
+                val existing = readInstalledVariant(variant) ?: error("${variant.productName} is not installed.")
                 val spec = specProvider(variant)
                 val file = File(existing.filePath)
                 val sha = computeSha256(file)
@@ -551,7 +559,12 @@ internal class TtsModelManager internal constructor(
                 )
                 refreshInstalled()
                 val updated = requireNotNull(readInstalledVariant(variant))
-                mutableState.update { it.copy(busyVariant = null, statusNotice = "${variant.title} passed verification.") }
+                mutableState.update {
+                    it.copy(
+                        busyVariant = null,
+                        statusNotice = NoticeText(R.string.tts_passed_verification, listOf(variant.productName)),
+                    )
+                }
                 Result.success(updated)
             } catch (t: Throwable) {
                 refreshInstalled()
@@ -568,7 +581,7 @@ internal class TtsModelManager internal constructor(
             File(rootDir, "staging/${variant.id}").deleteRecursively()
             refreshInstalled()
             mutableState.update {
-                it.copy(lastError = null, statusNotice = "Removed ${variant.title}.")
+                it.copy(lastError = null, statusNotice = NoticeText(R.string.tts_removed_variant, listOf(variant.productName)))
             }
         }
     }

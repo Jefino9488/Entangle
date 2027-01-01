@@ -9,13 +9,10 @@ import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -29,6 +26,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -38,6 +36,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -81,6 +80,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -102,6 +102,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -126,6 +127,7 @@ import dev.entangle.app.domain.LibraryDocument
 import dev.entangle.app.domain.SourcePassage
 import dev.entangle.app.features.discover.DiscoverScreen
 import dev.entangle.app.features.discover.DiscoverViewModel
+import dev.entangle.app.features.knowledge.AssistantChatScreen
 import dev.entangle.app.features.knowledge.AssistantScreen
 import dev.entangle.app.features.knowledge.KnowledgeScreen
 import dev.entangle.app.features.onboarding.OnboardingScreen
@@ -142,22 +144,25 @@ private const val KNOWLEDGE = "Knowledge"
 private const val ASSISTANT = "Assistant"
 private const val READER = "Reader"
 private const val RESEARCH_READER = "ResearchReader"
+private const val HISTORY = "History"
+private val IMMERSIVE_ROUTES = setOf(READER, RESEARCH_READER, KNOWLEDGE, ASSISTANT)
 
 private enum class Destination(
-    val label: String,
+    @param:StringRes val labelRes: Int,
     val selectedIcon: @Composable () -> ImageVector,
     val unselectedIcon: @Composable () -> ImageVector,
 ) {
-    Library("Home", { Icons.Filled.Home }, { Icons.Outlined.Home }),
-    Discover("Discover", { Icons.Filled.Search }, { Icons.Outlined.Search }),
-    History(
-        "History",
-        { ImageVector.vectorResource(R.drawable.ic_history) },
-        { ImageVector.vectorResource(R.drawable.ic_history) },
+    Library(R.string.nav_library, { Icons.Filled.Home }, { Icons.Outlined.Home }),
+    Discover(R.string.nav_discover, { Icons.Filled.Search }, { Icons.Outlined.Search }),
+    Ask(
+        R.string.nav_ask,
+        { ImageVector.vectorResource(R.drawable.ic_ask) },
+        { ImageVector.vectorResource(R.drawable.ic_ask) },
     ),
-    Settings("Settings", { Icons.Filled.Settings }, { Icons.Outlined.Settings }),
+    Settings(R.string.nav_settings, { Icons.Filled.Settings }, { Icons.Outlined.Settings }),
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun EntangleApp(
     viewModel: EntangleViewModel,
@@ -191,7 +196,14 @@ fun EntangleApp(
     LaunchedEffect(selectedTab) {
         if (selectedTab != Destination.Discover) novelStreaming = false
     }
-    var visitedTabs by remember { mutableStateOf(setOf(Destination.Library)) }
+    val visitedTabsSaver =
+        listSaver<Set<Destination>, String>(
+            save = { tabs -> tabs.map(Destination::name) },
+            restore = { names ->
+                names.mapNotNullTo(linkedSetOf()) { name -> Destination.entries.firstOrNull { it.name == name } }
+            },
+        )
+    var visitedTabs by rememberSaveable(stateSaver = visitedTabsSaver) { mutableStateOf(setOf(Destination.Library)) }
     LaunchedEffect(selectedTab) {
         if (selectedTab !in visitedTabs) {
             visitedTabs = visitedTabs + selectedTab
@@ -245,10 +257,8 @@ fun EntangleApp(
         nav.navigate(READER) { launchSingleTop = true }
     }
     val rail = widthClass != WindowWidthSizeClass.Compact
-    val dark =
-        state.readingSettings.theme == "night" ||
-            state.readingSettings.theme == "amoled" ||
-            (state.readingSettings.theme == "system" && isSystemInDarkTheme())
+    val readerTheme = state.readingSettings.readerTheme
+    val dark = readerTheme.isDark(isSystemInDarkTheme())
     val activity = LocalActivity.current
     val haptics = rememberEntangleHaptics(state.readingSettings.hapticsEnabled)
     DisposableEffect(activity, dark) {
@@ -262,9 +272,9 @@ fun EntangleApp(
     }
     EntangleTheme(
         dark = dark,
-        crispWhitePaper = state.readingSettings.theme == "white",
-        sepia = state.readingSettings.theme == "sepia",
-        amoled = state.readingSettings.theme == "amoled",
+        crispWhitePaper = readerTheme.crispWhite,
+        sepia = readerTheme.sepia,
+        amoled = readerTheme.amoled,
     ) {
         if (!state.loading && !state.readingSettings.onboardingCompleted && state.onboardingInProgress) {
             LaunchedEffect(Unit) { viewModel.startOnboarding() }
@@ -283,7 +293,7 @@ fun EntangleApp(
             return@EntangleTheme
         }
         val hasPendingUpdate = state.appUpdate.availableRelease != null
-        val showFloatingNav = !rail && !reading && !research && !novelStreaming
+        val showFloatingNav = !rail && !reading && !research && !novelStreaming && !WindowInsets.isImeVisible
         val navBarInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val floatingNavClearance = if (showFloatingNav) navBarInset + 74.dp else 0.dp
         val systemBarCutoutInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
@@ -320,7 +330,7 @@ fun EntangleApp(
                                                 Icon(vector, null)
                                             }
                                         },
-                                        label = { Text(item.label) },
+                                        label = { Text(stringResource(item.labelRes)) },
                                         modifier = Modifier.testTag("nav-${item.name}"),
                                     )
                                 }
@@ -331,28 +341,27 @@ fun EntangleApp(
                             startDestination = MAIN_TABS,
                             modifier = Modifier.weight(1f),
                             enterTransition = {
-                                val dest = targetState.destination.route
-                                if (dest == READER || dest == RESEARCH_READER || dest == KNOWLEDGE || dest == ASSISTANT) {
-                                    slideInHorizontally(tween(220)) { it / 6 } + fadeIn(tween(180))
+                                if (targetState.destination.route in IMMERSIVE_ROUTES) {
+                                    slideInHorizontally(EntangleMotion.NAVIGATION_ENTER_OFFSET) { it / 6 } +
+                                        fadeIn(EntangleMotion.NAVIGATION_ENTER_FADE)
                                 } else {
-                                    fadeIn(tween(120))
+                                    fadeIn(EntangleMotion.QUICK_FADE)
                                 }
                             },
                             exitTransition = {
-                                val dest = targetState.destination.route
-                                if (dest == READER || dest == RESEARCH_READER || dest == KNOWLEDGE || dest == ASSISTANT) {
-                                    fadeOut(tween(140))
+                                if (targetState.destination.route in IMMERSIVE_ROUTES) {
+                                    fadeOut(EntangleMotion.NAVIGATION_EXIT_FADE)
                                 } else {
-                                    fadeOut(tween(90))
+                                    fadeOut(EntangleMotion.QUICK_FADE)
                                 }
                             },
-                            popEnterTransition = { fadeIn(tween(150)) },
+                            popEnterTransition = { fadeIn(EntangleMotion.NAVIGATION_POP_ENTER_FADE) },
                             popExitTransition = {
-                                val src = initialState.destination.route
-                                if (src == READER || src == RESEARCH_READER || src == KNOWLEDGE || src == ASSISTANT) {
-                                    slideOutHorizontally(tween(200)) { it / 6 } + fadeOut(tween(140))
+                                if (initialState.destination.route in IMMERSIVE_ROUTES) {
+                                    slideOutHorizontally(EntangleMotion.NAVIGATION_POP_EXIT_OFFSET) { it / 6 } +
+                                        fadeOut(EntangleMotion.NAVIGATION_POP_EXIT_FADE)
                                 } else {
-                                    fadeOut(tween(90))
+                                    fadeOut(EntangleMotion.QUICK_FADE)
                                 }
                             },
                         ) {
@@ -422,6 +431,16 @@ fun EntangleApp(
                                                         .find { it.id == docId }
                                                         ?.let(openReader)
                                                 },
+                                                onOpenStreamBook = { streamBook ->
+                                                    val discoverHint = discover.consumePendingCatalogHint(streamBook.title)
+                                                    viewModel.openStreamBook(
+                                                        title = streamBook.title,
+                                                        file = streamBook.file,
+                                                        mediaType = streamBook.mediaType,
+                                                        discoverHint = discoverHint,
+                                                    )
+                                                    nav.navigate(READER) { launchSingleTop = true }
+                                                },
                                                 onPickFile = {
                                                     picker.launch(LocalLibraryRepository.supportedTypes.toTypedArray())
                                                 },
@@ -431,18 +450,26 @@ fun EntangleApp(
                                             )
                                         }
                                     }
-                                    if (Destination.History in visitedTabs) {
-                                        KeepAliveTabPane(active = selectedTab == Destination.History) {
-                                            HistoryScreen(
-                                                state.documents,
-                                                onOpen = openReader,
-                                                onLibrary = { navigate(Destination.Library) },
+                                    if (Destination.Ask in visitedTabs) {
+                                        KeepAliveTabPane(active = selectedTab == Destination.Ask) {
+                                            AssistantChatScreen(
+                                                state = state,
+                                                viewModel = viewModel,
+                                                onBack = { navigate(Destination.Library) },
+                                                onOpenHistory = { nav.navigate(HISTORY) { launchSingleTop = true } },
+                                                onOpenSettings = { navigate(Destination.Settings) },
+                                                onOpenReader = { nav.navigate(RESEARCH_READER) { launchSingleTop = true } },
                                             )
                                         }
                                     }
                                     if (Destination.Settings in visitedTabs) {
                                         KeepAliveTabPane(active = selectedTab == Destination.Settings) {
-                                            SettingsScreen(state, viewModel, connectDrive, pickDrive)
+                                            SettingsScreen(state, viewModel, connectDrive, pickDrive, onOpenHistory = {
+                                                nav.navigate(HISTORY) {
+                                                    launchSingleTop =
+                                                        true
+                                                }
+                                            })
                                         }
                                     }
                                 }
@@ -456,6 +483,11 @@ fun EntangleApp(
                                         onPageChange = viewModel::changePage,
                                         onPositionChange = { page, scroll ->
                                             viewModel.saveReaderScroll(displayedDocumentId, page, scroll)
+                                        },
+                                        onProgressChange = { progress ->
+                                            displayedDocumentId?.let {
+                                                viewModel.setDocumentProgressFraction(it, progress)
+                                            }
                                         },
                                         onSelectPassage = viewModel::selectPassage,
                                         onJumpToPassage = { viewModel.jumpToPassage(it) },
@@ -514,8 +546,14 @@ fun EntangleApp(
                                         loadPdfPage = viewModel::loadRemoteAwarePreview,
                                         onHydrateBook = viewModel::hydrateRemoteDocument,
                                         onUpdateReadingSettings = viewModel::updateReadingSettings,
+                                        onSaveStreamToLibrary = { viewModel.saveCurrentStreamToLibrary(skipIndexing = true) },
                                         exitLabel = if (readerRoute == RESEARCH_READER) "Back to research" else "Back",
                                     )
+                                }
+                            }
+                            composable(HISTORY) {
+                                androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
+                                    HistoryScreen(state.documents, onOpen = openReader, onLibrary = { nav.popBackStack() })
                                 }
                             }
                             composable(KNOWLEDGE) { KnowledgeScreen(state, viewModel, { nav.popBackStack() }, readSource) }
@@ -551,7 +589,7 @@ fun EntangleApp(
                     }
                     state.error?.let { error ->
                         Snackbar(
-                            action = { TextButton(onClick = viewModel::dismissError) { Text("Dismiss") } },
+                            action = { TextButton(onClick = viewModel::dismissError) { Text(stringResource(R.string.action_dismiss)) } },
                             modifier =
                                 Modifier
                                     .align(Alignment.BottomCenter)
@@ -592,12 +630,7 @@ private fun KeepAliveTabPane(
     val alphaState =
         animateFloatAsState(
             targetValue = if (active) 1f else 0f,
-            animationSpec =
-                if (active) {
-                    tween(durationMillis = 120, easing = FastOutSlowInEasing)
-                } else {
-                    snap(delayMillis = 150)
-                },
+            animationSpec = if (active) EntangleMotion.TAB_FADE_IN else EntangleMotion.TAB_FADE_OUT,
             label = "tabCrossfade",
         )
     val shouldPlace by remember {
@@ -872,11 +905,11 @@ private fun EntangleExpressiveNavBar(
                         LaunchedEffect(selected) {
                             if (selected && !wasSelected) {
                                 wasSelected = true
-                                iconPop.animateTo(1.08f, spring(dampingRatio = 0.78f, stiffness = 780f))
-                                iconPop.animateTo(1f, spring(dampingRatio = 0.88f, stiffness = 620f))
+                                iconPop.animateTo(1.08f, EntangleMotion.iconPopOvershoot())
+                                iconPop.animateTo(1f, EntangleMotion.iconPopSettle())
                             } else if (!selected) {
                                 wasSelected = false
-                                iconPop.animateTo(1f, spring(dampingRatio = 0.92f, stiffness = 780f))
+                                iconPop.animateTo(1f, EntangleMotion.iconPopReset())
                             }
                         }
                         val iconLiftProgress =
@@ -946,7 +979,7 @@ private fun EntangleExpressiveNavBar(
                                     Icon(iconVector, contentDescription = null, tint = contentColor, modifier = iconModifier)
                                 }
                                 Text(
-                                    text = item.label,
+                                    text = stringResource(item.labelRes),
                                     style =
                                         MaterialTheme.typography.labelSmall.copy(
                                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,

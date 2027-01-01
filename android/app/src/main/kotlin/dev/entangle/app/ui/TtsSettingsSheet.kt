@@ -33,46 +33,26 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.entangle.app.R
 import dev.entangle.app.core.AppState
 import dev.entangle.app.core.EntangleViewModel
 import dev.entangle.app.domain.ReadingSettings
 import dev.entangle.app.domain.TtsState
+import dev.entangle.app.domain.formatBinarySize
+import dev.entangle.app.tts.KOKORO_VOICES
 import dev.entangle.app.tts.NarrationProfile
+import dev.entangle.app.tts.PHONON_VOICES
 import dev.entangle.app.tts.SpeechEngineKind
 import dev.entangle.app.tts.SpeechVoice
 import dev.entangle.app.tts.TtsModelManagerState
 import dev.entangle.app.tts.TtsModelVariant
 import dev.entangle.app.tts.formatSpeedLabel
 
-private val defaultPhononVoices =
-    listOf(
-        SpeechVoice("freya", "Freya (Default)", "en-US", SpeechEngineKind.PHONON_31M),
-        SpeechVoice("claire", "Claire", "en-US", SpeechEngineKind.PHONON_31M),
-        SpeechVoice("lukas", "Lukas", "en-US", SpeechEngineKind.PHONON_31M),
-        SpeechVoice("sofia", "Sofia", "en-US", SpeechEngineKind.PHONON_31M),
-        SpeechVoice("lucas", "Lucas", "en-US", SpeechEngineKind.PHONON_31M),
-    )
-
-private val defaultKokoroVoices =
-    listOf(
-        SpeechVoice("af_heart", "Heart (US)", "en-US", SpeechEngineKind.KOKORO_82M),
-        SpeechVoice("af_bella", "Bella (US)", "en-US", SpeechEngineKind.KOKORO_82M),
-        SpeechVoice("af_nova", "Nova (US)", "en-US", SpeechEngineKind.KOKORO_82M),
-        SpeechVoice("af_sky", "Sky (US)", "en-US", SpeechEngineKind.KOKORO_82M),
-        SpeechVoice("am_adam", "Adam (US)", "en-US", SpeechEngineKind.KOKORO_82M),
-        SpeechVoice("am_michael", "Michael (US)", "en-US", SpeechEngineKind.KOKORO_82M),
-        SpeechVoice("am_fenrir", "Fenrir (US)", "en-US", SpeechEngineKind.KOKORO_82M),
-        SpeechVoice("am_onyx", "Onyx (US)", "en-US", SpeechEngineKind.KOKORO_82M),
-        SpeechVoice("bf_emma", "Emma (UK)", "en-GB", SpeechEngineKind.KOKORO_82M),
-        SpeechVoice("bf_alice", "Alice (UK)", "en-GB", SpeechEngineKind.KOKORO_82M),
-        SpeechVoice("bm_george", "George (UK)", "en-GB", SpeechEngineKind.KOKORO_82M),
-        SpeechVoice("bm_lewis", "Lewis (UK)", "en-GB", SpeechEngineKind.KOKORO_82M),
-    )
-
 private val featuredKokoroVoiceOrder =
-    defaultKokoroVoices.mapIndexed { idx, voice -> voice.id to idx }.toMap()
+    KOKORO_VOICES.mapIndexed { idx, voice -> voice.id to idx }.toMap()
 
 @Composable
 internal fun EntangleTtsSettingsSheetHost(
@@ -98,6 +78,9 @@ internal fun EntangleTtsSettingsSheetHost(
         onPreviewVoice = { viewModel.previewTtsVoice() },
         onPreviewSample = { sample -> viewModel.previewTtsVoice(sample) },
         onStopPreview = viewModel::stopTts,
+        sleepTimerEndsAtMs = state.ttsSleepTimerEndsAtMs,
+        sleepTimerMinutes = state.ttsSleepTimerMinutes,
+        onSetSleepTimerMinutes = viewModel::setTtsSleepTimerMinutes,
         onDismiss = onDismiss,
     )
 }
@@ -121,6 +104,9 @@ internal fun TtsSettingsSheet(
     onPreviewVoice: () -> Unit,
     onPreviewSample: ((String) -> Unit)? = null,
     onStopPreview: () -> Unit = {},
+    sleepTimerEndsAtMs: Long? = null,
+    sleepTimerMinutes: Int = 0,
+    onSetSleepTimerMinutes: ((Int) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val activeProfile = NarrationProfile.fromId(settings.ttsNarrationProfile)
@@ -163,14 +149,14 @@ internal fun TtsSettingsSheet(
                 .testTag("ttsSettingsSheet"),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Text("Read aloud settings", style = MaterialTheme.typography.titleLarge)
+            Text(stringResource(R.string.tts_settings_title), style = MaterialTheme.typography.titleLarge)
             Text(
                 "Choose a voice pack, reading style, and pace.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            Text("Reading style", style = MaterialTheme.typography.titleSmall)
+            Text(stringResource(R.string.tts_reading_style), style = MaterialTheme.typography.titleSmall)
             EntangleConnectedToggleGroup(
                 items = listOf(NarrationProfile.NATURAL_READING, NarrationProfile.AUDIOBOOK_READING),
                 selected = { it == activeProfile },
@@ -189,17 +175,62 @@ internal fun TtsSettingsSheet(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            Text("Speaking speed · ${formatSpeedLabel(settings.ttsSpeed)}", style = MaterialTheme.typography.titleSmall)
+            Text(
+                stringResource(R.string.tts_speaking_speed, formatSpeedLabel(settings.ttsSpeed)),
+                style = MaterialTheme.typography.titleSmall,
+            )
             Slider(
-                value = settings.ttsSpeed.coerceIn(0.75f, 2.0f),
+                value = settings.ttsSpeed.coerceIn(ReadingSettings.TTS_SPEED_RANGE),
                 onValueChange = onChangeSpeed,
-                valueRange = 0.75f..2.0f,
+                valueRange = ReadingSettings.TTS_SPEED_RANGE,
                 steps = 4,
             )
 
+            if (onSetSleepTimerMinutes != null) {
+                val remainingMinutes =
+                    sleepTimerEndsAtMs?.let { ends ->
+                        val remainingMs = ends - System.currentTimeMillis()
+                        if (remainingMs > 0L) ((remainingMs + 59_999L) / 60_000L).toInt() else null
+                    }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        stringResource(R.string.tts_sleep_timer),
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (remainingMinutes != null) {
+                        Text(
+                            stringResource(R.string.tts_sleep_remaining, remainingMinutes),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val sleepOptions =
+                        listOf(0, 15, 30, 45, 60).map { minutes ->
+                            minutes to
+                                if (minutes == 0) {
+                                    stringResource(R.string.tts_sleep_off)
+                                } else {
+                                    stringResource(R.string.tts_sleep_minutes, minutes)
+                                }
+                        }
+                    sleepOptions.forEach { (mins, label) ->
+                        val selected = sleepTimerMinutes == mins
+                        EntangleExpressiveFilterPill(
+                            selected = selected,
+                            label = label,
+                            onClick = { onSetSleepTimerMinutes(mins) },
+                            modifier = Modifier.testTag("sleepTimer-$mins"),
+                        )
+                    }
+                }
+            }
+
             HorizontalDivider()
 
-            Text("Voice pack", style = MaterialTheme.typography.titleSmall)
+            Text(stringResource(R.string.tts_voice_pack), style = MaterialTheme.typography.titleSmall)
             EntangleConnectedToggleGroup(
                 items =
                     listOf(
@@ -210,9 +241,9 @@ internal fun TtsSettingsSheet(
                 selected = { it == activeTab },
                 label = { kind ->
                     when (kind) {
-                        SpeechEngineKind.PHONON_31M -> if (phononInstalled != null) "Phonon" else "Phonon*"
-                        SpeechEngineKind.KOKORO_82M -> if (activeKokoroInstalled != null) "Kokoro" else "Kokoro*"
-                        SpeechEngineKind.SYSTEM -> "System"
+                        SpeechEngineKind.PHONON_31M -> if (phononInstalled != null) "Everyday" else "Everyday*"
+                        SpeechEngineKind.KOKORO_82M -> if (activeKokoroInstalled != null) "Studio" else "Studio*"
+                        SpeechEngineKind.SYSTEM -> "Device"
                     }
                 },
                 itemTag = { "ttsTab-${it.id}" },
@@ -235,14 +266,17 @@ internal fun TtsSettingsSheet(
                 Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
             modelState.statusNotice?.let { notice ->
-                Text(notice, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                Text(notice.resolve(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
             }
 
             when (activeTab) {
                 SpeechEngineKind.PHONON_31M -> {
                     TtsPackCard(
-                        title = "Phonon · Standard voices",
-                        subtitle = "~87 MB download · English (Freya, Claire, Lukas, Sofia, Lucas)",
+                        title = stringResource(R.string.tts_phonon_pack_title),
+                        subtitle =
+                            "~${formatBinarySize(
+                                TtsModelVariant.PHONON_31M_CPU.sizeBytes,
+                            )} download · English (Freya, Claire, Lukas, Sofia, Lucas)",
                         installed = phononInstalled != null,
                         downloadProgress = modelState.activeDownload?.takeIf { it.variant == TtsModelVariant.PHONON_31M_CPU },
                         busy = modelState.busyVariant != null,
@@ -253,8 +287,8 @@ internal fun TtsSettingsSheet(
                         onRemove = { onRemoveVariant(TtsModelVariant.PHONON_31M_CPU) },
                     )
                     val phononVoices =
-                        phononInstalled?.availableVoices?.takeIf { it.isNotEmpty() } ?: defaultPhononVoices
-                    Text("Voices", style = MaterialTheme.typography.labelLarge)
+                        phononInstalled?.availableVoices?.takeIf { it.isNotEmpty() } ?: PHONON_VOICES
+                    Text(stringResource(R.string.tts_voices), style = MaterialTheme.typography.labelLarge)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         phononVoices.forEach { voice ->
                             EntangleExpressiveFilterPill(
@@ -280,16 +314,16 @@ internal fun TtsSettingsSheet(
                     val gpuProbeNote =
                         modelState.gpuProbe?.let { probe ->
                             if (probe.supported) {
-                                "Hardware acceleration ready."
+                                "Enhanced voice playback ready."
                             } else {
-                                "Hardware acceleration isn't supported here — use Phonon or enable CPU mode below."
+                                "Your device works best with Everyday voices, or try Compatibility mode below."
                             }
                         }
                     TtsPackCard(
-                        title = "Kokoro · Expressive voices",
+                        title = stringResource(R.string.tts_kokoro_pack_title),
                         subtitle =
                             listOfNotNull(
-                                "~281 MB download · US & UK English voices",
+                                "~${formatBinarySize(TtsModelVariant.KOKORO_82M_GPU.sizeBytes)} download · US & UK English voices",
                                 gpuProbeNote,
                             ).joinToString("\n"),
                         installed = kokoroGpuInstalled != null,
@@ -308,12 +342,12 @@ internal fun TtsSettingsSheet(
                                     .availableVoices
                                     .filter { it.locale.startsWith("en", ignoreCase = true) }
                                     .takeIf { it.isNotEmpty() }
-                                    ?: defaultKokoroVoices
+                                    ?: KOKORO_VOICES
                             ).sortedWith(
                                 compareBy<SpeechVoice> { featuredKokoroVoiceOrder[it.id] ?: Int.MAX_VALUE }
                                     .thenBy { it.displayName },
                             )
-                        Text("Voices (${kokoroVoices.size})", style = MaterialTheme.typography.labelLarge)
+                        Text(stringResource(R.string.tts_voices_count, kokoroVoices.size), style = MaterialTheme.typography.labelLarge)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             kokoroVoices.take(16).forEach { voice ->
                                 EntangleExpressiveFilterPill(
@@ -335,7 +369,7 @@ internal fun TtsSettingsSheet(
                         }
                     } else {
                         Text(
-                            "Download Kokoro above to browse and preview its US and UK voices.",
+                            "Download Studio voices above to browse and preview US and UK voices.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -346,9 +380,9 @@ internal fun TtsSettingsSheet(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text("CPU compatibility option", style = MaterialTheme.typography.titleSmall)
+                            Text(stringResource(R.string.tts_cpu_compat), style = MaterialTheme.typography.titleSmall)
                             Text(
-                                "Uses more memory and may play slower on devices without hardware acceleration.",
+                                "Uses more memory and may respond slower on some phones.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -361,8 +395,12 @@ internal fun TtsSettingsSheet(
                     }
                     if (settings.ttsAllowKokoroCpuAdvanced || kokoroCpuInstalled != null) {
                         TtsPackCard(
-                            title = "Kokoro · CPU compatibility pack",
-                            subtitle = "~281 MB download · Higher memory usage",
+                            title = stringResource(R.string.tts_kokoro_cpu_pack_title),
+                            subtitle =
+                                stringResource(
+                                    R.string.tts_kokoro_cpu_pack_subtitle,
+                                    formatBinarySize(TtsModelVariant.KOKORO_82M_CPU.sizeBytes),
+                                ),
                             installed = kokoroCpuInstalled != null,
                             downloadProgress = modelState.activeDownload?.takeIf { it.variant == TtsModelVariant.KOKORO_82M_CPU },
                             busy = modelState.busyVariant != null,
@@ -382,7 +420,7 @@ internal fun TtsSettingsSheet(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("Device voice", style = MaterialTheme.typography.titleSmall)
+                            Text(stringResource(R.string.tts_device_voice), style = MaterialTheme.typography.titleSmall)
                             Text(
                                 "Uses your phone's built-in text-to-speech voice with no extra download.",
                                 style = MaterialTheme.typography.bodySmall,
@@ -416,7 +454,7 @@ internal fun TtsSettingsSheet(
                                             (sampleIdx + 1 + (0 until validSamples.size - 1).random()) % validSamples.size
                                     },
                                 ) {
-                                    Text("Another sample")
+                                    Text(stringResource(R.string.tts_another_sample))
                                 }
                             }
                         }
@@ -481,7 +519,7 @@ internal fun TtsSettingsSheet(
                     Text(if (ttsState.active && ttsState.playing) "Stop preview" else "Preview voice")
                 }
                 Button(onClick = onDismiss, modifier = Modifier.weight(1f)) {
-                    Text("Done")
+                    Text(stringResource(R.string.action_done))
                 }
             }
         }
@@ -510,10 +548,10 @@ private fun TtsPackCard(
             Text(title, style = MaterialTheme.typography.titleSmall)
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (downloadProgress != null) {
-                val dlMb = downloadProgress.downloadedBytes / (1024.0 * 1024.0)
-                val totalMb = downloadProgress.totalBytes / (1024.0 * 1024.0)
                 Text(
-                    "${downloadProgress.phase} · ${"%.1f".format(dlMb)} / ${"%.1f".format(totalMb)} MB",
+                    "${downloadProgress.phase} · ${formatBinarySize(
+                        downloadProgress.downloadedBytes,
+                    )} / ${formatBinarySize(downloadProgress.totalBytes)}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
                 )
@@ -522,7 +560,7 @@ private fun TtsPackCard(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (downloadProgress != null) {
                     OutlinedButton(onClick = onCancel, modifier = Modifier.testTag("${tagPrefix}CancelButton")) {
-                        Text("Pause")
+                        Text(stringResource(R.string.tts_pause))
                     }
                 } else if (!installed) {
                     Button(
@@ -530,7 +568,7 @@ private fun TtsPackCard(
                         enabled = !busy,
                         modifier = Modifier.testTag("${tagPrefix}DownloadButton"),
                     ) {
-                        Text("Download")
+                        Text(stringResource(R.string.tts_download))
                     }
                 } else {
                     OutlinedButton(
@@ -538,14 +576,14 @@ private fun TtsPackCard(
                         enabled = !busy,
                         modifier = Modifier.testTag("${tagPrefix}VerifyButton"),
                     ) {
-                        Text("Verify")
+                        Text(stringResource(R.string.tts_verify))
                     }
                     TextButton(
                         onClick = onRemove,
                         enabled = !busy,
                         modifier = Modifier.testTag("${tagPrefix}RemoveButton"),
                     ) {
-                        Text("Remove")
+                        Text(stringResource(R.string.action_remove))
                     }
                 }
             }

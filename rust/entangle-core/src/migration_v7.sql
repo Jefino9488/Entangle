@@ -95,4 +95,3 @@ VALUES
     1
 );
 
-PRAGMA user_version = 7;

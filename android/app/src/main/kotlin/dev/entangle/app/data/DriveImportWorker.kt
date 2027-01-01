@@ -2,6 +2,7 @@ package dev.entangle.app.data
 
 import android.content.Context
 import android.os.SystemClock
+import androidx.core.content.edit
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.Data
@@ -72,13 +73,13 @@ class DriveImportWorker(
                     publish("Downloading", received, total, force = received == 0L)
                 } ?: return Result.success()
             title = book.title
-            publish("Indexing", force = true)
+            publish("Preparing", force = true)
             repository.openDriveIndexWriter().use { writer ->
                 while (true) {
                     currentCoroutineContext().ensureActive()
                     checkControl()
                     val progress = repository.processWithEngine(writer, book.id)
-                    publish("Indexing", progress.processed.toLong(), progress.total.toLong())
+                    publish("Preparing", progress.processed.toLong(), progress.total.toLong())
                     when (progress.state) {
                         "ready" -> {
                             repository.evictLruCache()
@@ -99,7 +100,7 @@ class DriveImportWorker(
             if (stop.paused) {
                 Result.success(workDataOf(FILE_ID to fileId, "title" to title, ACCOUNT to linked, "phase" to "Paused"))
             } else {
-                controls.edit().remove(workId).apply()
+                controls.edit { remove(workId) }
                 Result.success()
             }
         } catch (error: DriveAuthorizationException) {
@@ -131,14 +132,14 @@ class DriveImportWorker(
             jobId: String,
             pause: Boolean,
         ) {
-            importControls(context).edit().putString(jobId, if (pause) PAUSE else "cancel").apply()
+            importControls(context).edit { putString(jobId, if (pause) PAUSE else "cancel") }
         }
 
         internal fun clearStop(
             context: Context,
             jobId: String,
         ) {
-            importControls(context).edit().putString(jobId, "dismissed").apply()
+            importControls(context).edit { putString(jobId, "dismissed") }
         }
 
         internal fun progress(job: WorkInfo): DriveImportProgress? = job.progress.toProgress(job.id.toString())

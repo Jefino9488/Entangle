@@ -60,13 +60,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import dev.entangle.app.R
 import dev.entangle.app.data.NovelStreamStore
 import dev.entangle.app.domain.ReadingSettings
 import dev.entangle.app.features.reader.HtmlBookReader
+import dev.entangle.app.ui.ReaderTheme
+import dev.entangle.app.ui.readerTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -76,15 +80,16 @@ import kotlin.math.roundToInt
 
 internal data class NovelStreamRequest(
     val book: CatalogueBook,
-    val provider: ArchiveCatalogue,
+    val sourceId: String,
+    val sourceName: String,
     val chapters: List<RemoteChapter>,
     val initialIndex: Int,
 )
 
 internal fun novelStreamKey(
-    provider: ArchiveCatalogue,
+    sourceId: String,
     book: CatalogueBook,
-): String = "${provider.name}|${book.providerId.ifBlank { book.url }}"
+): String = "$sourceId|${book.providerId.ifBlank { book.url }}"
 
 /**
  * Stream-read-as-you-go novel reader: fetches one chapter at a time (no library
@@ -94,13 +99,14 @@ internal fun novelStreamKey(
 @Composable
 internal fun NovelStreamReader(
     request: NovelStreamRequest,
+    fetchChapterBody: suspend (RemoteChapter) -> String,
     settings: ReadingSettings,
     onClose: () -> Unit,
     onSaveChapter: (RemoteChapter) -> Unit,
 ) {
     val context = LocalContext.current
     val store = remember { NovelStreamStore(context.applicationContext) }
-    val key = remember(request.book, request.provider) { novelStreamKey(request.provider, request.book) }
+    val key = remember(request.book, request.sourceId) { novelStreamKey(request.sourceId, request.book) }
     val chapters = request.chapters
     var index by remember(key) {
         mutableIntStateOf(request.initialIndex.coerceIn(0, (chapters.size - 1).coerceAtLeast(0)))
@@ -161,7 +167,7 @@ internal fun NovelStreamReader(
         if (originalMode) return@LaunchedEffect
         val ch = chapters.getOrNull(index) ?: return@LaunchedEffect
         try {
-            val file = ensureCachedChapterHtml(context.cacheDir, key, request.provider, ch, forceRefresh = attempt > 0)
+            val file = ensureCachedChapterHtml(context.cacheDir, key, fetchChapterBody, ch, forceRefresh = attempt > 0)
             chapterFile = file.absolutePath
             store.save(key, index, ch.id, restoreScroll)
             if (ch.id.isNotBlank()) readIds = readIds + ch.id
@@ -169,7 +175,7 @@ internal fun NovelStreamReader(
             val nextChapter = chapters.getOrNull(index + 1)
             if (nextChapter != null) {
                 launch(Dispatchers.IO) {
-                    runCatching { ensureCachedChapterHtml(context.cacheDir, key, request.provider, nextChapter, forceRefresh = false) }
+                    runCatching { ensureCachedChapterHtml(context.cacheDir, key, fetchChapterBody, nextChapter, forceRefresh = false) }
                 }
             }
         } catch (cancel: CancellationException) {
@@ -190,7 +196,7 @@ internal fun NovelStreamReader(
                     saveNow()
                     onClose()
                 }) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to catalogue")
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.cd_back_to_catalogue))
                 }
                 Column(Modifier.weight(1f)) {
                     Text(
@@ -208,7 +214,7 @@ internal fun NovelStreamReader(
                     )
                 }
                 TextButton(onClick = { showChapters = true }) {
-                    Text("${index + 1} / ${chapters.size}")
+                    Text(stringResource(R.string.novel_reader_chapter_position, index + 1, chapters.size))
                 }
                 TextButton(onClick = { showTypography = !showTypography }) {
                     Text("Aa", fontWeight = FontWeight.SemiBold)
@@ -242,17 +248,14 @@ internal fun NovelStreamReader(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             val themes =
-                                listOf(
-                                    "paper" to "Paper",
-                                    "sepia" to "Sepia",
-                                    "night" to "Night",
-                                    "amoled" to "AMOLED",
-                                )
-                            themes.forEach { (id, label) ->
+                                ReaderTheme.entries.filter {
+                                    it != ReaderTheme.WHITE && it != ReaderTheme.SYSTEM
+                                }
+                            themes.forEach { theme ->
                                 FilterChip(
-                                    selected = readerSettings.theme == id,
-                                    onClick = { readerSettings = readerSettings.copy(theme = id) },
-                                    label = { Text(label) },
+                                    selected = readerSettings.readerTheme == theme,
+                                    onClick = { readerSettings = readerSettings.copy(theme = theme.id) },
+                                    label = { Text(stringResource(theme.labelRes)) },
                                 )
                             }
                         }
@@ -261,7 +264,7 @@ internal fun NovelStreamReader(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text("Size", style = MaterialTheme.typography.labelMedium)
+                            Text(stringResource(R.string.novel_reader_size), style = MaterialTheme.typography.labelMedium)
                             OutlinedButton(onClick = {
                                 readerSettings = readerSettings.copy(fontSize = (readerSettings.fontSize - 1f).coerceAtLeast(13f))
                             }) { Text("A-") }
@@ -311,10 +314,10 @@ internal fun NovelStreamReader(
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(onClick = { attempt++ }) { Text("Retry") }
-                                OutlinedButton(onClick = { originalMode = true }) { Text("Web page") }
+                                OutlinedButton(onClick = { attempt++ }) { Text(stringResource(R.string.novel_reader_retry)) }
+                                OutlinedButton(onClick = { originalMode = true }) { Text(stringResource(R.string.novel_reader_web_page)) }
                                 if (chapter != null) {
-                                    OutlinedButton(onClick = { onSaveChapter(chapter) }) { Text("Save") }
+                                    OutlinedButton(onClick = { onSaveChapter(chapter) }) { Text(stringResource(R.string.action_save)) }
                                 }
                             }
                         }
@@ -350,12 +353,12 @@ internal fun NovelStreamReader(
                         saveNow()
                         index--
                     },
-                ) { Text("← Prev") }
+                ) { Text(stringResource(R.string.novel_reader_prev)) }
                 IconButton(onClick = { showChapters = true }) {
                     Icon(Icons.AutoMirrored.Filled.List, "Chapters")
                 }
                 if (chapter != null) {
-                    OutlinedButton(onClick = { onSaveChapter(chapter) }) { Text("Save") }
+                    OutlinedButton(onClick = { onSaveChapter(chapter) }) { Text(stringResource(R.string.action_save)) }
                 }
                 Button(
                     enabled = index < chapters.lastIndex && (originalMode || chapterFile != null),
@@ -364,7 +367,7 @@ internal fun NovelStreamReader(
                         index++
                     },
                     modifier = Modifier.weight(1f),
-                ) { Text("Next chapter →") }
+                ) { Text(stringResource(R.string.novel_reader_next)) }
             }
         }
     }
@@ -391,16 +394,20 @@ internal fun NovelStreamReader(
                 }
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Chapters (${chapters.size})", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        stringResource(R.string.novel_reader_chapters, chapters.size),
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleLarge,
+                    )
                     TextButton(onClick = { sortDescending = !sortDescending }) {
                         Text(if (sortDescending) "Newest ↓" else "Oldest ↑")
                     }
-                    TextButton(onClick = { showChapters = false }) { Text("Close") }
+                    TextButton(onClick = { showChapters = false }) { Text(stringResource(R.string.action_close)) }
                 }
                 OutlinedTextField(
                     value = chapterQuery,
                     onValueChange = { chapterQuery = it },
-                    placeholder = { Text("Search chapter title or number…") },
+                    placeholder = { Text(stringResource(R.string.novel_reader_search_hint)) },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
@@ -453,7 +460,7 @@ internal fun NovelStreamReader(
 private suspend fun ensureCachedChapterHtml(
     cacheDir: File,
     key: String,
-    provider: ArchiveCatalogue,
+    fetchChapterBody: suspend (RemoteChapter) -> String,
     chapter: RemoteChapter,
     forceRefresh: Boolean,
 ): File =
@@ -465,7 +472,7 @@ private suspend fun ensureCachedChapterHtml(
         if (!forceRefresh && file.isFile && file.length() > 160L) {
             return@withContext file
         }
-        val body = fetchNovelChapterBody(provider, chapter)
+        val body = fetchChapterBody(chapter)
         val doc =
             """
             <!DOCTYPE html>

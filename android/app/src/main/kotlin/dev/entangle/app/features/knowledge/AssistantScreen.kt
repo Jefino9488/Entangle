@@ -40,7 +40,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import dev.entangle.app.R
 import dev.entangle.app.core.AppState
 import dev.entangle.app.core.EntangleViewModel
 import dev.entangle.app.domain.SourcePassage
@@ -58,7 +60,7 @@ internal fun AssistantScreen(
     var confirmRemove by rememberSaveable { mutableStateOf(false) }
     var choosingBooks by rememberSaveable { mutableStateOf(false) }
     var showReviewInbox by rememberSaveable { mutableStateOf(false) }
-    var bookIds by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var bookIds by rememberSaveable { mutableStateOf(emptyList<String>()) }
     val indexedBooks = state.documents.filter { it.indexedPassages > 0 }
     val selectedBooks = indexedBooks.filter { it.id in bookIds }
     val model = state.model
@@ -80,10 +82,10 @@ internal fun AssistantScreen(
                 Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text("Remove local model?", style = MaterialTheme.typography.titleLarge)
-                Text("You can still retrieve evidence from your books.")
+                Text(stringResource(R.string.assistant_remove_model_title), style = MaterialTheme.typography.titleLarge)
+                Text(stringResource(R.string.assistant_remove_model_body))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = { confirmRemove = false }) { Text("Cancel") }
+                    TextButton(onClick = { confirmRemove = false }) { Text(stringResource(R.string.action_cancel)) }
                     Button(
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                         onClick = {
@@ -91,7 +93,7 @@ internal fun AssistantScreen(
                             localModel = false
                             viewModel.removeModel()
                         },
-                    ) { Text("Remove") }
+                    ) { Text(stringResource(R.string.action_remove)) }
                 }
             }
         }
@@ -105,16 +107,16 @@ internal fun AssistantScreen(
                 Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text("Choose books to search", style = MaterialTheme.typography.titleLarge)
+                Text(stringResource(R.string.assistant_choose_books), style = MaterialTheme.typography.titleLarge)
                 LazyColumn(Modifier.heightIn(max = 360.dp)) {
-                    item { Text("Select up to eight books. Clear the selection to search the whole library.") }
+                    item { Text(stringResource(R.string.assistant_choose_books_hint)) }
                     items(indexedBooks, key = { it.id }) { book ->
                         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                             val checked = book.id in bookIds
                             Checkbox(
                                 checked,
                                 onCheckedChange = { select ->
-                                    bookIds = ArrayList(if (select) bookIds + book.id else bookIds - book.id)
+                                    bookIds = if (select) bookIds + book.id else bookIds - book.id
                                 },
                                 enabled = checked || selectedBooks.size < 8,
                                 modifier = Modifier.testTag("assistant-book-${book.id}"),
@@ -124,8 +126,8 @@ internal fun AssistantScreen(
                     }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = { bookIds = arrayListOf() }) { Text("Clear") }
-                    Button(onClick = { choosingBooks = false }) { Text("Done") }
+                    TextButton(onClick = { bookIds = emptyList() }) { Text(stringResource(R.string.action_clear)) }
+                    Button(onClick = { choosingBooks = false }) { Text(stringResource(R.string.action_done)) }
                 }
             }
         }
@@ -141,15 +143,15 @@ internal fun AssistantScreen(
             ) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                     Text(
-                        "Review AI-Proposed Connections (${state.pendingReviews.size})",
+                        stringResource(R.string.assistant_review_inbox_title, state.pendingReviews.size),
                         Modifier.weight(1f),
                         style = MaterialTheme.typography.titleLarge,
                     )
-                    TextButton(onClick = { showReviewInbox = false }) { Text("Close") }
+                    TextButton(onClick = { showReviewInbox = false }) { Text(stringResource(R.string.action_close)) }
                 }
                 LazyColumn(Modifier.heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (state.pendingReviews.isEmpty()) {
-                        item { Text("No pending AI proposals to review.") }
+                        item { Text(stringResource(R.string.assistant_no_pending_reviews)) }
                     }
                     items(state.pendingReviews, key = { it.id }) { assertion ->
                         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
@@ -163,7 +165,7 @@ internal fun AssistantScreen(
                                 )
                                 if (assertion.negated) {
                                     Text(
-                                        "Negated claim",
+                                        stringResource(R.string.assistant_negated_claim),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.error,
                                     )
@@ -179,10 +181,10 @@ internal fun AssistantScreen(
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(onClick = { viewModel.reviewAssertion(assertion.id, "confirmed") }) {
-                                        Text("Confirm")
+                                        Text(stringResource(R.string.assistant_confirm))
                                     }
                                     OutlinedButton(onClick = { viewModel.reviewAssertion(assertion.id, "rejected") }) {
-                                        Text("Dismiss")
+                                        Text(stringResource(R.string.assistant_dismiss))
                                     }
                                 }
                             }
@@ -193,7 +195,7 @@ internal fun AssistantScreen(
         }
     }
     Column(Modifier.fillMaxSize().testTag("assistantScreen")) {
-        ResearchHeader("Ask & Explore", onBack)
+        ResearchHeader(stringResource(R.string.assistant_title), onBack)
         LazyColumn(
             Modifier.fillMaxSize().testTag("assistantResults"),
             contentPadding = PaddingValues(24.dp),
@@ -205,7 +207,7 @@ internal fun AssistantScreen(
                         onClick = { showReviewInbox = true },
                         modifier = Modifier.fillMaxWidth().testTag("reviewInboxButton"),
                     ) {
-                        Text("Review ${state.pendingReviews.size} AI-Proposed Connections")
+                        Text(stringResource(R.string.assistant_review_button, state.pendingReviews.size))
                     }
                 }
             }
@@ -213,14 +215,18 @@ internal fun AssistantScreen(
                 OutlinedTextField(
                     question,
                     { question = it.take(500) },
-                    label = { Text("Search concepts, exact words, or ask a question") },
+                    label = { Text(stringResource(R.string.assistant_search_hint)) },
                     minLines = 2,
                     maxLines = 4,
                     modifier = Modifier.fillMaxWidth().testTag("assistantQuestion"),
                 )
             }
             item {
-                Text("Search Perspective", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    stringResource(R.string.assistant_search_perspective),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(dev.entangle.app.domain.SearchLens.entries, key = { it.key }) { lens ->
                         FilterChip(
@@ -242,16 +248,26 @@ internal fun AssistantScreen(
                     onClick = { choosingBooks = true },
                     enabled = indexedBooks.isNotEmpty() && !state.assistantLoading,
                     modifier = Modifier.testTag("assistantBooks"),
-                ) { Text(if (selectedBooks.isEmpty()) "All indexed books" else "${selectedBooks.size} books selected") }
+                ) {
+                    Text(
+                        if (selectedBooks.isEmpty()) {
+                            stringResource(R.string.assistant_all_indexed_books)
+                        } else {
+                            stringResource(R.string.assistant_books_selected, selectedBooks.size)
+                        },
+                    )
+                }
             }
             if (state.readingSettings.aiOptInEnabled) {
                 item {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(!useModel, { localModel = false }, { Text("Source evidence") }, enabled = !state.assistantLoading)
+                        FilterChip(!useModel, {
+                            localModel = false
+                        }, { Text(stringResource(R.string.assistant_source_evidence)) }, enabled = !state.assistantLoading)
                         FilterChip(
                             useModel,
                             { localModel = true },
-                            { Text("Local model") },
+                            { Text(stringResource(R.string.assistant_local_model)) },
                             enabled = model != null && !state.assistantLoading,
                         )
                     }
@@ -276,14 +292,14 @@ internal fun AssistantScreen(
                             if (useModel &&
                                 state.readingSettings.aiOptInEnabled
                             ) {
-                                "Ask local model"
+                                stringResource(R.string.assistant_ask_local_model)
                             } else {
-                                "Explore ${state.searchLens.label}"
+                                stringResource(R.string.assistant_explore_lens, state.searchLens.label)
                             },
                         )
                     }
                     if (state.assistantLoading) {
-                        TextButton(onClick = viewModel::cancelAnswer) { Text("Cancel") }
+                        TextButton(onClick = viewModel::cancelAnswer) { Text(stringResource(R.string.action_cancel)) }
                     }
                 }
             }
@@ -291,7 +307,7 @@ internal fun AssistantScreen(
             state.multiLensResult?.let { lensResult ->
                 if (lensResult.lens == dev.entangle.app.domain.SearchLens.ConceptualClarity && lensResult.semanticAssertions.isNotEmpty()) {
                     item {
-                        Text("Conceptual Relationships", style = MaterialTheme.typography.titleMedium)
+                        Text(stringResource(R.string.assistant_conceptual_relationships), style = MaterialTheme.typography.titleMedium)
                     }
                     items(lensResult.semanticAssertions, key = { it.id }) { assertion ->
                         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
@@ -345,14 +361,16 @@ internal fun AssistantScreen(
             item {
                 HorizontalDivider()
                 when {
-                    state.modelImporting -> Text("Importing local model…")
+                    state.modelImporting -> Text(stringResource(R.string.assistant_importing_model))
                     model == null ->
                         TextButton(onClick = { importModel.launch(arrayOf("*/*")) }, enabled = !state.assistantLoading) {
-                            Text("Import a GGUF model")
+                            Text(stringResource(R.string.assistant_import_model))
                         }
                     else -> {
                         Text(model.name)
-                        TextButton(onClick = { confirmRemove = true }, enabled = !state.assistantLoading) { Text("Remove local model") }
+                        TextButton(onClick = {
+                            confirmRemove = true
+                        }, enabled = !state.assistantLoading) { Text(stringResource(R.string.assistant_remove_model_title)) }
                     }
                 }
             }

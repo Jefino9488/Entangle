@@ -11,7 +11,7 @@ import java.util.zip.ZipFile
 internal object CbzMangaArchive {
     private val imageExts = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")
     private val pageCache =
-        object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
+        object : LruCache<String, Bitmap>(ReaderMemoryBudget.mangaPageCacheBytes()) {
             override fun sizeOf(
                 key: String,
                 value: Bitmap,

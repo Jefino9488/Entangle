@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import androidx.core.content.edit
 import dev.entangle.app.domain.OpenRouterModel
 import dev.entangle.app.domain.OpenRouterSettings
 import java.security.KeyStore
@@ -29,12 +30,11 @@ class OpenRouterPreferences(
         )
 
     fun save(settings: OpenRouterSettings) {
-        preferences
-            .edit()
-            .putBoolean("enabled", settings.enabled)
-            .putBoolean("freeOnly", settings.freeOnly)
-            .putString("modelId", settings.modelId)
-            .apply()
+        preferences.edit {
+            putBoolean("enabled", settings.enabled)
+            putBoolean("freeOnly", settings.freeOnly)
+            putString("modelId", settings.modelId)
+        }
     }
 
     fun saveKey(key: String) {
@@ -43,11 +43,10 @@ class OpenRouterPreferences(
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, encryptionKey())
         val encrypted = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
-        preferences
-            .edit()
-            .putString("encryptedKey", Base64.encodeToString(encrypted, Base64.NO_WRAP))
-            .putString("keyIv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
-            .apply()
+        preferences.edit {
+            putString("encryptedKey", Base64.encodeToString(encrypted, Base64.NO_WRAP))
+            putString("keyIv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
+        }
     }
 
     fun key(): String? {
@@ -59,12 +58,11 @@ class OpenRouterPreferences(
     }
 
     fun removeKey() {
-        preferences
-            .edit()
-            .remove("encryptedKey")
-            .remove("keyIv")
-            .putBoolean("enabled", false)
-            .apply()
+        preferences.edit {
+            remove("encryptedKey")
+            remove("keyIv")
+            putBoolean("enabled", false)
+        }
     }
 
     fun models(): List<OpenRouterModel> =
@@ -72,8 +70,16 @@ class OpenRouterPreferences(
             OpenRouterProtocol.parseModels(preferences.getString("models", "{\"data\":[]}")!!)
         }.getOrDefault(emptyList())
 
-    fun saveModels(json: String) {
-        preferences.edit().putString("models", json).apply()
+    fun modelsEtag(): String? = preferences.getString("modelsEtag", null)
+
+    fun saveModels(
+        json: String,
+        etag: String? = null,
+    ) {
+        preferences.edit {
+            putString("models", json)
+            if (etag != null) putString("modelsEtag", etag) else remove("modelsEtag")
+        }
     }
 
     private fun encryptionKey(): SecretKey {

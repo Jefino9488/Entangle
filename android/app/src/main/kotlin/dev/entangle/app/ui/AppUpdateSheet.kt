@@ -32,8 +32,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import dev.entangle.app.R
 import dev.entangle.app.data.AppUpdateProtocol
 import dev.entangle.app.domain.AppUpdateState
 
@@ -64,16 +66,20 @@ internal fun AppUpdateSheet(
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("App Updates", style = MaterialTheme.typography.titleLarge)
+            Text(stringResource(R.string.app_updates_title), style = MaterialTheme.typography.titleLarge)
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Installed version", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     Text(
-                        "v${state.currentVersionName.ifBlank { "0.1.0" }} (code ${state.currentVersionCode})",
+                        stringResource(R.string.app_updates_installed),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        "v${state.currentVersionName.ifBlank { "0.1.0" }}",
                         style = MaterialTheme.typography.titleSmall,
                     )
                 }
@@ -85,9 +91,9 @@ internal fun AppUpdateSheet(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("Include pre-releases", style = MaterialTheme.typography.titleSmall)
+                    Text(stringResource(R.string.app_updates_prereleases), style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "Receive preview builds published on GitHub Releases before 1.0.",
+                        "Receive preview builds before final release.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -107,7 +113,7 @@ internal fun AppUpdateSheet(
                     modifier = Modifier.padding(vertical = 4.dp),
                 ) {
                     LoadingIndicator(Modifier.size(24.dp))
-                    Text("Checking GitHub Releases…", style = MaterialTheme.typography.bodyMedium)
+                    Text(stringResource(R.string.app_updates_checking), style = MaterialTheme.typography.bodyMedium)
                 }
             }
 
@@ -162,16 +168,16 @@ internal fun AppUpdateSheet(
                 }
             }
 
-            state.verifiedSha256?.let { sha ->
+            state.verifiedSha256?.let {
                 Text(
-                    "SHA-256 verified: ${sha.take(16)}…${sha.takeLast(8)}",
+                    "Update verified and ready to install",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
                 )
             }
             state.statusNotice?.let { notice ->
                 Text(
-                    notice,
+                    notice.resolve(),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.testTag("appUpdateNotice"),
@@ -179,7 +185,7 @@ internal fun AppUpdateSheet(
             }
             state.error?.let { err ->
                 Text(
-                    err,
+                    err.resolve(),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.testTag("appUpdateError"),
@@ -193,7 +199,7 @@ internal fun AppUpdateSheet(
                             onClick = onCancelDownload,
                             shapes = buttonShapes,
                             modifier = Modifier.weight(1f),
-                        ) { Text("Cancel") }
+                        ) { Text(stringResource(R.string.action_cancel)) }
                     }
                     state.readyApkPath != null -> {
                         Button(
@@ -216,7 +222,7 @@ internal fun AppUpdateSheet(
                             shapes = buttonShapes,
                             enabled = !state.checking,
                             modifier = Modifier.weight(1f).testTag("downloadUpdateButton"),
-                        ) { Text("Download & install") }
+                        ) { Text(stringResource(R.string.app_updates_download_install)) }
                     }
                     else -> {
                         Button(
@@ -224,7 +230,7 @@ internal fun AppUpdateSheet(
                             shapes = buttonShapes,
                             enabled = !state.checking,
                             modifier = Modifier.weight(1f).testTag("checkUpdatesButton"),
-                        ) { Text("Check for updates") }
+                        ) { Text(stringResource(R.string.app_updates_check)) }
                     }
                 }
             }
@@ -236,9 +242,9 @@ internal fun AppUpdateSheet(
                             uriHandler.openUri(release?.htmlUrl ?: AppUpdateProtocol.RELEASES_PAGE_URL)
                         }
                     },
-                ) { Text("Open GitHub Releases") }
+                ) { Text(stringResource(R.string.app_updates_open_releases)) }
                 if (release != null && !state.downloading && !state.checking) {
-                    TextButton(onClick = onCheck) { Text("Refresh") }
+                    TextButton(onClick = onCheck) { Text(stringResource(R.string.app_updates_refresh)) }
                 }
             }
         }

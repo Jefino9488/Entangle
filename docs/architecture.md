@@ -27,7 +27,7 @@ flowchart TD
 
 `entangle-core` exclusively owns `library.sqlite`, schema migrations and source indexing. Android never opens it through Room. A native engine owns a mutex-protected connection, foreign keys, WAL, a finite busy timeout, a 64 MiB mmap window (`PRAGMA mmap_size=67108864`) and a 4 MiB SQLite cache budget (`PRAGMA cache_size=-4096`). Calls run through Kotlin IO coroutines. WorkManager owns scheduling in its separate Android database; it processes at most 32 staged passages per native call (and batches semantic vector writes cleanly) and yields between calls.
 
-Transactional migrations through schema v12 preserve existing records, reading positions, annotations and reviewed claims. Unsupported future versions fail visibly. The import adapter streams a 64 KiB buffer into private storage and assigns a UUID. Extraction uses specialized parsers, preserves page/section locations and stages results in SQLite. Indexing batches commit passages, FTS entries, mentions, assertions and evidence together, with checkpoints surviving process restarts. A pause requested through another database connection survives extraction staging. Explicit resumes replace a finishing paused worker to avoid losing a resume request.
+Transactional migrations through schema v18 preserve existing records, reading positions, annotations and reviewed claims. Unsupported future versions fail visibly. The import adapter streams a 64 KiB buffer into private storage and assigns a UUID. Extraction uses specialized parsers, preserves page/section locations and stages results in SQLite. Indexing batches commit passages, FTS entries, mentions, assertions and evidence together, with checkpoints surviving process restarts. A pause requested through another database connection survives extraction staging. Explicit resumes replace a finishing paused worker to avoid losing a resume request.
 
 Parsing/indexing bounds are 64 MiB sources, 64 MiB extracted text, 10,000 passages and128 MiB expanded archive content. Exceeding a bound fails before staged indexing rather than returning a silently truncated ready document. The initial parsing step is bounded but synchronous; indexing is checkpointed after extraction. OCR is not included, and scanned-only sources retain their visual reader while reporting the indexing limitation.
 
@@ -54,6 +54,23 @@ GGUF weights are imported through SAF, validated and stored privately. The runti
 ## Privacy and boundaries
 
 Local reading works without an account. The optional OpenRouter connector uses INTERNET permission and a user-entered key to review selected excerpts. No key is bundled, no application-owned backend is used, and no telemetry is sent. App storage is under `noBackupFilesDir`; cloud backup/device-transfer rules exclude application data. SAF imports copy user-selected files into private storage. Google Drive is the integrated source for remote originals. User sources and GGUF weights are excluded from Git and APK assets.
+
+## Kotlin feature components
+
+`EntangleViewModel` is the Compose-facing facade and keeps a size ratchet
+(`ViewModelSizeBudgetTest`). Behaviour that can be tested without Android state is
+extracted:
+
+- `core/ReadingSessionClock` — foreground reader time, heartbeat, flush on background or document switch.
+- `core/LibrarySearchController` — the single search job for reader, library and lens search behind `PassageSearchSource`.
+- `core/WordLookupSession` and `core/WordLookupPolicy` — lookup job, stale page/document rejection, citation selection.
+- `core/OrganizeCoordinator` — catalog enrichment and category assignment behind `LibraryOrganizer`, with cancellation-preserving error handling.
+- `core/ReferenceNavigationPolicy` and `core/ResearchTrailBuilder` — reference-panel back navigation and saved trail construction.
+- `core/BottomReaderAttribution` and `core/AppUpdateNoticePolicy` — bottom-reader telemetry identity and update notices.
+- `tts/TtsSettingsPolicy` and `tts/SpeechEngine` catalogs — engine/voice/profile transitions from one voice catalogue.
+- `ui/ReaderTheme`, `ui/EntangleMotion`, `ui/EntangleFormatting`, `domain/DocumentFormats`, `domain/ByteFormat`, `data/ReaderMemoryBudget` — capability models and shared formatting/budgets.
+
+Each has unit tests; see `docs/engineering-audit-2026-12.md` for the audit trail.
 
 Domain/data/UI separation remains in Kotlin packages; Rust processing, bindings and inference are separate crates. Empty modules, a second database engine, DuckDB, an external ANN/vector database (such as HNSW/USearch) and a custom renderer/runtime are avoided; dense FastEmbed/ONNX embeddings live directly in SQLite `semantic_vectors` and are scanned sequentially. See the decision records, source model and dependency audit.
 

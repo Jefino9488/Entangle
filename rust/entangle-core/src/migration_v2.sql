@@ -65,4 +65,3 @@ CREATE TABLE annotations (
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX annotations_document ON annotations(document_id);
-PRAGMA user_version = 2;

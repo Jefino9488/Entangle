@@ -42,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -52,10 +53,12 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.entangle.app.R
 import dev.entangle.app.core.AppState
 import dev.entangle.app.core.EntangleViewModel
 import dev.entangle.app.domain.KnowledgeConcept
@@ -79,7 +82,7 @@ internal fun KnowledgeScreen(
     var query by rememberSaveable { mutableStateOf("") }
     Column(Modifier.fillMaxSize().testTag("knowledgeScreen")) {
         ResearchHeader(
-            "Knowledge graph",
+            "Idea Web",
             if (center == null) {
                 onBack
             } else {
@@ -128,7 +131,7 @@ private fun KnowledgeBrowse(
             OutlinedTextField(
                 query,
                 onQuery,
-                label = { Text("Search concepts") },
+                label = { Text(stringResource(R.string.knowledge_search_concepts)) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().testTag("knowledgeQuery"),
             )
@@ -136,32 +139,37 @@ private fun KnowledgeBrowse(
         if (normalized.isEmpty()) {
             loadItems(catalog) { result ->
                 if (result.ranked.isEmpty()) {
-                    item { Text("Import and index a book to explore its concepts.") }
+                    item { Text(stringResource(R.string.knowledge_import_hint)) }
                 } else {
-                    item { ResearchHeading("Most connected concepts") }
+                    item { ResearchHeading("Key topics") }
                     items(result.ranked, key = { it.concept.id }) { ranked ->
                         ConceptRow(ranked.concept, "${ranked.degree} connections", selectConcept)
                     }
                 }
                 if (result.groups.isNotEmpty()) {
-                    item { ResearchHeading("Connected groups") }
+                    item { ResearchHeading("Topic clusters") }
                     items(result.groups.size) { index ->
                         val group = result.groups[index]
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("${group.size} connected concepts", style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                stringResource(R.string.knowledge_connected_concepts, group.size),
+                                style = MaterialTheme.typography.labelLarge,
+                            )
                             group.concepts.forEach { ConceptRow(it, null, selectConcept, "group") }
                         }
                     }
                 }
             }
             if (trails.isNotEmpty()) {
-                item { ResearchHeading("Saved research trails") }
+                item { ResearchHeading("Saved idea trails") }
                 items(trails, key = { it.id }) { trail ->
                     Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerLow) {
                         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text(trail.title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                                TextButton(onClick = { viewModel.deleteResearchTrail(trail.id) }) { Text("Delete") }
+                                TextButton(
+                                    onClick = { viewModel.deleteResearchTrail(trail.id) },
+                                ) { Text(stringResource(R.string.action_delete)) }
                             }
                             trail.steps.forEach { step ->
                                 Text(
@@ -176,7 +184,7 @@ private fun KnowledgeBrowse(
             }
         } else {
             loadItems(matches) { concepts ->
-                if (concepts.isEmpty()) item { Text("No indexed concepts match this search.") }
+                if (concepts.isEmpty()) item { Text(stringResource(R.string.knowledge_no_matches)) }
                 items(concepts, key = { it.id }) { ConceptRow(it, "${it.mentionCount} mentions", selectConcept) }
             }
         }
@@ -191,7 +199,7 @@ private fun ConceptGraph(
     onRead: (SourcePassage) -> Unit,
 ) {
     val focus = LocalFocusManager.current
-    var depth by rememberSaveable { mutableStateOf(1) }
+    var depth by rememberSaveable { mutableIntStateOf(1) }
     var relation by rememberSaveable { mutableStateOf<KnowledgeRelation?>(null) }
     var origin by rememberSaveable { mutableStateOf<String?>(null) }
     var excludeCoOccurrence by rememberSaveable { mutableStateOf(false) }
@@ -255,7 +263,7 @@ private fun ConceptGraph(
                         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             if (idInfo.aliases.isNotEmpty()) {
                                 Text(
-                                    "Observed spellings · ${idInfo.aliases.joinToString(", ")}",
+                                    "Also written as · ${idInfo.aliases.joinToString(", ")}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -263,10 +271,10 @@ private fun ConceptGraph(
                             if (idInfo.terminologyMappings.isNotEmpty()) {
                                 val codes =
                                     idInfo.terminologyMappings.joinToString(" · ") {
-                                        "${it.system}:${it.code} (${it.preferredTerm})"
+                                        it.preferredTerm
                                     }
                                 Text(
-                                    "Terminology · $codes",
+                                    "Related terms · $codes",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.primary,
                                 )
@@ -276,7 +284,10 @@ private fun ConceptGraph(
                                     idInfo.equivalences.joinToString(", ") {
                                         "${it.targetLabel} (${it.relationKind.lowercase()})"
                                     }
-                                Text("Linked concepts · $equivText", style = MaterialTheme.typography.bodySmall)
+                                Text(
+                                    stringResource(R.string.knowledge_linked_concepts, equivText),
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
                             }
                         }
                     }
@@ -285,13 +296,17 @@ private fun ConceptGraph(
         }
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item { FilterChip(!pathMode, { pathMode = false }, { Text("Connections") }) }
-                item { FilterChip(pathMode, { pathMode = true }, { Text("Find a path") }, modifier = Modifier.testTag("graphPathMode")) }
+                item { FilterChip(!pathMode, { pathMode = false }, { Text(stringResource(R.string.knowledge_connections)) }) }
+                item {
+                    FilterChip(pathMode, {
+                        pathMode = true
+                    }, { Text(stringResource(R.string.knowledge_find_path)) }, modifier = Modifier.testTag("graphPathMode"))
+                }
                 item {
                     FilterChip(
                         excludeCoOccurrence,
                         { excludeCoOccurrence = !excludeCoOccurrence },
-                        { Text("Semantic only") },
+                        { Text(stringResource(R.string.knowledge_semantic_only)) },
                         modifier = Modifier.testTag("semanticOnlyFilter"),
                     )
                 }
@@ -299,7 +314,7 @@ private fun ConceptGraph(
         }
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item { FilterChip(relation == null, { relation = null }, { Text("All relationships") }) }
+                item { FilterChip(relation == null, { relation = null }, { Text(stringResource(R.string.knowledge_all_relationships)) }) }
                 items(KnowledgeRelation.entries) { type ->
                     FilterChip(relation == type, { relation = type }, { Text(type.label) })
                 }
@@ -308,27 +323,39 @@ private fun ConceptGraph(
         if (!pathMode) {
             item {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item { FilterChip(depth == 1, { depth = 1 }, { Text("1 hop") }) }
-                    item { FilterChip(depth == 2, { depth = 2 }, { Text("2 hops") }) }
-                    item { FilterChip(depth == 3, { depth = 3 }, { Text("3 hops") }) }
-                    item { FilterChip(origin == null, { origin = null }, { Text("All origins") }) }
-                    item { FilterChip(origin == "deterministic", { origin = "deterministic" }, { Text("Indexed") }) }
+                    item { FilterChip(depth == 1, { depth = 1 }, { Text(stringResource(R.string.knowledge_hops, 1)) }) }
+                    item { FilterChip(depth == 2, { depth = 2 }, { Text(stringResource(R.string.knowledge_hops, 2)) }) }
+                    item { FilterChip(depth == 3, { depth = 3 }, { Text(stringResource(R.string.knowledge_hops, 3)) }) }
+                    item { FilterChip(origin == null, { origin = null }, { Text(stringResource(R.string.knowledge_all_origins)) }) }
+                    item {
+                        FilterChip(
+                            origin == "deterministic",
+                            { origin = "deterministic" },
+                            { Text(stringResource(R.string.knowledge_indexed)) },
+                        )
+                    }
                     item {
                         FilterChip(
                             origin == "deterministic-linguistic",
                             { origin = "deterministic-linguistic" },
-                            { Text("Source relationships") },
+                            { Text(stringResource(R.string.knowledge_source_relationships)) },
                         )
                     }
-                    item { FilterChip(origin == "reader", { origin = "reader" }, { Text("Reader saved") }) }
+                    item {
+                        FilterChip(
+                            origin == "reader",
+                            { origin = "reader" },
+                            { Text(stringResource(R.string.knowledge_reader_saved)) },
+                        )
+                    }
                 }
             }
             loadItems(graph) { neighborhood ->
-                if (neighborhood.concepts.isEmpty()) item { Text("This concept is no longer in the library.") }
+                if (neighborhood.concepts.isEmpty()) item { Text(stringResource(R.string.knowledge_concept_missing)) }
                 if (neighborhood.concepts.isNotEmpty() && neighborhood.relationships.isEmpty()) {
-                    item { Text("No connections match these filters.") }
+                    item { Text(stringResource(R.string.knowledge_no_filtered_connections)) }
                 }
-                if (neighborhood.truncated) item { Text("Showing the strongest nearby connections.") }
+                if (neighborhood.truncated) item { Text(stringResource(R.string.knowledge_truncated)) }
                 val relationships = neighborhood.relationships.sortedBy { it.type == KnowledgeRelation.CO_OCCURS_WITH.name }
                 val neighbors =
                     relationships
@@ -355,7 +382,7 @@ private fun ConceptGraph(
                         targetQuery = it
                         targetId = null
                     },
-                    label = { Text("Search for a second concept") },
+                    label = { Text(stringResource(R.string.knowledge_search_second)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("graphPathQuery"),
                 )
@@ -363,7 +390,7 @@ private fun ConceptGraph(
             if (destination != null) {
                 loadItems(path) { route ->
                     if (route == null) {
-                        item { Text("No path connects these concepts with the current relationship filter.") }
+                        item { Text(stringResource(R.string.knowledge_no_path)) }
                     } else {
                         item { ResearchHeading("${route.relationships.size}-step path") }
                         items(route.relationships, key = { it.id }) { edge ->
@@ -373,7 +400,7 @@ private fun ConceptGraph(
                 }
             } else if (targetQuery.isNotBlank()) {
                 loadItems(targets) { concepts ->
-                    if (concepts.isEmpty()) item { Text("No other concepts match this search.") }
+                    if (concepts.isEmpty()) item { Text(stringResource(R.string.knowledge_no_other_concepts)) }
                     items(concepts, key = { it.id }) { concept ->
                         ConceptRow(concept, null, {
                             focus.clearFocus()
@@ -476,29 +503,36 @@ private fun RelationshipSources(
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         item {
-            TextButton(onClick = onBack) { Text("Back to connections") }
+            TextButton(onClick = onBack) { Text(stringResource(R.string.knowledge_back)) }
             ResearchHeading(edge.title)
         }
         loadItems(page) { result: KnowledgeEvidencePage ->
-            if (result.items.isEmpty()) item { Text("No source passages are available for this relationship.") }
+            if (result.items.isEmpty()) item { Text(stringResource(R.string.knowledge_no_source_passages)) }
             items(result.items, key = { it.id }) { evidence ->
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(evidence.status.replace('-', ' ').replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.labelLarge)
                     if (evidence.provenance !in setOf("deterministic", "deterministic-linguistic", "reader")) {
-                        Text("Source of interpretation · ${evidence.provenance}", style = MaterialTheme.typography.labelSmall)
+                        Text(
+                            stringResource(R.string.knowledge_source_of_interpretation, evidence.provenance),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
                     }
                     if (evidence.claim.isNotBlank() && evidence.provenance != "deterministic") Text(evidence.claim)
                     ResearchSource(evidence.passage, evidence.quote, onRead = onRead)
                     if (evidence.provenance == "reader") {
-                        TextButton(onClick = { removingId = evidence.assertionId }) { Text("Remove saved relationship") }
+                        TextButton(
+                            onClick = { removingId = evidence.assertionId },
+                        ) { Text(stringResource(R.string.knowledge_remove_saved)) }
                     }
                     HorizontalDivider()
                 }
             }
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (cursor != null) TextButton(onClick = { cursor = null }) { Text("First page") }
-                    result.nextCursor?.let { next -> TextButton(onClick = { cursor = next }) { Text("More sources") } }
+                    if (cursor != null) TextButton(onClick = { cursor = null }) { Text(stringResource(R.string.knowledge_first_page)) }
+                    result.nextCursor?.let { next ->
+                        TextButton(onClick = { cursor = next }) { Text(stringResource(R.string.knowledge_more_sources)) }
+                    }
                 }
             }
         }
@@ -519,13 +553,16 @@ private fun ConfirmRemoveRelationshipSheet(
             Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("Remove your saved relationship?", style = MaterialTheme.typography.titleLarge)
+            Text(stringResource(R.string.knowledge_remove_title), style = MaterialTheme.typography.titleLarge)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                OutlinedButton(onClick = onDismiss, modifier = Modifier.padding(end = 8.dp)) { Text("Cancel") }
+                OutlinedButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.padding(end = 8.dp),
+                ) { Text(stringResource(R.string.action_cancel)) }
                 Button(
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                     onClick = onConfirm,
-                ) { Text("Remove") }
+                ) { Text(stringResource(R.string.action_remove)) }
             }
         }
     }
@@ -540,9 +577,9 @@ private fun RelationshipRow(
     Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerLow) {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(edge.title, style = MaterialTheme.typography.titleMedium)
-            if (edge.hasConflict) Text("Possible conflict in source interpretations", color = MaterialTheme.colorScheme.error)
+            if (edge.hasConflict) Text(stringResource(R.string.knowledge_conflict), color = MaterialTheme.colorScheme.error)
             TextButton(onEvidence, modifier = Modifier.testTag("graph-edge-${edge.id}")) {
-                Text("View evidence (${edge.evidenceCount})")
+                Text(stringResource(R.string.knowledge_view_evidence, edge.evidenceCount))
             }
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(listOf(edge.source, edge.target), key = { it.id }) { concept ->
@@ -600,7 +637,9 @@ internal fun ResearchSource(
         val location = listOfNotNull(passage.pageNumber?.let { "Page $it" }, passage.section, "Passage ${passage.ordinal + 1}")
         Text(location.joinToString(" · "), style = MaterialTheme.typography.labelMedium)
         SelectionContainer { Text(quote.ifBlank { passage.text }) }
-        TextButton({ onRead(passage) }, modifier = Modifier.testTag("read-source-${passage.id}")) { Text("Read in book") }
+        TextButton({
+            onRead(passage)
+        }, modifier = Modifier.testTag("read-source-${passage.id}")) { Text(stringResource(R.string.knowledge_read_in_book)) }
     }
 }
 
@@ -629,7 +668,7 @@ private fun <T> LazyListScope.loadItems(
 ) {
     when {
         result == null -> item { Box(Modifier.padding(12.dp)) { CircularProgressIndicator() } }
-        result.isFailure -> item { Text("Could not load library connections.") }
+        result.isFailure -> item { Text(stringResource(R.string.knowledge_load_failed)) }
         else -> content(result.getOrThrow())
     }
 }

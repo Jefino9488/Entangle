@@ -26,6 +26,20 @@ class EntangleFormattingTest {
     }
 
     @Test
+    fun titleRulesCanBeExtendedWithoutEditingTheFormatter() {
+        val rules =
+            BookTitleRules(
+                noisePrefixes = listOf("scan"),
+                preserveAcronyms = setOf("xyz"),
+            )
+
+        assertEquals(
+            "XYZ Handbook",
+            EntangleFormatting.readableBookTitle("scan_xyz_handbook.epub", rules),
+        )
+    }
+
+    @Test
     fun entangleThemeUsesWarmPaperAndDarkTonalPalette() {
         val light = entangleLightColorScheme()
         assertEquals(Color(0xFF203222), light.primary)

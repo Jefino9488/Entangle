@@ -55,12 +55,14 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import dev.entangle.app.R
 import dev.entangle.app.data.PdfPassageBounds
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -397,6 +399,7 @@ internal fun PaperPage(
                 )
             }
             if (ready && curl == null) {
+                val passageDescription = stringResource(R.string.cd_passage_on_page, pageIndex + 1)
                 bounds.filter { it.bounds.isNotEmpty() }.forEach { passage ->
                     // Expose double-tap links to accessibility services without adding visible controls.
                     val rect = passage.bounds.first()
@@ -410,7 +413,7 @@ internal fun PaperPage(
                                 with(density) { (rect.width() * fitted.width).toDp() },
                                 with(density) { (rect.height() * fitted.height).toDp() },
                             ).semantics {
-                                contentDescription = "Passage on page ${pageIndex + 1}"
+                                contentDescription = passageDescription
                                 onClick("Open passage connections") {
                                     connectionAt(passage.passageId)
                                     true
@@ -435,7 +438,7 @@ internal fun PaperPage(
                     },
                     modifier = Modifier.testTag("resetPdfZoom"),
                 ) {
-                    Text("${"%.1f".format(zoom)}× · Reset")
+                    Text(stringResource(R.string.paper_zoom_reset, "%.1f".format(zoom)))
                 }
             }
         }

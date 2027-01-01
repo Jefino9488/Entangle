@@ -39,27 +39,30 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import dev.entangle.app.R
 import dev.entangle.app.core.AppState
 import dev.entangle.app.core.EntangleViewModel
 import dev.entangle.app.domain.CacheBudgetOption
 import dev.entangle.app.domain.CloudSettingsSummary
+import dev.entangle.app.domain.formatBinarySize
 
 @Composable
 internal fun DriveHeading() {
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         Image(painterResource(R.drawable.ic_google_drive), contentDescription = null, modifier = Modifier.size(36.dp))
-        Text("Google Drive", style = MaterialTheme.typography.headlineSmall)
+        Text(stringResource(R.string.drive_title), style = MaterialTheme.typography.headlineSmall)
     }
 }
 
+@Composable
 internal fun driveConnectionStatus(cloud: CloudSettingsSummary): String =
     when {
-        !cloud.googleDriveConfigured -> "Drive setup is missing from this build."
-        cloud.googleDriveNeedsAuthorization -> "Reconnect ${cloud.googleAccountEmail.orEmpty()}"
-        cloud.googleDriveConnected -> "Connected as ${cloud.googleAccountEmail}"
-        else -> "Google Drive disconnected"
+        !cloud.googleDriveConfigured -> stringResource(R.string.drive_connection_missing)
+        cloud.googleDriveNeedsAuthorization -> stringResource(R.string.drive_reconnect_account, cloud.googleAccountEmail.orEmpty())
+        cloud.googleDriveConnected -> stringResource(R.string.drive_connected_as, cloud.googleAccountEmail.orEmpty())
+        else -> stringResource(R.string.drive_disconnected)
     }
 
 @Composable
@@ -67,19 +70,18 @@ internal fun DriveConnectionDetails(state: AppState) {
     Text(driveConnectionStatus(state.cloudSettings), modifier = Modifier.testTag("driveConnectionStatus"))
     if (!state.cloudSettings.googleDriveConfigured) {
         Text(
-            "To enable Drive, register the Android package and signing SHA-1 with Google, then build with " +
-                "ENTANGLE_GOOGLE_DRIVE_ENABLED=true.",
+            stringResource(R.string.drive_setup_help),
             style = MaterialTheme.typography.bodySmall,
         )
     }
-    Text("Entangle can access books you select in Drive and files it creates there.", style = MaterialTheme.typography.bodyMedium)
+    Text(stringResource(R.string.drive_access_explanation), style = MaterialTheme.typography.bodyMedium)
 }
 
 @Composable
 internal fun DriveImportStatus(state: AppState) {
     if (state.driveImportsQueued > 0 || state.driveImportsRunning > 0) {
         Text(
-            "${state.driveImportsQueued} queued · ${state.driveImportsRunning} importing or indexing",
+            stringResource(R.string.drive_import_progress, state.driveImportsQueued, state.driveImportsRunning),
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.testTag("driveImportStatus"),
         )
@@ -118,12 +120,12 @@ internal fun GoogleDriveSheet(
             if (cloud.googleDriveConnected) {
                 item {
                     Button(onClick = onPickDrive, enabled = !state.cloudBusy, modifier = Modifier.testTag("pickDriveBooks")) {
-                        Text("Select books from Google Drive")
+                        Text(stringResource(R.string.drive_select_books))
                     }
                 }
                 item {
                     OutlinedButton(onClick = { choosingUpload = !choosingUpload }, enabled = !state.cloudBusy && uploadable.isNotEmpty()) {
-                        Text("Upload a local original")
+                        Text(stringResource(R.string.drive_upload_original))
                     }
                 }
                 if (choosingUpload) {
@@ -135,29 +137,42 @@ internal fun GoogleDriveSheet(
                     }
                 }
                 item {
-                    TextButton(onClick = viewModel::syncDriveBooks, enabled = !state.cloudBusy) { Text("Check for updated editions") }
+                    TextButton(
+                        onClick = viewModel::syncDriveBooks,
+                        enabled = !state.cloudBusy,
+                    ) { Text(stringResource(R.string.drive_check_editions)) }
                 }
             } else {
                 item {
                     Button(onClick = { onConnectDrive(false) }, enabled = !state.cloudBusy, modifier = Modifier.testTag("connectDrive")) {
-                        Text(if (cloud.googleDriveNeedsAuthorization) "Reconnect Google Drive" else "Connect Google Drive")
+                        Text(stringResource(if (cloud.googleDriveNeedsAuthorization) R.string.drive_reconnect else R.string.drive_connect))
                     }
                 }
             }
             if (cloud.googleAccountEmail != null && cloud.googleDriveConfigured) {
                 item {
-                    TextButton(onClick = { onConnectDrive(true) }, enabled = !state.cloudBusy) { Text("Switch Google account") }
+                    TextButton(
+                        onClick = { onConnectDrive(true) },
+                        enabled = !state.cloudBusy,
+                    ) { Text(stringResource(R.string.drive_switch_account)) }
                 }
                 item {
-                    TextButton(onClick = viewModel::disconnectGoogleDrive, enabled = !state.cloudBusy) { Text("Disconnect Google Drive") }
+                    TextButton(
+                        onClick = viewModel::disconnectGoogleDrive,
+                        enabled = !state.cloudBusy,
+                    ) { Text(stringResource(R.string.drive_disconnect)) }
                 }
             }
             item { DriveImportStatus(state) }
             state.activeDriveImport?.let { progress ->
                 item {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = { viewModel.stopDriveImport(progress, pause = true) }) { Text("Pause import") }
-                        TextButton(onClick = { viewModel.stopDriveImport(progress, pause = false) }) { Text("Cancel import") }
+                        TextButton(
+                            onClick = { viewModel.stopDriveImport(progress, pause = true) },
+                        ) { Text(stringResource(R.string.drive_pause_import)) }
+                        TextButton(
+                            onClick = { viewModel.stopDriveImport(progress, pause = false) },
+                        ) { Text(stringResource(R.string.drive_cancel_import)) }
                     }
                 }
             }
@@ -169,7 +184,7 @@ internal fun GoogleDriveSheet(
                         enabled =
                             cloud.googleDriveConnected && !state.cloudBusy,
                     ) {
-                        Text(if (progress.phase == "Paused") "Resume import" else "Retry import")
+                        Text(stringResource(if (progress.phase == "Paused") R.string.drive_resume_import else R.string.drive_retry_import))
                     }
                 }
             }
@@ -192,11 +207,14 @@ internal fun CloudLifecycleSheet(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("Storage & offline reading", style = MaterialTheme.typography.titleLarge)
+            Text(stringResource(R.string.storage_title), style = MaterialTheme.typography.titleLarge)
             val pins = state.offlinePins.size
-            Text("${formatStorage(state.localPdfCacheBytes)} of originals and cached PDF data · $pins pinned")
-            Text("${formatStorage(state.libraryIndexBytes)} of library data", style = MaterialTheme.typography.bodySmall)
-            Text("Drive cache budget", style = MaterialTheme.typography.titleSmall)
+            Text(stringResource(R.string.storage_originals_summary, formatBinarySize(state.localPdfCacheBytes), pins))
+            Text(
+                stringResource(R.string.storage_index_summary, formatBinarySize(state.libraryIndexBytes)),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text(stringResource(R.string.storage_drive_budget), style = MaterialTheme.typography.titleSmall)
             CacheBudgetOption.entries.forEach { budget ->
                 FilterChip(
                     selected = cloud.cacheBudget == budget,
@@ -210,14 +228,16 @@ internal fun CloudLifecycleSheet(
                     label = { Text(budget.label) },
                 )
             }
-            StorageSwitch("Stream PDFs from Google Drive", cloud.remotePdfStreamingEnabled) {
+            StorageSwitch(stringResource(R.string.storage_stream_pdfs), cloud.remotePdfStreamingEnabled) {
                 viewModel.updateCloudLifecycleOptions(cloud.cacheBudget, cloud.autoEvictAfterUpload, it)
             }
-            StorageSwitch("Remove device copy after a verified upload", cloud.autoEvictAfterUpload) {
+            StorageSwitch(stringResource(R.string.storage_evict_after_upload), cloud.autoEvictAfterUpload) {
                 viewModel.updateCloudLifecycleOptions(cloud.cacheBudget, it, cloud.remotePdfStreamingEnabled)
             }
-            OutlinedButton(onClick = viewModel::runLruCacheEvictionNow, enabled = !state.cloudBusy) { Text("Apply cache budget") }
-            Text("Use a book's menu in the library to keep its original offline.", style = MaterialTheme.typography.bodySmall)
+            OutlinedButton(onClick = viewModel::runLruCacheEvictionNow, enabled = !state.cloudBusy) {
+                Text(stringResource(R.string.storage_apply_budget))
+            }
+            Text(stringResource(R.string.storage_pin_hint), style = MaterialTheme.typography.bodySmall)
             state.cloudNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
@@ -272,30 +292,32 @@ internal fun RecoveryFileSheet(
                 .padding(horizontal = 24.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(if (importOnly) "Import recovery file" else "Recovery files", style = MaterialTheme.typography.titleLarge)
             Text(
-                "A recovery file contains your index, notes, highlights and reading positions. " +
-                    "Keep the file and its recovery code somewhere accessible after reinstalling.",
+                stringResource(if (importOnly) R.string.recovery_import_title else R.string.recovery_title),
+                style = MaterialTheme.typography.titleLarge,
+            )
+            Text(
+                stringResource(R.string.recovery_explanation),
                 style = MaterialTheme.typography.bodyMedium,
             )
             if (!importOnly) {
                 if (exportCode.isEmpty()) {
                     OutlinedButton(onClick = { exportCode = viewModel.newRecoveryCode() }, enabled = !state.cloudBusy) {
-                        Text("Export recovery file")
+                        Text(stringResource(R.string.recovery_export))
                     }
                 } else {
-                    Text("Copy this recovery code before exporting.", style = MaterialTheme.typography.titleSmall)
+                    Text(stringResource(R.string.recovery_copy_code), style = MaterialTheme.typography.titleSmall)
                     SelectionContainer { Text(exportCode) }
                     OutlinedButton(onClick = { pickDestination.launch("Entangle-recovery.etg2") }, enabled = !state.cloudBusy) {
-                        Text("Choose export location")
+                        Text(stringResource(R.string.recovery_choose_export))
                     }
                 }
             }
             if (state.documents.isNotEmpty()) {
-                Text("Importing a recovery snapshot requires an empty library.", style = MaterialTheme.typography.bodySmall)
+                Text(stringResource(R.string.recovery_requires_empty), style = MaterialTheme.typography.bodySmall)
             }
             OutlinedButton(onClick = { pickSource.launch(arrayOf("*/*")) }, enabled = !state.cloudBusy && state.documents.isEmpty()) {
-                Text("Choose recovery file")
+                Text(stringResource(R.string.recovery_choose_file))
             }
             val selectedSource = source
             if (selectedSource != null && state.documents.isEmpty()) {
@@ -303,18 +325,16 @@ internal fun RecoveryFileSheet(
                     value = importCode,
                     onValueChange = { importCode = it },
                     singleLine = true,
-                    label = { Text("Recovery code") },
+                    label = { Text(stringResource(R.string.recovery_code)) },
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Button(
                     onClick = { viewModel.importLocalEncryptedVault(selectedSource, importCode) },
                     enabled = importCode.isNotBlank() && !state.cloudBusy,
-                ) { Text("Verify and import") }
+                ) { Text(stringResource(R.string.recovery_verify_import)) }
             }
             state.cloudNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
     }
 }
-
-private fun formatStorage(bytes: Long): String = "%.1f MB".format(bytes / 1_000_000.0)

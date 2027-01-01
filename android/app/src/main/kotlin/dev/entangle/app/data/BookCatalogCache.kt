@@ -17,6 +17,10 @@ internal class BookCatalogCache(
 ) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+    init {
+        migrateUnvalidatedCatalogEntries()
+    }
+
     @Synchronized
     fun get(documentId: String): BookCatalogEntry? {
         val raw = prefs.getString(documentId, null) ?: return null
@@ -46,8 +50,41 @@ internal class BookCatalogCache(
         prefs.edit { remove(documentId) }
     }
 
+    @Synchronized
+    fun clearLegacyAuthor(documentId: String) {
+        val entry = get(documentId) ?: return
+        if (entry.author != null) put(documentId, entry.copy(author = null))
+    }
+
+    @Synchronized
+    private fun migrateUnvalidatedCatalogEntries() {
+        if (prefs.getInt(KEY_IDENTITY_VALIDATION_VERSION, 0) >= IDENTITY_VALIDATION_VERSION) return
+        // Entries written before strict title/author matching cannot be trusted as shelves.
+        // Keep author/ISBN values so startup can still move them into durable metadata.
+        val cleared =
+            prefs.all.mapNotNull { (key, value) ->
+                val raw = value as? String ?: return@mapNotNull null
+                val entry = decodeEntry(raw) ?: return@mapNotNull null
+                key to
+                    encodeEntry(
+                        entry.copy(
+                            primaryCategory = null,
+                            subjects = emptyList(),
+                            source = "",
+                            updatedAtMs = 0L,
+                        ),
+                    )
+            }
+        prefs.edit {
+            cleared.forEach { (key, value) -> putString(key, value) }
+            putInt(KEY_IDENTITY_VALIDATION_VERSION, IDENTITY_VALIDATION_VERSION)
+        }
+    }
+
     internal companion object {
         private const val PREFS_NAME = "entangle_catalog_cache_v2"
+        private const val KEY_IDENTITY_VALIDATION_VERSION = "catalog_identity_validation_version"
+        private const val IDENTITY_VALIDATION_VERSION = 2
 
         internal fun encodeEntry(entry: BookCatalogEntry): String =
             listOf(

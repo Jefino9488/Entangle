@@ -54,7 +54,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -76,6 +75,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -87,7 +87,6 @@ import dev.entangle.app.R
 import dev.entangle.app.data.DiscoverCatalogHint
 import dev.entangle.app.data.LocalLibraryRepository
 import dev.entangle.app.data.NovelStreamStore
-import kotlinx.coroutines.CancellationException
 import java.util.Locale
 
 private enum class NovelSheetTab(
@@ -106,36 +105,27 @@ private enum class ChapterReadFilter(
     Read("Read"),
 }
 
-internal fun providerSupportsReviews(provider: ArchiveCatalogue): Boolean =
-    provider in
-        setOf(
-            ArchiveCatalogue.Chikari,
-            ArchiveCatalogue.NovelBuddy,
-            ArchiveCatalogue.NovelBin,
-            ArchiveCatalogue.FreeWebNovel,
-            ArchiveCatalogue.LibRead,
-            ArchiveCatalogue.BrightNovel,
-            ArchiveCatalogue.WuxiaClick,
-            ArchiveCatalogue.PawRead,
-        )
-
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun NovelResultSheet(
-    provider: ArchiveCatalogue,
+    sourceId: String,
+    sourceLabel: String,
+    isManga: Boolean,
     book: CatalogueBook,
     details: NovelDetails?,
     loading: Boolean,
     failed: Boolean,
+    errorMessage: String? = null,
     streamStore: NovelStreamStore,
     onRetry: () -> Unit,
+    onVerifyBrowser: (() -> Unit)? = null,
     onStreamChapter: (Int) -> Unit,
     onDownloadNovel: (List<RemoteChapter>, Boolean) -> Unit,
     onDownloadManga: (List<RemoteChapter>) -> Unit,
     dismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    val key = remember(provider, book) { novelStreamKey(provider, book) }
+    val key = remember(sourceId, book) { novelStreamKey(sourceId, book) }
     var bookmarked by remember(key) { mutableStateOf(streamStore.isBookmarked(key)) }
     val readIds = remember(key, details) { streamStore.readChapterIds(key) }
     val savedIndex =
@@ -143,41 +133,16 @@ internal fun NovelResultSheet(
             val maxIdx = ((details?.chapters?.size ?: 1) - 1).coerceAtLeast(0)
             (streamStore.load(key)?.chapterIndex ?: 0).coerceIn(0, maxIdx)
         }
-    val hasReviews = providerSupportsReviews(provider)
-    val tabs =
-        remember(hasReviews, details) {
-            buildList {
-                add(NovelSheetTab.Novel)
-                if (hasReviews && provider != ArchiveCatalogue.MangaDex) add(NovelSheetTab.Reviews)
-                add(NovelSheetTab.Chapters)
-            }
-        }
+    val tabs = remember { listOf(NovelSheetTab.Novel, NovelSheetTab.Chapters) }
     var activeTab by remember(book) { mutableStateOf(NovelSheetTab.Novel) }
     var synopsisExpanded by remember(book) { mutableStateOf(false) }
     var skipIndexing by remember(book) { mutableStateOf(true) }
     var showFullPoster by remember(book) { mutableStateOf(false) }
 
-    var reviews by remember(book) { mutableStateOf<List<NovelReview>?>(null) }
-    var loadingReviews by remember(book) { mutableStateOf(false) }
     var chapterQuery by remember(book) { mutableStateOf("") }
     var sortDescending by remember(book) { mutableStateOf(false) }
     var readFilter by remember(book) { mutableStateOf(ChapterReadFilter.All) }
     val selectedIds = remember(book) { mutableStateListOf<String>() }
-
-    LaunchedEffect(activeTab, details) {
-        if (activeTab == NovelSheetTab.Reviews && reviews == null && details != null && !loadingReviews) {
-            loadingReviews = true
-            try {
-                reviews = loadNovelReviewsForProvider(provider, book, details, page = 1)
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (_: Exception) {
-                reviews = emptyList()
-            } finally {
-                loadingReviews = false
-            }
-        }
-    }
 
     val chapters = details?.chapters
     val displayTitle = book.title
@@ -185,7 +150,6 @@ internal fun NovelResultSheet(
     val displayCover = details?.coverUrl?.takeIf { it.isNotBlank() } ?: book.cover
     val displayStatus = details?.status?.ifBlank { "" }.orEmpty()
     val displayLatest = chapters?.lastOrNull()?.title.orEmpty()
-    val isManga = provider == ArchiveCatalogue.MangaDex
     val selectionCap = if (isManga) 25 else 500
 
     ModalBottomSheet(
@@ -199,7 +163,7 @@ internal fun NovelResultSheet(
                 SheetHeroBackdropHeader(
                     title = displayTitle,
                     subtitle =
-                        listOf(displayAuthor, provider.label.substringBefore(" ("))
+                        listOf(displayAuthor, sourceLabel.substringBefore(" ("))
                             .filter { it.isNotBlank() }
                             .joinToString(" · "),
                     coverUrl = displayCover,
@@ -277,19 +241,27 @@ internal fun NovelResultSheet(
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Text(
-                                    "Couldn’t load details from ${provider.label}.",
+                                    errorMessage ?: "Couldn’t load details from $sourceLabel.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     textAlign = TextAlign.Center,
                                 )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    FilledTonalButton(onClick = onRetry) { Text("Retry") }
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    FilledTonalButton(onClick = onRetry) { Text(stringResource(R.string.novel_reader_retry)) }
+                                    if (onVerifyBrowser != null) {
+                                        Button(onClick = onVerifyBrowser) {
+                                            Text(stringResource(R.string.sources_verify_browser))
+                                        }
+                                    }
                                     OutlinedButton(onClick = {
                                         runCatching {
                                             context.startActivity(
                                                 Intent(Intent.ACTION_VIEW, book.url.toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                                             )
                                         }
-                                    }) { Text("Open page") }
+                                    }) { Text(stringResource(R.string.novel_open_page)) }
                                 }
                             }
                         activeTab == NovelSheetTab.Novel ->
@@ -307,7 +279,7 @@ internal fun NovelResultSheet(
                                 ) {
                                     MetricColumn(
                                         value = details?.views?.let(::formatCompactNumber) ?: "No Data",
-                                        label = "Views",
+                                        label = stringResource(R.string.novel_stat_views),
                                         modifier = Modifier.weight(1f),
                                     )
                                     val ratingStr =
@@ -322,7 +294,7 @@ internal fun NovelResultSheet(
                                     )
                                     MetricColumn(
                                         value = chapters?.size?.toString() ?: if (loading) "…" else "—",
-                                        label = "Chapters",
+                                        label = stringResource(R.string.novel_stat_chapters),
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
@@ -376,7 +348,7 @@ internal fun NovelResultSheet(
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Column(Modifier.weight(1f)) {
-                                            Text("Fast download (skip heavy indexing)", style = MaterialTheme.typography.bodyMedium)
+                                            Text(stringResource(R.string.novel_fast_download), style = MaterialTheme.typography.bodyMedium)
                                             Text(
                                                 "Import bundled chapters into Home immediately",
                                                 style = MaterialTheme.typography.labelSmall,
@@ -388,31 +360,6 @@ internal fun NovelResultSheet(
                                 }
                                 Spacer(Modifier.height(8.dp))
                             }
-                        activeTab == NovelSheetTab.Reviews ->
-                            when {
-                                loadingReviews ->
-                                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                        CircularProgressIndicator(Modifier.size(28.dp))
-                                    }
-                                reviews.isNullOrEmpty() ->
-                                    Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                                        Text(
-                                            "No reviews posted yet for this novel.",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                else ->
-                                    LazyColumn(
-                                        Modifier.fillMaxSize(),
-                                        contentPadding = PaddingValues(16.dp),
-                                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                                    ) {
-                                        items(reviews!!) { review ->
-                                            ReviewCard(review)
-                                        }
-                                    }
-                            }
                         activeTab == NovelSheetTab.Chapters ->
                             when {
                                 chapters == null ->
@@ -421,7 +368,10 @@ internal fun NovelResultSheet(
                                     }
                                 chapters.isEmpty() ->
                                     Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                                        Text("No chapters found on ${provider.label}.", style = MaterialTheme.typography.bodyMedium)
+                                        Text(
+                                            stringResource(R.string.novel_no_chapters, sourceLabel),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                        )
                                     }
                                 else -> {
                                     val filtered =
@@ -453,7 +403,7 @@ internal fun NovelResultSheet(
                                             OutlinedTextField(
                                                 value = chapterQuery,
                                                 onValueChange = { chapterQuery = it },
-                                                placeholder = { Text("Search chapters…") },
+                                                placeholder = { Text(stringResource(R.string.novel_search_chapters)) },
                                                 leadingIcon = {
                                                     Icon(
                                                         Icons.Default.Search,
@@ -490,7 +440,7 @@ internal fun NovelResultSheet(
                                                 FilterChip(
                                                     selected = false,
                                                     onClick = { selectedIds.clear() },
-                                                    label = { Text("Clear (${selectedIds.size})") },
+                                                    label = { Text(stringResource(R.string.novel_clear_selection, selectedIds.size)) },
                                                 )
                                             }
                                         }
@@ -555,7 +505,7 @@ internal fun NovelResultSheet(
                                                             onDownloadNovel(listOf(ch), skipIndexing)
                                                         }
                                                     }) {
-                                                        Text("Get")
+                                                        Text(stringResource(R.string.novel_get))
                                                     }
                                                 }
                                             }
@@ -580,25 +530,23 @@ internal fun NovelResultSheet(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            if (!isManga) {
-                                val readLabel =
-                                    if (savedIndex > 0 && !chapters.isNullOrEmpty()) {
-                                        "Continue Ch. ${chapters
-                                            .getOrNull(
-                                                savedIndex,
-                                            )?.number
-                                            ?.ifBlank { "${savedIndex + 1}" } ?: (savedIndex + 1)}"
-                                    } else {
-                                        "Read · Stream"
-                                    }
-                                Button(
-                                    enabled = !chapters.isNullOrEmpty(),
-                                    onClick = { onStreamChapter(savedIndex) },
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.weight(1f).height(48.dp),
-                                ) {
-                                    Text(readLabel, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            val readLabel =
+                                if (savedIndex > 0 && !chapters.isNullOrEmpty()) {
+                                    "Continue Ch. ${chapters
+                                        .getOrNull(
+                                            savedIndex,
+                                        )?.number
+                                        ?.ifBlank { "${savedIndex + 1}" } ?: (savedIndex + 1)}"
+                                } else {
+                                    "Read · Stream"
                                 }
+                            Button(
+                                enabled = !chapters.isNullOrEmpty(),
+                                onClick = { onStreamChapter(savedIndex) },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.weight(1f).height(48.dp),
+                            ) {
+                                Text(readLabel, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             val batchToDownload =
                                 remember(chapters, selectedIds.toList(), isManga) {
@@ -664,7 +612,7 @@ internal fun BookResultSheet(
     dismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    val key = remember(provider, book) { novelStreamKey(provider, book) }
+    val key = remember(provider, book) { novelStreamKey(provider.name, book) }
     var bookmarked by remember(key) { mutableStateOf(streamStore.isBookmarked(key)) }
     var skipIndexing by remember(book) { mutableStateOf(false) }
     var synopsisExpanded by remember(book) { mutableStateOf(false) }
@@ -895,14 +843,27 @@ internal fun BookResultSheet(
                         Text(bgError.orEmpty(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                     } else if (!provider.usesWebBrowser && failed && files.isNullOrEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Couldn’t load available files from ${provider.label}.", style = MaterialTheme.typography.bodySmall)
-                            FilledTonalButton(onClick = onRetry) { Text("Retry") }
+                            Text(
+                                stringResource(R.string.novel_couldnt_load_files, provider.label),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            FilledTonalButton(onClick = onRetry) { Text(stringResource(R.string.novel_reader_retry)) }
                         }
+                    } else if (!provider.usesWebBrowser && files != null && files.isEmpty()) {
+                        Text(
+                            "No open-access EPUB or PDF download is available for this edition.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
 
                     if (displayDescription.isNotBlank()) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("About this book", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                            Text(
+                                stringResource(R.string.novel_about_book),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
                             Text(
                                 displayDescription,
                                 style = MaterialTheme.typography.bodyMedium,
@@ -989,7 +950,7 @@ internal fun BookResultSheet(
 
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("Fast read (skip heavy indexing)", style = MaterialTheme.typography.bodyMedium)
+                            Text(stringResource(R.string.novel_fast_read), style = MaterialTheme.typography.bodyMedium)
                             Text(
                                 "Open immediately; index later from Home if needed",
                                 style = MaterialTheme.typography.labelSmall,
@@ -1090,7 +1051,7 @@ internal fun BookResultSheet(
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier.weight(1f).height(48.dp),
                                 ) {
-                                    Text("Read · Stream", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(stringResource(R.string.novel_read_stream), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                             Button(
@@ -1297,7 +1258,7 @@ private fun SheetQuickActionBar(
                 )
             }
             SheetActionTile(
-                label = "Share",
+                label = stringResource(R.string.novel_share),
                 active = false,
                 modifier = Modifier.weight(1f),
                 onClick = onShare,

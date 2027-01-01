@@ -11,6 +11,8 @@ import dev.entangle.app.tts.DirectSpeechEngine
 import dev.entangle.app.tts.EnginePronunciationAdapter
 import dev.entangle.app.tts.EntanglePlaybackService
 import dev.entangle.app.tts.ExceptionStore
+import dev.entangle.app.tts.MAX_EFFECTIVE_SPEECH_RATE
+import dev.entangle.app.tts.MIN_EFFECTIVE_SPEECH_RATE
 import dev.entangle.app.tts.NarrationProfile
 import dev.entangle.app.tts.NaturalTextNormalizer
 import dev.entangle.app.tts.NeuralSpeechEngine
@@ -393,7 +395,7 @@ internal class EntangleTtsController internal constructor(
     }
 
     fun cycleSpeed(): Float {
-        val speeds = listOf(0.8f, 1.0f, 1.25f, 1.5f, 2.0f)
+        val speeds = ReadingSettings.TTS_SPEED_PRESETS
         val cur = currentSettings.ttsSpeed
         val next = speeds.firstOrNull { it > cur + 0.05f } ?: speeds.first()
         updateSettings(currentSettings.copy(ttsSpeed = next))
@@ -455,7 +457,7 @@ internal class EntangleTtsController internal constructor(
     override fun onMediaPreviousPassage() = previousPassage()
 
     override fun onMediaSetSpeed(speed: Float) {
-        updateSettings(currentSettings.copy(ttsSpeed = speed.coerceIn(0.65f, 2.0f)))
+        updateSettings(currentSettings.copy(ttsSpeed = speed.coerceIn(ReadingSettings.TTS_SPEED_RANGE)))
     }
 
     override fun onMediaStop() = stop()
@@ -551,7 +553,9 @@ internal class EntangleTtsController internal constructor(
         }
 
         val activeVariant = chosenPlan.variant
-        val effectiveRate = (settings.ttsSpeed * profile.rateMultiplier).coerceIn(0.65f, 2.2f)
+        val effectiveRate =
+            (settings.ttsSpeed * profile.rateMultiplier)
+                .coerceIn(MIN_EFFECTIVE_SPEECH_RATE, MAX_EFFECTIVE_SPEECH_RATE)
         try {
             neuralEngine.initialize(
                 SpeechEngineConfig(
@@ -862,7 +866,9 @@ internal class EntangleTtsController internal constructor(
             systemEngine.initialize(
                 SpeechEngineConfig(
                     variant = null,
-                    speakingRate = (settings.ttsSpeed * profile.rateMultiplier).coerceIn(0.65f, 2.2f),
+                    speakingRate =
+                        (settings.ttsSpeed * profile.rateMultiplier)
+                            .coerceIn(MIN_EFFECTIVE_SPEECH_RATE, MAX_EFFECTIVE_SPEECH_RATE),
                 ),
             )
         } catch (cancelled: CancellationException) {
@@ -1066,7 +1072,7 @@ internal class EntangleTtsController internal constructor(
                 fallbackNotice = "Switched to Phonon while Kokoro hardware acceleration is unavailable.",
             )
         }
-        return systemPlan("${failedVariant.title} unavailable — using System voice.")
+        return systemPlan("${failedVariant.productName} unavailable — using System voice.")
     }
 
     private fun buildPlanForVariant(

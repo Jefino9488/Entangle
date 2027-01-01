@@ -1,7 +1,7 @@
 package dev.entangle.app
 
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -154,8 +154,15 @@ class AppUpdateSheetUiTest {
             val selfApk = File(context.applicationInfo.sourceDir)
             assertTrue("Installed test target APK should exist", selfApk.isFile)
             val digest = MessageDigest.getInstance("SHA-256")
-            val apkHash =
-                digest.digest(selfApk.readBytes()).joinToString("") { "%02x".format(it) }
+            selfApk.inputStream().use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    digest.update(buffer, 0, count)
+                }
+            }
+            val apkHash = digest.digest().joinToString("") { "%02x".format(it) }
             val releaseJson =
                 """
                 [

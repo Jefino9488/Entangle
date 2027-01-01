@@ -35,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -65,14 +66,16 @@ internal fun ReferenceReadingPane(
 ) {
     var window by remember(passage.id) { mutableStateOf<List<SourcePassage>>(emptyList()) }
     var notice by remember(passage.id) { mutableStateOf<String?>(null) }
+    val missingNotice = stringResource(R.string.reference_passage_missing)
+    val loadFailedNotice = stringResource(R.string.reference_context_failed)
     LaunchedEffect(passage.id) {
         try {
             window = loadWindow(passage.id)
-            if (window.none { it.id == passage.id }) notice = "This passage is no longer in the index."
+            if (window.none { it.id == passage.id }) notice = missingNotice
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            notice = "Could not load the surrounding passages."
+            notice = loadFailedNotice
         }
     }
     val index = window.indexOfFirst { it.id == passage.id }
@@ -147,7 +150,7 @@ internal fun ReferenceReadingPane(
             }
             if (pdf) TextButton(onClick = { originalPage = !originalPage }) { Text(if (originalPage) "Passage" else "Original page") }
             TextButton(onClick = { onConnections(current) }, enabled = index >= 0, modifier = Modifier.testTag("sheetConnections")) {
-                Text("Connections")
+                Text(stringResource(R.string.bottom_connections))
             }
             IconButton(onClick = { next?.let(onRead) }, enabled = next != null, modifier = Modifier.testTag("sheetNextPassage")) {
                 Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Next passage")

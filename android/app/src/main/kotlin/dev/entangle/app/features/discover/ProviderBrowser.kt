@@ -57,10 +57,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.net.toUri
+import dev.entangle.app.R
 import kotlinx.coroutines.delay
 import org.json.JSONObject
 
@@ -547,8 +549,10 @@ internal fun ProviderBrowser(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                TextButton(onClick = { browser?.let { readPage(it, markSettled = false) } }) { Text("Load books") }
-                TextButton(onClick = { websiteVisible = false }) { Text("Hide") }
+                TextButton(
+                    onClick = { browser?.let { readPage(it, markSettled = false) } },
+                ) { Text(stringResource(R.string.browser_load_books)) }
+                TextButton(onClick = { websiteVisible = false }) { Text(stringResource(R.string.browser_hide)) }
             }
             if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         }
@@ -715,7 +719,7 @@ internal fun ProviderBrowser(
                                     )
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Button(onClick = { websiteVisible = true }) {
-                                            Text("Open ${origin.label}")
+                                            Text(stringResource(R.string.browser_open_origin, origin.label))
                                         }
                                         TextButton(onClick = {
                                             loading = true
@@ -727,7 +731,7 @@ internal fun ProviderBrowser(
                                             failoverTriggered = false
                                             attemptNonce++
                                             browser?.loadUrl(request.siteUri().toString())
-                                        }) { Text("Retry") }
+                                        }) { Text(stringResource(R.string.novel_reader_retry)) }
                                     }
                                 }
                             }
@@ -763,6 +767,8 @@ internal fun ProviderBackgroundBookLoader(
     var webView by remember(bookUrl) { mutableStateOf<WebView?>(null) }
     var lastCommandId by remember(bookUrl) { mutableLongStateOf(-1L) }
     var pendingStreamIntent by remember(bookUrl) { mutableStateOf(false) }
+    var awaitingDownloadId by remember(bookUrl) { mutableLongStateOf(-1L) }
+    val timeoutMessage = stringResource(R.string.browser_download_timeout)
     val verifiedStreams = remember(bookUrl) { mutableMapOf<String, Boolean>() }
     val probingStreams = remember(bookUrl) { mutableSetOf<String>() }
 
@@ -787,6 +793,7 @@ internal fun ProviderBackgroundBookLoader(
         val web = webView ?: return@LaunchedEffect
         if (cmd.id == lastCommandId) return@LaunchedEffect
         lastCommandId = cmd.id
+        awaitingDownloadId = cmd.id
         pendingStreamIntent = cmd.stream
         val quotedUrl = JSONObject.quote(cmd.format.url)
         val triggerJs =
@@ -806,6 +813,17 @@ internal fun ProviderBackgroundBookLoader(
             if (clicked?.trim() != "true") {
                 web.loadUrl(cmd.format.url)
             }
+        }
+    }
+
+    LaunchedEffect(awaitingDownloadId) {
+        val id = awaitingDownloadId
+        if (id < 0L) return@LaunchedEffect
+        delay(DOWNLOAD_START_TIMEOUT_MS)
+        if (awaitingDownloadId == id) {
+            awaitingDownloadId = -1L
+            latestFail(timeoutMessage)
+            latestToggleWebsite(true)
         }
     }
 
@@ -920,7 +938,7 @@ internal fun ProviderBackgroundBookLoader(
                     webView?.let(::scrapeNow)
                     latestToggleWebsite(false)
                 }) {
-                    Text("Done")
+                    Text(stringResource(R.string.action_done))
                 }
             }
         }
@@ -1010,6 +1028,7 @@ internal fun ProviderBackgroundBookLoader(
                                 } else {
                                     safeTitle
                                 }
+                            awaitingDownloadId = -1L
                             latestIntercept(
                                 InterceptedDownload(
                                     url = url,
@@ -1084,7 +1103,7 @@ internal fun ProviderSignInSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                TextButton(onClick = { onDone(true) }) { Text("Refresh grid") }
+                TextButton(onClick = { onDone(true) }) { Text(stringResource(R.string.browser_refresh_grid)) }
                 IconButton(onClick = { onDone(interacted) }) {
                     Icon(Icons.Default.Close, "Close")
                 }
@@ -1178,3 +1197,5 @@ internal fun ProviderSignInSheet(
 }
 
 private fun viewUrlOrNull(view: WebView?): String? = runCatching { view?.url }.getOrNull()
+
+private const val DOWNLOAD_START_TIMEOUT_MS = 20_000L

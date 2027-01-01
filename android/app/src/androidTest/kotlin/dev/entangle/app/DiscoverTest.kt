@@ -25,11 +25,7 @@ import dev.entangle.app.features.discover.archiveFiles
 import dev.entangle.app.features.discover.beginsWithWebPage
 import dev.entangle.app.features.discover.cataloguePage
 import dev.entangle.app.features.discover.directFileUri
-import dev.entangle.app.features.discover.extractBrightNovelChapterBody
-import dev.entangle.app.features.discover.parseChikariSearch
 import dev.entangle.app.features.discover.parseProviderBookDetails
-import dev.entangle.app.features.discover.parseRoyalRoadBooks
-import dev.entangle.app.features.discover.parseRoyalRoadChapters
 import dev.entangle.app.features.discover.usableFilename
 import org.json.JSONArray
 import org.json.JSONObject
@@ -137,77 +133,12 @@ class DiscoverTest {
         assertEquals("https://archive.org/download/sample/free/file.pdf", archiveFiles("sample", files).single().url)
     }
 
-    @Test fun royalRoadSearchAndChaptersParse() {
-        val search =
-            CatalogueRequest(ArchiveCatalogue.RoyalRoad, "Worth the Candle", page = 2)
-        assertEquals("/fictions/search", search.siteUri().path)
-        assertEquals("Worth the Candle", search.siteUri().getQueryParameter("title"))
-        assertEquals("2", search.siteUri().getQueryParameter("page"))
-        assertEquals("/fictions/bestrated", CatalogueRequest(ArchiveCatalogue.RoyalRoad).siteUri().path)
-
-        val root =
-            JSONObject()
-                .put(
-                    "data",
-                    JSONArray()
-                        .put(
-                            JSONObject()
-                                .put("id", 693)
-                                .put("title", "Worth the Candle")
-                                .put("cover", "https://img.example/cover.jpg")
-                                .put("status", "ONGOING")
-                                .put("averageRating", 4.8)
-                                .put("authorInfo", JSONObject().put("username", "AlexanderWales")),
-                        ).put(JSONObject().put("id", -1).put("title", "Broken")),
-                )
-        val books = parseRoyalRoadBooks(root)
-        assertEquals(1, books.size)
-        assertEquals("https://www.royalroad.com/fiction/693/", books.single().url)
-        assertEquals("693", books.single().providerId)
-        assertEquals("novel", books.single().kind)
-        assertTrue(books.single().metadata.contains("★ 4.8"))
-
-        val fiction =
-            JSONObject()
-                .put("id", 693)
-                .put(
-                    "chapters",
-                    JSONArray()
-                        .put(
-                            JSONObject()
-                                .put("id", 30)
-                                .put("title", "Later")
-                                .put("order", 2)
-                                .put("visible", true),
-                        ).put(
-                            JSONObject()
-                                .put("id", 20)
-                                .put("title", "First")
-                                .put("order", 1)
-                                .put("visible", true),
-                        ).put(
-                            JSONObject()
-                                .put("id", 40)
-                                .put("title", "Secret")
-                                .put("order", 3)
-                                .put("isExclusiveChapter", true),
-                        ),
-                )
-        val chapters = parseRoyalRoadChapters(fiction)
-        assertEquals(listOf("First", "Later"), chapters.map { it.title })
-        assertEquals("https://www.royalroad.com/fiction/693/chapter/20/", chapters.first().url)
-        assertEquals("20", chapters.first().id)
-    }
-
     @Test fun directLinksAndDownloadedWebPagesAreRecognized() {
         val link = "https://files.example/book.pdf?sig=a%2Fb%3D"
         assertEquals(link, directFileUri(link)?.toString())
         val mirror = "https://files.example/?id=123"
         assertEquals(mirror, directFileUri(mirror)?.toString())
         listOf(
-            "https://annas-archive.gl/",
-            "https://annas-archive.gl/md5/123",
-            "https://annas-archive.gl/slow_download/123",
             "https://z-library.sk/book/1/title",
             "https://1lib.sk/book/1/title",
             "file:///tmp/a.txt",
@@ -277,28 +208,7 @@ class DiscoverTest {
         assertNull(literaBlocked?.streamUrl)
     }
 
-    @Test fun parsesChikariAndBrightNovelJsonPayloads() {
-        val searchBooks =
-            parseChikariSearch(
-                """[{"id": 12, "slug": "shadow-slave", "title": "Shadow Slave", "status": "ongoing"}]""",
-                isArray = true,
-            )
-        assertEquals(1, searchBooks.size)
-        assertEquals("https://cdn.chikari.moe/novels/12/cover.webp", searchBooks.first().cover)
-
-        val paged =
-            parseChikariSearch(
-                """{"items":[{"id":7,"slug":"reverend-insanity","title":"Reverend Insanity","cover_url":"https://img.test/ri.webp"}],"total":1}""",
-                isArray = false,
-            )
-        assertEquals("https://img.test/ri.webp", paged.first().cover)
-
-        val brightBody =
-            extractBrightNovelChapterBody(
-                """<div id="app" data-page="{&quot;props&quot;:{&quot;chapter&quot;:{&quot;content&quot;:&quot;<p>Court intrigue.</p>&quot;}}}"></div>""",
-            )
-        assertTrue(brightBody.contains("Court intrigue."))
-
+    @Test fun excludesLcpEncryptedArchiveFiles() {
         val lcpFiles =
             archiveFiles(
                 "carmilla0000lefa",

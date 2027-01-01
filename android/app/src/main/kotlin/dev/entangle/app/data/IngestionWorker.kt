@@ -91,7 +91,12 @@ class IngestionWorker(
                             failureCategory = classifyIngestionFailure(progress.error),
                             durationMs = totalMs,
                         )
-                        return Result.failure(workDataOf("error" to (progress.error ?: "Document processing failed")))
+                        val message = progress.error ?: "Document processing failed"
+                        return if (IngestionOutcomePolicy.shouldRetry(runAttemptCount, message)) {
+                            Result.retry()
+                        } else {
+                            Result.failure(workDataOf("error" to message))
+                        }
                     }
                 }
                 yield()
@@ -109,7 +114,12 @@ class IngestionWorker(
                 durationMs = totalMs,
                 throwable = error,
             )
-            Result.failure(workDataOf("error" to (error.message ?: "Document processing failed")))
+            val message = error.message ?: "Document processing failed"
+            if (IngestionOutcomePolicy.shouldRetry(runAttemptCount, message)) {
+                Result.retry()
+            } else {
+                Result.failure(workDataOf("error" to message))
+            }
         }
     }
 

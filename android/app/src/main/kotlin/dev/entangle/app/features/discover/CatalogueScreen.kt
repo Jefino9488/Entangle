@@ -3,6 +3,7 @@ package dev.entangle.app.features.discover
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,16 +16,19 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
@@ -33,6 +37,8 @@ import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -59,17 +65,27 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import dev.entangle.app.R
 import dev.entangle.app.data.DiscoverCatalogHint
 import dev.entangle.app.data.NovelStreamStore
 import dev.entangle.app.domain.ReadingSettings
+import dev.entangle.app.features.discover.plugins.InstalledPlugin
+import dev.entangle.app.features.discover.plugins.PluginChallengeException
+import dev.entangle.app.features.discover.plugins.PluginFilterDefinition
+import dev.entangle.app.features.discover.plugins.PluginFilterSelection
+import dev.entangle.app.features.discover.plugins.PluginFilterType
+import dev.entangle.app.features.discover.plugins.PluginKind
+import dev.entangle.app.features.discover.plugins.PluginSourcesSheet
 import dev.entangle.app.ui.LocalEntangleBottomBarPadding
 import kotlinx.coroutines.CancellationException
 import java.io.File
@@ -82,11 +98,30 @@ internal fun CatalogueScreen(
     onDownloads: () -> Unit,
     onImportLocal: (title: String, file: File, mediaType: String, skipIndexing: Boolean) -> Unit,
     onOpenImportedBook: (String) -> Unit = {},
+    onOpenStreamBook: (NativeStreamBook) -> Unit = {},
     isActive: Boolean = true,
     readingSettings: ReadingSettings = ReadingSettings(),
     onStreamingChanged: (Boolean) -> Unit = {},
 ) {
-    var provider by rememberSaveable { mutableStateOf(ArchiveCatalogue.ZLibrary) }
+    val pluginSnapshot by model.pluginSnapshot.collectAsStateWithLifecycle()
+    val enabledPlugins =
+        remember(pluginSnapshot.installed) {
+            pluginSnapshot.installed.filter { it.enabled }
+        }
+    val updatesCount = remember(pluginSnapshot.installed) { pluginSnapshot.installed.count { it.hasUpdate } }
+
+    var provider by rememberSaveable { mutableStateOf(ArchiveCatalogue.InternetArchive) }
+    var activePluginId by rememberSaveable { mutableStateOf<String?>(null) }
+    val activePlugin =
+        remember(activePluginId, enabledPlugins) {
+            activePluginId?.let { id -> enabledPlugins.firstOrNull { it.id == id } }
+        }
+    LaunchedEffect(activePluginId, enabledPlugins) {
+        if (activePluginId != null && enabledPlugins.none { it.id == activePluginId }) {
+            activePluginId = null
+        }
+    }
+
     var language by rememberSaveable { mutableStateOf(CatalogueLanguage.Any) }
     var subject by rememberSaveable { mutableStateOf("") }
     var pageNumber by rememberSaveable { mutableIntStateOf(1) }
@@ -95,6 +130,18 @@ internal fun CatalogueScreen(
     var zLibraryHost by rememberSaveable { mutableStateOf(model.preferredZLibraryHost()) }
     var exhaustedMirrors by remember(provider, query, language, subject, pageNumber) { mutableStateOf(emptySet<String>()) }
     var attempt by remember { mutableIntStateOf(0) }
+
+    var pluginFilters by remember(activePlugin?.id) { mutableStateOf<List<PluginFilterDefinition>>(emptyList()) }
+    var pluginFilterSelections by remember(activePlugin?.id) { mutableStateOf<Map<String, PluginFilterSelection>>(emptyMap()) }
+    LaunchedEffect(activePlugin?.id) {
+        val plugin = activePlugin
+        if (plugin != null) {
+            pluginFilters = runCatching { model.pluginRepository.loadFilters(plugin.id) }.getOrDefault(emptyList())
+        } else {
+            pluginFilters = emptyList()
+        }
+    }
+
     val request =
         CatalogueRequest(
             provider = provider,
@@ -102,31 +149,48 @@ internal fun CatalogueScreen(
             language = language,
             subject = subject,
             page = pageNumber,
-            hostOverride = zLibraryHost.takeIf { provider == ArchiveCatalogue.ZLibrary && it != provider.host },
+            hostOverride = zLibraryHost.takeIf { activePlugin == null && provider == ArchiveCatalogue.ZLibrary && it != provider.host },
         )
-    var result by remember(request, attempt) { mutableStateOf(model.cachedPage?.takeIf { it.first == request }?.second) }
-    var failed by remember(request, attempt) { mutableStateOf(false) }
-    var selected by remember(request) { mutableStateOf<CatalogueBook?>(null) }
-    var streamRequest by remember { mutableStateOf<NovelStreamRequest?>(null) }
+    val cacheKey =
+        remember(activePlugin?.id, activePlugin?.version, request, pluginFilterSelections) {
+            if (activePlugin != null) {
+                "plugin:${activePlugin.id}:${activePlugin.version}|$query|$pageNumber|${pluginFilterSelections.hashCode()}"
+            } else {
+                "builtin:${request.provider.name}|${request.query}|${request.language.name}|${request.subject}|${request.page}|${request.effectiveHost()}"
+            }
+        }
+    var result by remember(cacheKey, attempt) { mutableStateOf(model.cachedPage?.takeIf { it.first == cacheKey }?.second) }
+    var failed by remember(cacheKey, attempt) { mutableStateOf(false) }
+    var failureMessage by remember(cacheKey, attempt) { mutableStateOf<String?>(null) }
+    var challengeUrl by remember(cacheKey, attempt) { mutableStateOf<String?>(null) }
+
+    var selected by remember(cacheKey) { mutableStateOf<CatalogueBook?>(null) }
+    var novelStreamRequest by remember { mutableStateOf<NovelStreamRequest?>(null) }
+    var streamingNovelPlugin by remember { mutableStateOf<InstalledPlugin?>(null) }
+    var mangaStreamRequest by remember { mutableStateOf<MangaStreamRequest?>(null) }
     var webStreamTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
-    var nativeStreamBook by remember { mutableStateOf<NativeStreamBook?>(null) }
     var signInSheetUrl by remember { mutableStateOf<String?>(null) }
+    var showSourcesSheet by rememberSaveable { mutableStateOf(false) }
 
     fun tryNextZLibraryMirror(): Boolean {
-        if (provider != ArchiveCatalogue.ZLibrary) return false
+        if (activePlugin != null || provider != ArchiveCatalogue.ZLibrary) return false
         val current = request.effectiveHost()
         val next = nextZLibraryMirror(current, exhaustedMirrors) ?: return false
         exhaustedMirrors = exhaustedMirrors + current.lowercase()
         zLibraryHost = next
         failed = false
+        failureMessage = null
         model.cachedPage = null
         result = null
         attempt++
         return true
     }
 
-    LaunchedEffect(streamRequest, webStreamTarget, nativeStreamBook, isActive) {
-        onStreamingChanged((streamRequest != null || webStreamTarget != null || nativeStreamBook != null) && isActive)
+    LaunchedEffect(novelStreamRequest, mangaStreamRequest, webStreamTarget, isActive) {
+        val isStreaming =
+            (novelStreamRequest != null || mangaStreamRequest != null || webStreamTarget != null) &&
+                isActive
+        onStreamingChanged(isStreaming)
     }
     DisposableEffect(Unit) {
         onDispose { onStreamingChanged(false) }
@@ -143,7 +207,7 @@ internal fun CatalogueScreen(
         }
     }
     val accept: (CataloguePage) -> Unit = { acceptedPage ->
-        if (provider == ArchiveCatalogue.ZLibrary && acceptedPage.books.isNotEmpty()) {
+        if (activePlugin == null && provider == ArchiveCatalogue.ZLibrary && acceptedPage.books.isNotEmpty()) {
             val workingHost =
                 acceptedPage.books
                     .firstOrNull()
@@ -152,31 +216,83 @@ internal fun CatalogueScreen(
                     ?.host ?: zLibraryHost
             model.rememberZLibraryHost(workingHost)
         }
-        model.cachedPage = request to acceptedPage
+        model.cachedPage = cacheKey to acceptedPage
         result = acceptedPage
     }
-    LaunchedEffect(isActive, request, attempt) {
-        if (isActive && !provider.usesWebBrowser && result == null) {
+
+    LaunchedEffect(isActive, cacheKey, attempt) {
+        val plugin = activePlugin
+        val needsFetch = isActive && result == null && (plugin != null || !provider.usesWebBrowser)
+        if (needsFetch) {
+            failed = false
+            failureMessage = null
+            challengeUrl = null
             try {
-                accept(fetchCataloguePage(request))
+                val page =
+                    if (plugin != null) {
+                        model.pluginRepository.fetchCatalogue(plugin, query, pageNumber, pluginFilterSelections)
+                    } else {
+                        fetchCataloguePage(request)
+                    }
+                accept(page)
             } catch (cancel: CancellationException) {
                 throw cancel
-            } catch (_: Exception) {
+            } catch (challenge: PluginChallengeException) {
                 failed = true
+                challengeUrl = challenge.siteUrl.takeIf { it.isNotBlank() }
+                failureMessage = challenge.message
+            } catch (error: Exception) {
+                failed = true
+                failureMessage = error.message
             }
         }
     }
 
+    if (showSourcesSheet) {
+        PluginSourcesSheet(
+            snapshot = pluginSnapshot,
+            discoverState = discoverState,
+            onAddRepository = { model.addPluginRepository(it) },
+            onRemoveRepository = { model.removePluginRepository(it) },
+            onRefreshRepositories = { model.refreshPluginRepositories() },
+            onInstallListing = { model.installPlugin(it) },
+            onUpdatePlugin = { model.updatePlugin(it) },
+            onUpdateAllPlugins = { model.updateAllPlugins() },
+            onImportLocalUri = { model.importLocalPlugin(it) },
+            onToggleEnabled = { id, en -> model.setPluginEnabled(id, en) },
+            onUninstallPlugin = { id ->
+                if (activePluginId == id) activePluginId = null
+                model.uninstallPlugin(id)
+            },
+            onOpenPlugin = { plugin ->
+                if (!plugin.enabled) model.setPluginEnabled(plugin.id, true)
+                activePluginId = plugin.id
+                pageNumber = 1
+                draft = ""
+                query = ""
+            },
+            onDismiss = { showSourcesSheet = false },
+        )
+    }
+
     signInSheetUrl?.let { targetUrl ->
+        val fallbackHost =
+            activePlugin
+                ?.site
+                ?.toUri()
+                ?.host
+                ?.takeIf { it.isNotBlank() }
+                ?: request.effectiveHost()
+        val label = activePlugin?.name ?: provider.label
         ProviderSignInSheet(
-            providerLabel = provider.label,
+            providerLabel = label,
             initialUrl = targetUrl,
-            fallbackHost = request.effectiveHost(),
+            fallbackHost = fallbackHost,
             onInspectBookUrl = { uri ->
                 signInSheetUrl = null
                 selected =
                     CatalogueBook(
-                        title = provider.label,
+                        title = label,
                         author = "",
                         cover = null,
                         url = uri.toString(),
@@ -209,11 +325,18 @@ internal fun CatalogueScreen(
         BookDetails(
             book = book,
             provider = provider,
+            activePlugin = activePlugin,
             model = model,
             onImportLocal = onImportLocal,
-            onStreamNovel = { novelReq ->
+            onVerifyBrowser = { url -> signInSheetUrl = url },
+            onStreamNovel = { plugin, novelReq ->
                 selected = null
-                streamRequest = novelReq
+                streamingNovelPlugin = plugin
+                novelStreamRequest = novelReq
+            },
+            onStreamManga = { mangaReq ->
+                selected = null
+                mangaStreamRequest = mangaReq
             },
             onStreamWebUrl = { title, url ->
                 selected = null
@@ -221,26 +344,51 @@ internal fun CatalogueScreen(
             },
             onStreamNativeBook = { streamBook ->
                 selected = null
-                nativeStreamBook = streamBook
+                onOpenStreamBook(streamBook)
             },
             dismiss = { selected = null },
         )
     }
 
-    streamRequest?.let { novelReq ->
-        NovelStreamReader(
-            request = novelReq,
+    novelStreamRequest?.let { novelReq ->
+        val plugin = streamingNovelPlugin
+        if (plugin != null) {
+            NovelStreamReader(
+                request = novelReq,
+                fetchChapterBody = { ch -> model.pluginRepository.fetchNovelChapterBody(plugin.id, ch) },
+                settings = readingSettings,
+                onClose = {
+                    novelStreamRequest = null
+                    streamingNovelPlugin = null
+                },
+                onSaveChapter = { chapter ->
+                    model.downloadNovelChaptersAndImport(
+                        title = novelReq.book.title,
+                        author = novelReq.book.author,
+                        plugin = plugin,
+                        chapters = listOf(chapter),
+                        skipIndexing = true,
+                        coverUrl = novelReq.book.cover,
+                        onImportLocal = onImportLocal,
+                    )
+                },
+            )
+            return
+        }
+    }
+
+    mangaStreamRequest?.let { mangaReq ->
+        MangaStreamReader(
+            request = mangaReq,
+            fetchPages = { ch -> model.pluginRepository.fetchMangaPages(mangaReq.plugin.id, ch) },
             settings = readingSettings,
-            onClose = { streamRequest = null },
+            onClose = { mangaStreamRequest = null },
             onSaveChapter = { chapter ->
-                model.downloadNovelChaptersAndImport(
-                    title = novelReq.book.title,
-                    author = novelReq.book.author,
+                model.downloadMangaChaptersAndImport(
+                    title = mangaReq.book.title,
+                    plugin = mangaReq.plugin,
                     chapters = listOf(chapter),
-                    skipIndexing = true,
                     onImportLocal = onImportLocal,
-                    source = novelReq.provider,
-                    coverUrl = novelReq.book.cover,
                 )
             },
         )
@@ -251,34 +399,22 @@ internal fun CatalogueScreen(
         ProviderWebStreamReader(
             title = streamTitle,
             streamUrl = streamUrl,
-            allowedHost = provider.host,
+            allowedHost = activePlugin?.site?.toUri()?.host ?: provider.host,
             settings = readingSettings,
             onClose = { webStreamTarget = null },
         )
         return
     }
 
-    nativeStreamBook?.let { streamBook ->
-        val streamContext = LocalContext.current
-        var savedStream by remember(streamBook.file) { mutableStateOf(false) }
-        NativeStreamBookReader(
-            book = streamBook,
-            settings = readingSettings,
-            savedToLibrary = savedStream,
-            onSaveToLibrary = {
-                if (!savedStream) {
-                    savedStream = true
-                    val ext = streamBook.file.extension.ifBlank { "epub" }
-                    val importCopy = File(streamContext.cacheDir, "save_${System.currentTimeMillis()}.$ext")
-                    runCatching { streamBook.file.copyTo(importCopy, overwrite = true) }.onSuccess {
-                        onImportLocal(streamBook.title, importCopy, streamBook.mediaType, true)
-                    }
-                }
-            },
-            onClose = { nativeStreamBook = null },
-        )
-        return
-    }
+    val activeSourceLabel = activePlugin?.name ?: provider.label
+    val activeSiteUri =
+        remember(activePlugin, request, draft) {
+            if (activePlugin != null && activePlugin.site.isNotBlank()) {
+                activePlugin.site.toUri()
+            } else {
+                request.copy(query = draft.trim()).siteUri()
+            }
+        }
 
     Column(Modifier.fillMaxSize().testTag("discoverScreen")) {
         OutlinedTextField(
@@ -288,7 +424,7 @@ internal fun CatalogueScreen(
             singleLine = true,
             shape = RoundedCornerShape(32.dp),
             placeholder = {
-                Text("Search " + provider.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(stringResource(R.string.catalogue_search, activeSourceLabel), maxLines = 1, overflow = TextOverflow.Ellipsis)
             },
             leadingIcon = { IconButton(onClick = submit) { Icon(Icons.Default.Search, "Search catalogue") } },
             trailingIcon = {
@@ -304,7 +440,7 @@ internal fun CatalogueScreen(
                             Icon(Icons.Default.Close, "Clear search", modifier = Modifier.size(18.dp))
                         }
                     }
-                    IconButton(onClick = { onOpen(request.copy(query = draft.trim()).siteUri()) }) {
+                    IconButton(onClick = { onOpen(activeSiteUri) }) {
                         Icon(painterResource(R.drawable.ic_catalogue_globe), "Open catalogue website")
                     }
                     IconButton(onClick = onDownloads) {
@@ -362,53 +498,109 @@ internal fun CatalogueScreen(
                         TextButton(onClick = {
                             model.showNotice(null)
                             onOpenImportedBook(docId)
-                        }) { Text("Read now") }
+                        }) { Text(stringResource(R.string.catalogue_read_now)) }
                     }
-                    TextButton(onClick = { model.showNotice(null) }) { Text("Dismiss") }
+                    TextButton(onClick = { model.showNotice(null) }) { Text(stringResource(R.string.action_dismiss)) }
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            CatalogueFilter(language.label, CatalogueLanguage.entries.map { it.label }, Modifier.weight(1f), "catalogueLanguage") { label ->
-                language = CatalogueLanguage.entries.first { it.label == label }
-                pageNumber = 1
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (activePlugin == null) {
+                CatalogueFilter(
+                    language.label,
+                    CatalogueLanguage.entries.map { it.label },
+                    Modifier.weight(0.95f),
+                    "catalogueLanguage",
+                ) { label ->
+                    language = CatalogueLanguage.entries.first { it.label == label }
+                    pageNumber = 1
+                }
             }
-            CatalogueFilter(
-                provider.label,
-                ArchiveCatalogue.entries.map { it.label },
-                Modifier.weight(1.35f),
-                "catalogueProvider",
-            ) { label ->
-                provider = ArchiveCatalogue.entries.first { it.label == label }
-                subject = ""
-                pageNumber = 1
-            }
-            val subjects = if (provider == ArchiveCatalogue.Anna) annaSubjects.keys.toList() else zSubjects.keys.toList()
-            CatalogueFilter(subject.ifEmpty { "All topics" }, listOf("All topics") + subjects, Modifier.weight(0.95f), "catalogueSubject") {
-                subject = it.takeUnless { label -> label == "All topics" }.orEmpty()
-                pageNumber = 1
+            SourceSelectorButton(
+                activeLabel = activeSourceLabel,
+                enabledPlugins = enabledPlugins,
+                updatesCount = updatesCount,
+                modifier = Modifier.weight(if (activePlugin == null) 1.3f else 1.5f),
+                onSelectBuiltIn = { chosen ->
+                    activePluginId = null
+                    provider = chosen
+                    subject = ""
+                    pageNumber = 1
+                },
+                onSelectPlugin = { plugin ->
+                    activePluginId = plugin.id
+                    subject = ""
+                    pageNumber = 1
+                },
+                onManageSources = { showSourcesSheet = true },
+            )
+            if (activePlugin == null && (provider == ArchiveCatalogue.InternetArchive || provider == ArchiveCatalogue.ZLibrary)) {
+                val subjects = zSubjects.keys.toList()
+                CatalogueFilter(
+                    subject.ifEmpty { "All topics" },
+                    listOf("All topics") + subjects,
+                    Modifier.weight(0.95f),
+                    "catalogueSubject",
+                ) {
+                    subject = it.takeUnless { label -> label == "All topics" }.orEmpty()
+                    pageNumber = 1
+                }
+            } else {
+                TextButton(
+                    onClick = { showSourcesSheet = true },
+                    modifier = Modifier.testTag("manageSourcesButton"),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) {
+                    if (updatesCount > 0) {
+                        BadgedBox(badge = { Badge { Text(updatesCount.toString()) } }) {
+                            Icon(Icons.Default.Add, null, Modifier.size(16.dp))
+                        }
+                    } else {
+                        Icon(Icons.Default.Add, null, Modifier.size(16.dp))
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Text(stringResource(R.string.sources_manage), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
+        if (activePlugin != null && pluginFilters.isNotEmpty()) {
+            PluginFilterStrip(
+                filters = pluginFilters,
+                selections = pluginFilterSelections,
+                onChange = { next ->
+                    pluginFilterSelections = next
+                    pageNumber = 1
+                },
+            )
+        }
+
         val page = result
         when {
             failed ->
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Couldn’t load " + provider.label + ". Check your connection and try again.")
-                    Row {
+                    Text(failureMessage ?: stringResource(R.string.catalogue_load_failed, activeSourceLabel))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = {
                             exhaustedMirrors = emptySet()
                             attempt++
-                        }) { Text("Retry") }
-                        if (provider.usesWebBrowser) {
+                        }) { Text(stringResource(R.string.novel_reader_retry)) }
+                        if (activePlugin == null && provider.usesWebBrowser) {
                             TextButton(onClick = { signInSheetUrl = request.siteUri().toString() }) {
-                                Text("Open in-app browser")
+                                Text(stringResource(R.string.catalogue_open_browser))
+                            }
+                        } else if (challengeUrl != null || (activePlugin != null && activePlugin.site.isNotBlank())) {
+                            TextButton(onClick = { signInSheetUrl = challengeUrl ?: activePlugin!!.site }) {
+                                Text(stringResource(R.string.sources_verify_browser))
                             }
                         }
                     }
                 }
             page != null ->
                 Column(Modifier.weight(1f).fillMaxWidth()) {
-                    if (provider.usesWebBrowser) {
+                    if (activePlugin == null && provider.usesWebBrowser) {
                         Row(
                             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -419,18 +611,27 @@ internal fun CatalogueScreen(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            TextButton(onClick = {
-                                signInSheetUrl = "https://${request.effectiveHost()}/login"
-                            }) {
-                                Text("Sign in / Browser")
+                            Row {
+                                if (provider.accountPath != null) {
+                                    TextButton(onClick = {
+                                        signInSheetUrl = "https://${request.effectiveHost()}${provider.accountPath}"
+                                    }) {
+                                        Text(stringResource(R.string.catalogue_my_library))
+                                    }
+                                }
+                                TextButton(onClick = {
+                                    signInSheetUrl = "https://${request.effectiveHost()}/login"
+                                }) {
+                                    Text(stringResource(R.string.catalogue_sign_in))
+                                }
                             }
                         }
                     }
-                    key(request) {
+                    key(cacheKey) {
                         CatalogueGrid(page, pageNumber, onSelect = { selected = it }, onChangePage = { pageNumber = it })
                     }
                 }
-            !provider.usesWebBrowser ->
+            activePlugin != null || !provider.usesWebBrowser ->
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(Modifier.size(32.dp))
                 }
@@ -470,6 +671,174 @@ internal fun CatalogueScreen(
                             },
                     )
                 }
+        }
+    }
+}
+
+@Composable
+private fun SourceSelectorButton(
+    activeLabel: String,
+    enabledPlugins: List<InstalledPlugin>,
+    updatesCount: Int,
+    modifier: Modifier,
+    onSelectBuiltIn: (ArchiveCatalogue) -> Unit,
+    onSelectPlugin: (InstalledPlugin) -> Unit,
+    onManageSources: () -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val novelPlugins = remember(enabledPlugins) { enabledPlugins.filter { it.kind == PluginKind.NOVEL } }
+    val mangaPlugins = remember(enabledPlugins) { enabledPlugins.filter { it.kind == PluginKind.MANGA } }
+
+    Box(modifier) {
+        TextButton(
+            onClick = { expanded = true },
+            modifier = Modifier.fillMaxWidth().testTag("catalogueProvider"),
+            contentPadding = PaddingValues(horizontal = 4.dp),
+        ) {
+            Text(activeLabel, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            Icon(Icons.Default.ArrowDropDown, null, Modifier.size(16.dp))
+        }
+        DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+            Text(
+                stringResource(R.string.sources_group_libraries),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+            )
+            ArchiveCatalogue.entries.forEach { cat ->
+                DropdownMenuItem(
+                    text = { Text(cat.label) },
+                    onClick = {
+                        expanded = false
+                        onSelectBuiltIn(cat)
+                    },
+                )
+            }
+            if (novelPlugins.isNotEmpty()) {
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                Text(
+                    stringResource(R.string.sources_group_novels),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                )
+                novelPlugins.forEach { plugin ->
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                listOf(plugin.name, plugin.lang.takeIf { it.isNotBlank() }).filterNotNull().joinToString(" · "),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        onClick = {
+                            expanded = false
+                            onSelectPlugin(plugin)
+                        },
+                    )
+                }
+            }
+            if (mangaPlugins.isNotEmpty()) {
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                Text(
+                    stringResource(R.string.sources_group_manga),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                )
+                mangaPlugins.forEach { plugin ->
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                listOf(plugin.name, plugin.lang.takeIf { it.isNotBlank() }).filterNotNull().joinToString(" · "),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        onClick = {
+                            expanded = false
+                            onSelectPlugin(plugin)
+                        },
+                    )
+                }
+            }
+            HorizontalDivider(Modifier.padding(vertical = 4.dp))
+            DropdownMenuItem(
+                text = {
+                    val label =
+                        if (updatesCount > 0) {
+                            "${stringResource(R.string.sources_title)} ($updatesCount)"
+                        } else {
+                            stringResource(R.string.sources_title)
+                        }
+                    Text(label, fontWeight = FontWeight.SemiBold)
+                },
+                leadingIcon = { Icon(Icons.Default.Add, null, Modifier.size(18.dp)) },
+                onClick = {
+                    expanded = false
+                    onManageSources()
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun PluginFilterStrip(
+    filters: List<PluginFilterDefinition>,
+    selections: Map<String, PluginFilterSelection>,
+    onChange: (Map<String, PluginFilterSelection>) -> Unit,
+) {
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 10.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        filters.forEach { def ->
+            when (def.type) {
+                PluginFilterType.SWITCH -> {
+                    val current =
+                        (selections[def.key] as? PluginFilterSelection.Switch)?.value
+                            ?: (def.defaultValue as? Boolean ?: false)
+                    FilterChip(
+                        selected = current,
+                        onClick = { onChange(selections + (def.key to PluginFilterSelection.Switch(!current))) },
+                        label = { Text(def.label) },
+                    )
+                }
+                PluginFilterType.PICKER -> {
+                    var menuOpen by remember { mutableStateOf(false) }
+                    val selectedVal =
+                        (selections[def.key] as? PluginFilterSelection.Picker)?.value
+                            ?: def.defaultValue?.toString().orEmpty()
+                    val selectedOptLabel =
+                        def.options.firstOrNull { it.value == selectedVal }?.label ?: def.label
+                    Box {
+                        FilterChip(
+                            selected = selectedVal.isNotEmpty(),
+                            onClick = { menuOpen = true },
+                            label = { Text(selectedOptLabel) },
+                            trailingIcon = { Icon(Icons.Default.ArrowDropDown, null, Modifier.size(16.dp)) },
+                        )
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            def.options.forEach { opt ->
+                                DropdownMenuItem(
+                                    text = { Text(opt.label) },
+                                    onClick = {
+                                        menuOpen = false
+                                        onChange(selections + (def.key to PluginFilterSelection.Picker(opt.value)))
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+                else -> Unit
+            }
         }
     }
 }
@@ -519,7 +888,7 @@ internal fun CatalogueGrid(
     ) {
         if (page.books.isEmpty()) {
             item(span = { GridItemSpan(maxLineSpan) }) {
-                Text("No books found. Try another search or change the filters.", Modifier.padding(12.dp))
+                Text(stringResource(R.string.catalogue_no_books), Modifier.padding(12.dp))
             }
         }
         items(page.books, key = { it.url }) { book ->
@@ -587,8 +956,14 @@ internal fun CatalogueGrid(
         if (number > 1 || page.hasNext) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    TextButton(onClick = { onChangePage(number - 1) }, enabled = number > 1) { Text("Previous") }
-                    TextButton(onClick = { onChangePage(number + 1) }, enabled = page.hasNext) { Text("Next") }
+                    TextButton(
+                        onClick = { onChangePage(number - 1) },
+                        enabled = number > 1,
+                    ) { Text(stringResource(R.string.catalogue_previous)) }
+                    TextButton(
+                        onClick = { onChangePage(number + 1) },
+                        enabled = page.hasNext,
+                    ) { Text(stringResource(R.string.catalogue_next)) }
                 }
             }
         }
@@ -599,10 +974,13 @@ internal fun CatalogueGrid(
 private fun BookDetails(
     book: CatalogueBook,
     provider: ArchiveCatalogue,
+    activePlugin: InstalledPlugin?,
     model: DiscoverViewModel,
     onImportLocal: (title: String, file: File, mediaType: String, skipIndexing: Boolean) -> Unit,
     dismiss: () -> Unit,
-    onStreamNovel: (NovelStreamRequest) -> Unit = {},
+    onVerifyBrowser: (String) -> Unit = {},
+    onStreamNovel: (InstalledPlugin, NovelStreamRequest) -> Unit = { _, _ -> },
+    onStreamManga: (MangaStreamRequest) -> Unit = {},
     onStreamWebUrl: (title: String, url: String) -> Unit = { _, _ -> },
     onStreamNativeBook: (NativeStreamBook) -> Unit = {},
 ) {
@@ -611,54 +989,80 @@ private fun BookDetails(
     var files by remember(book) { mutableStateOf<List<CatalogueFile>?>(null) }
     var novelDetails by remember(book) { mutableStateOf<NovelDetails?>(null) }
     var chapters by remember(book) { mutableStateOf<List<RemoteChapter>?>(null) }
-    var loadingDetails by remember(book) { mutableStateOf(!provider.usesWebBrowser) }
+    var loadingDetails by remember(book) { mutableStateOf(activePlugin != null || !provider.usesWebBrowser) }
     var failed by remember(book) { mutableStateOf(false) }
+    var errorMessage by remember(book) { mutableStateOf<String?>(null) }
+    var challengeUrl by remember(book) { mutableStateOf<String?>(null) }
     var detailAttempt by remember(book) { mutableIntStateOf(0) }
 
-    LaunchedEffect(book, provider, detailAttempt) {
-        if (provider.usesWebBrowser) return@LaunchedEffect
+    LaunchedEffect(book, provider, activePlugin?.id, detailAttempt) {
+        if (activePlugin == null && provider.usesWebBrowser) return@LaunchedEffect
         loadingDetails = true
         failed = false
+        errorMessage = null
+        challengeUrl = null
         try {
-            when {
-                provider == ArchiveCatalogue.InternetArchive -> files = archiveFiles(book)
-                provider == ArchiveCatalogue.Gutenberg -> files = loadGutenbergFiles(book.url)
-                provider == ArchiveCatalogue.StandardEbooks -> files = loadStandardEbooksFiles(book.url)
-                provider == ArchiveCatalogue.OpenLibrary -> files = loadOpenLibraryFiles(book)
-                provider == ArchiveCatalogue.Arxiv -> files = listOfNotNull(book.directFile)
-                provider == ArchiveCatalogue.MangaDex -> chapters = loadMangaDexChapters(book.providerId)
-                provider.isNovelProvider -> {
-                    val loaded = loadNovelDetailsForProvider(provider, book)
-                    novelDetails = loaded
-                    chapters = loaded.chapters
+            if (activePlugin != null) {
+                val loaded = model.pluginRepository.loadDetails(activePlugin, book)
+                novelDetails = loaded
+                chapters = loaded.chapters
+            } else {
+                when (provider) {
+                    ArchiveCatalogue.InternetArchive -> files = archiveFiles(book)
+                    ArchiveCatalogue.Gutenberg -> files = loadGutenbergFiles(book.url)
+                    ArchiveCatalogue.OpenLibrary -> files = loadOpenLibraryFiles(book)
+                    ArchiveCatalogue.Arxiv -> files = listOfNotNull(book.directFile)
+                    ArchiveCatalogue.ZLibrary -> Unit
                 }
             }
         } catch (cancel: CancellationException) {
             throw cancel
-        } catch (_: Exception) {
+        } catch (challenge: PluginChallengeException) {
             failed = true
+            challengeUrl = challenge.siteUrl.takeIf { it.isNotBlank() }
+            errorMessage = challenge.message
+        } catch (error: Exception) {
+            failed = true
+            errorMessage = error.message
         } finally {
             loadingDetails = false
         }
     }
 
-    if (provider.isNovelProvider || provider == ArchiveCatalogue.MangaDex) {
+    if (activePlugin != null) {
+        val isManga = activePlugin.kind == PluginKind.MANGA
         val resolvedDetails =
             novelDetails ?: chapters?.let { list ->
                 NovelDetails(novelId = book.providerId, description = "", chapters = list)
             }
         NovelResultSheet(
-            provider = provider,
+            sourceId = activePlugin.id,
+            sourceLabel = activePlugin.name,
+            isManga = isManga,
             book = book,
             details = resolvedDetails,
             loading = loadingDetails,
             failed = failed,
+            errorMessage = errorMessage,
             streamStore = streamStore,
             onRetry = { detailAttempt++ },
+            onVerifyBrowser =
+                if (challengeUrl != null || activePlugin.site.isNotBlank()) {
+                    {
+                        dismiss()
+                        onVerifyBrowser(challengeUrl ?: activePlugin.site)
+                    }
+                } else {
+                    null
+                },
             onStreamChapter = { idx ->
                 val list = chapters
                 if (!list.isNullOrEmpty()) {
-                    onStreamNovel(NovelStreamRequest(book, provider, list, idx))
+                    if (isManga) {
+                        onStreamManga(MangaStreamRequest(book, activePlugin, list, idx))
+                    } else {
+                        onStreamNovel(activePlugin, NovelStreamRequest(book, activePlugin.id, activePlugin.name, list, idx))
+                    }
                 }
             },
             onDownloadNovel = { selectedChapters, skipIndexing ->
@@ -674,11 +1078,11 @@ private fun BookDetails(
                 model.downloadNovelChaptersAndImport(
                     title = book.title,
                     author = resolvedDetails?.author?.ifBlank { book.author } ?: book.author,
+                    plugin = activePlugin,
                     chapters = selectedChapters,
                     skipIndexing = skipIndexing,
-                    onImportLocal = onImportLocal,
-                    source = provider,
                     coverUrl = resolvedDetails?.coverUrl ?: book.cover,
+                    onImportLocal = onImportLocal,
                 )
             },
             onDownloadManga = { selectedChapters ->
@@ -686,12 +1090,13 @@ private fun BookDetails(
                 model.setPendingCatalogHint(
                     book.title,
                     DiscoverCatalogHint(
-                        author = book.author.takeIf { it.isNotBlank() },
+                        author = resolvedDetails?.author?.ifBlank { book.author } ?: book.author.takeIf { it.isNotBlank() },
                         category = "Manga",
                     ),
                 )
                 model.downloadMangaChaptersAndImport(
                     title = book.title,
+                    plugin = activePlugin,
                     chapters = selectedChapters,
                     onImportLocal = onImportLocal,
                 )
@@ -726,6 +1131,12 @@ private fun BookDetails(
         },
         onStreamFile = { file ->
             dismiss()
+            model.setPendingCatalogHint(
+                book.title,
+                DiscoverCatalogHint(
+                    author = book.author.takeIf { it.isNotBlank() },
+                ),
+            )
             model.streamDirectBook(
                 title = book.title,
                 file = file,

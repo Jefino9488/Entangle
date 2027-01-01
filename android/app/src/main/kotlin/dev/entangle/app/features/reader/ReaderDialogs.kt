@@ -52,10 +52,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.entangle.app.R
 import dev.entangle.app.domain.DocumentSection
 import dev.entangle.app.domain.ReaderAnnotation
 import dev.entangle.app.domain.SourcePassage
@@ -90,7 +92,7 @@ internal fun ReaderSearchDialog(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Search in book", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                Text(stringResource(R.string.reader_search_title), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                 IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, "Close search") }
             }
             OutlinedTextField(
@@ -99,7 +101,7 @@ internal fun ReaderSearchDialog(
                     query = it
                     submitted = false
                 },
-                label = { Text("Words or phrase") },
+                label = { Text(stringResource(R.string.reader_search_hint)) },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { search() }),
@@ -110,7 +112,7 @@ internal fun ReaderSearchDialog(
                     onClick = search,
                     enabled = query.isNotBlank(),
                     modifier = Modifier.testTag("submitReaderSearch"),
-                ) { Text("Search") }
+                ) { Text(stringResource(R.string.reader_search_action)) }
             }
             if (loading) CircularProgressIndicator(Modifier.padding(vertical = 8.dp))
             LazyColumn(
@@ -120,7 +122,7 @@ internal fun ReaderSearchDialog(
             ) {
                 if (epubMode) {
                     if (submitted && !loading && epubHits.isEmpty()) {
-                        item { Text("No matching text found in this EPUB.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        item { Text(stringResource(R.string.reader_search_no_epub), color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     }
                     itemsIndexed(epubHits) { _, hit ->
                         Surface(
@@ -150,7 +152,12 @@ internal fun ReaderSearchDialog(
                     }
                 } else {
                     if (submitted && !loading && results.isEmpty()) {
-                        item { Text("No matching passages found.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        item {
+                            Text(
+                                stringResource(R.string.reader_search_no_passages),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                     items(results, key = { it.id }) { passage ->
                         Card(onClick = { onJump(passage) }, modifier = Modifier.fillMaxWidth()) {
@@ -216,7 +223,7 @@ internal fun ReaderNavigationSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = onDismiss) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close navigation")
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.cd_close_navigation))
                 }
                 Text(
                     title,
@@ -230,17 +237,17 @@ internal fun ReaderNavigationSheet(
                 Tab(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
-                    text = { Text("CONTENTS") },
+                    text = { Text(stringResource(R.string.reader_tab_contents)) },
                 )
                 Tab(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    text = { Text("BOOKMARKS") },
+                    text = { Text(stringResource(R.string.reader_tab_bookmarks)) },
                 )
                 Tab(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
-                    text = { Text("QUOTES") },
+                    text = { Text(stringResource(R.string.reader_tab_quotes)) },
                 )
             }
             LazyColumn(
@@ -359,7 +366,7 @@ internal fun ReaderNavigationSheet(
                                         )
                                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                             Text(
-                                                chapterTitle ?: "Page ${bm.pageIndex + 1}",
+                                                chapterTitle ?: stringResource(R.string.reader_page_number, bm.pageIndex + 1),
                                                 style = MaterialTheme.typography.titleSmall,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
@@ -377,7 +384,7 @@ internal fun ReaderNavigationSheet(
                                             onClick = { onDeleteAnnotation(bm.id) },
                                             modifier = Modifier.testTag("delete-${bm.id}"),
                                         ) {
-                                            Icon(Icons.Default.Delete, contentDescription = "Remove bookmark")
+                                            Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.cd_remove_bookmark))
                                         }
                                     }
                                 }
@@ -443,7 +450,7 @@ internal fun ReaderNavigationSheet(
                                             onClick = { onDeleteAnnotation(ann.id) },
                                             modifier = Modifier.align(Alignment.Top).testTag("delete-${ann.id}"),
                                         ) {
-                                            Icon(Icons.Default.Delete, contentDescription = "Delete quote")
+                                            Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.cd_delete_quote))
                                         }
                                     }
                                 }
@@ -470,7 +477,7 @@ internal fun ReaderContentsDialog(
     onSection: (DocumentSection) -> Unit,
     onDismiss: () -> Unit,
 ) = ReaderNavigationSheet(
-    title = "Contents",
+    title = stringResource(R.string.dialog_contents_title),
     sections = sections,
     currentPageIndex = 0,
     annotations = emptyList(),
@@ -488,7 +495,7 @@ internal fun ReaderAnnotationsDialog(
     onDelete: (String) -> Unit,
     onDismiss: () -> Unit,
 ) = ReaderNavigationSheet(
-    title = "Bookmarks & Quotes",
+    title = stringResource(R.string.dialog_bookmarks_quotes_title),
     sections = emptyList(),
     currentPageIndex = 0,
     annotations = annotations,

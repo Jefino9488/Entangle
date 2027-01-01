@@ -149,4 +149,3 @@ CREATE TABLE IF NOT EXISTS research_trail_steps (
     PRIMARY KEY(trail_id, step_order)
 );
 
-PRAGMA user_version = 10;

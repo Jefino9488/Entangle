@@ -37,6 +37,78 @@ struct PassageAssertion {
     end: u32,
 }
 
+/// Retrieval tuning knobs. They live together so quality/latency experiments change a named
+/// value instead of scattered literals, and so tests can assert the caps stay coherent.
+#[derive(Debug, Clone, Copy)]
+struct LexicalTuning {
+    /// Hard cap for callers asking for lexical neighbours.
+    neighbor_result_cap: usize,
+    /// Terms kept from the source passage when building a BM25 expression.
+    bm25_expression_terms: usize,
+    /// Oversampling factor when FTS is restricted to other books.
+    other_books_fts_multiplier: usize,
+    /// Minimum FTS oversample when FTS is restricted to other books.
+    other_books_fts_floor: usize,
+    /// Extra rows fetched when matches from the same book are allowed.
+    same_book_fts_slack: usize,
+    /// Highest-IDF terms kept in the word candidate expression.
+    word_expression_terms: usize,
+    /// Phrases kept in the phrase candidate expression.
+    phrase_expression_terms: usize,
+    /// Rarity threshold for retaining a phrase, relative to the corpus size.
+    phrase_rarity_floor_scale: f64,
+    /// Candidate rows kept for the word channel.
+    word_candidate_limit: usize,
+    /// Candidate rows kept for the phrase channel.
+    phrase_candidate_limit: usize,
+    /// Rows scanned for the word channel before falling back to an unbounded query.
+    word_fts_cap: usize,
+    /// Rows scanned for the phrase channel before falling back to an unbounded query.
+    phrase_fts_cap: usize,
+    /// Word candidates are only generated when the source has at least this many focus terms.
+    min_focus_terms_for_words: usize,
+    /// Shared terms shown in the explanation of a contextual match.
+    shared_term_labels: usize,
+    /// Hard cap for grouped references requested per channel.
+    grouped_limit_cap: u32,
+}
+
+const LEXICAL_TUNING: LexicalTuning = LexicalTuning {
+    neighbor_result_cap: 100,
+    bm25_expression_terms: 20,
+    other_books_fts_multiplier: 12,
+    other_books_fts_floor: 192,
+    same_book_fts_slack: 16,
+    word_expression_terms: 18,
+    phrase_expression_terms: 8,
+    phrase_rarity_floor_scale: 2.5,
+    word_candidate_limit: 64,
+    phrase_candidate_limit: 36,
+    word_fts_cap: 384,
+    phrase_fts_cap: 192,
+    min_focus_terms_for_words: 4,
+    shared_term_labels: 6,
+    grouped_limit_cap: 20,
+};
+
+/// Blend applied when lexical candidates are re-ranked with concept-overlap and vector evidence.
+/// The lexical score is always kept as the floor.
+const LEXICAL_BLEND_BASE: f64 = 0.6;
+const CONCEPT_BLEND_SCALE: f64 = 0.35;
+const VECTOR_BLEND_SCALE: f64 = 0.25;
+
+/// Shared-phrase score: base + a bonus per word beyond two + a capped rarity bonus.
+const PHRASE_SCORE_BASE: f64 = 0.11;
+const PHRASE_SCORE_PER_WORD: f64 = 0.045;
+const PHRASE_RARITY_CAP: f64 = 10.0;
+const PHRASE_RARITY_SCALE: f64 = 0.012;
+
+fn shared_phrase_score(word_count: usize, rarity: f64) -> f64 {
+    PHRASE_SCORE_BASE
+        + word_count.saturating_sub(2) as f64 * PHRASE_SCORE_PER_WORD
+        + rarity.min(PHRASE_RARITY_CAP) * PHRASE_RARITY_SCALE
+}
+
 const ASSERTION_COLUMNS: &str = "r.id, r.source_concept_id, cs.label, r.relationship_type,
     r.target_concept_id, co.label, a.negated, a.modality, a.condition_text, a.review_status, a.provenance,
     ev.excerpt_quote, ev.start_offset, ev.end_offset";
@@ -436,7 +508,7 @@ impl Store {
         other_books_only: bool,
         limit_per_group: u32,
     ) -> Result<GroupedReferences, CoreError> {
-        let cap = limit_per_group.clamp(1, 20);
+        let cap = limit_per_group.clamp(1, LEXICAL_TUNING.grouped_limit_cap);
         let cache_key = (passage_id.to_owned(), other_books_only, cap);
         let epoch = self.cache_epoch()?;
         {
@@ -472,7 +544,7 @@ impl Store {
         limit_per_group: u32,
     ) -> Result<(GroupedReferences, GroupedRetrievalProfile), CoreError> {
         let total_t = Instant::now();
-        let cap = limit_per_group.clamp(1, 20);
+        let cap = limit_per_group.clamp(1, LEXICAL_TUNING.grouped_limit_cap);
         let cache_key = (passage_id.to_owned(), other_books_only, cap);
         let epoch = self.cache_epoch()?;
         {
@@ -554,7 +626,7 @@ impl Store {
         mut profile: Option<&mut GroupedRetrievalProfile>,
     ) -> Result<GroupedReferences, CoreError> {
         let total_t = profile_start(profile.is_some());
-        let cap = limit_per_group.clamp(1, 20) as usize;
+        let cap = limit_per_group.clamp(1, LEXICAL_TUNING.grouped_limit_cap) as usize;
         let stage_t = profile_start(profile.is_some());
         let sql = format!("SELECT {PASSAGE_COLUMNS} FROM {PASSAGE_JOIN} WHERE p.id=?1");
         let source = self
@@ -984,7 +1056,11 @@ impl Store {
         else {
             return Err(CoreError::Validation("Unknown source passage".into()));
         };
-        self.bm25_neighbors(&source, other_books_only, limit.clamp(1, 100))
+        self.bm25_neighbors(
+            &source,
+            other_books_only,
+            limit.clamp(1, LEXICAL_TUNING.neighbor_result_cap),
+        )
     }
 
     fn bm25_neighbors(
@@ -993,15 +1069,21 @@ impl Store {
         other_books_only: bool,
         limit: usize,
     ) -> Result<Vec<Passage>, CoreError> {
-        let expression = semantic::bm25_expression(&self.connection, &source.text, 20)?;
+        let expression = semantic::bm25_expression(
+            &self.connection,
+            &source.text,
+            LEXICAL_TUNING.bm25_expression_terms,
+        )?;
         if expression.is_empty() {
             return Ok(Vec::new());
         }
         let excluded_document = other_books_only.then_some(&source.document_id);
         let fts_cap = if other_books_only {
-            limit.saturating_mul(12).max(192)
+            limit
+                .saturating_mul(LEXICAL_TUNING.other_books_fts_multiplier)
+                .max(LEXICAL_TUNING.other_books_fts_floor)
         } else {
-            limit.saturating_add(16)
+            limit.saturating_add(LEXICAL_TUNING.same_book_fts_slack)
         };
         let bounded_sql = format!(
             "WITH top_fts AS MATERIALIZED (
@@ -1117,7 +1199,7 @@ impl Store {
         ranked_terms.sort_by(|a, b| b.1.total_cmp(a.1).then_with(|| a.0.cmp(b.0)));
         let word_expression = ranked_terms
             .into_iter()
-            .take(18)
+            .take(LEXICAL_TUNING.word_expression_terms)
             .map(|(stem, _)| {
                 let stem_clean = stem.replace('"', "");
                 let word_clean = source_wording
@@ -1139,7 +1221,11 @@ impl Store {
                     .iter()
                     .filter_map(|word| idf_weights.get(&relevance::normalized(word)).copied())
                     .fold(0.0, f64::max);
-                (strongest >= (total / 2.5).ln().clamp(0.0, 4.4)).then_some((phrase, strongest))
+                (strongest
+                    >= (total / LEXICAL_TUNING.phrase_rarity_floor_scale)
+                        .ln()
+                        .clamp(0.0, 4.4))
+                .then_some((phrase, strongest))
             })
             .collect();
         phrases.sort_by(|(a, aw), (b, bw)| {
@@ -1147,7 +1233,7 @@ impl Store {
                 .then_with(|| b.len().cmp(&a.len()))
                 .then_with(|| a.cmp(b))
         });
-        phrases.truncate(8);
+        phrases.truncate(LEXICAL_TUNING.phrase_expression_terms);
         let phrase_expression = phrases
             .iter()
             .map(|(phrase, _)| relevance::phrase_search(phrase))
@@ -1177,10 +1263,18 @@ impl Store {
         for (expression, limit, fts_cap) in [
             (
                 word_expression.as_str(),
-                if focus_terms.len() >= 4 { 64 } else { 0 },
-                384usize,
+                if focus_terms.len() >= LEXICAL_TUNING.min_focus_terms_for_words {
+                    LEXICAL_TUNING.word_candidate_limit
+                } else {
+                    0
+                },
+                LEXICAL_TUNING.word_fts_cap,
             ),
-            (phrase_expression.as_str(), 36, 192usize),
+            (
+                phrase_expression.as_str(),
+                LEXICAL_TUNING.phrase_candidate_limit,
+                LEXICAL_TUNING.phrase_fts_cap,
+            ),
         ] {
             if expression.is_empty() || limit == 0 {
                 continue;
@@ -1237,7 +1331,7 @@ impl Store {
                 });
                 let shared_str = shared
                     .into_iter()
-                    .take(6)
+                    .take(LEXICAL_TUNING.shared_term_labels)
                     .map(|key| source_wording[key].as_str())
                     .collect::<Vec<_>>()
                     .join(", ");
@@ -1254,8 +1348,7 @@ impl Store {
                     .filter(|(phrase, _)| candidate_phrases.contains(phrase))
                     .max_by(|(a, aw), (b, bw)| a.len().cmp(&b.len()).then_with(|| aw.total_cmp(bw)))
                     .map(|(phrase, rarity)| {
-                        let lex_score =
-                            0.11 + (phrase.len() - 2) as f64 * 0.045 + rarity.min(10.0) * 0.012;
+                        let lex_score = shared_phrase_score(phrase.len(), *rarity);
                         (
                             lex_score,
                             phrase.join(" "),
@@ -1302,9 +1395,9 @@ impl Store {
             for (candidate, lex_score, explanation, rel_type, channel) in matched_candidates {
                 let c_score = overlap.score(&self.connection, &candidate.id)?;
                 let v_score = vectors.similarity(&self.connection, &candidate)?;
-                let combined = (lex_score * (0.6 + weights.lexical_weight)
-                    + weights.concept_weight * c_score * 0.35
-                    + weights.vector_weight * v_score * 0.25)
+                let combined = (lex_score * (LEXICAL_BLEND_BASE + weights.lexical_weight)
+                    + weights.concept_weight * c_score * CONCEPT_BLEND_SCALE
+                    + weights.vector_weight * v_score * VECTOR_BLEND_SCALE)
                     .max(lex_score);
                 out.push(Reference {
                     context: Vec::new(),
@@ -1524,4 +1617,34 @@ pub(crate) fn sort_references(ranked: &mut [Reference]) {
             .then_with(|| a.passage.ordinal.cmp(&b.passage.ordinal))
             .then_with(|| a.passage.id.cmp(&b.passage.id))
     });
+}
+
+#[cfg(test)]
+mod tuning_tests {
+    use super::{shared_phrase_score, LEXICAL_TUNING, PHRASE_RARITY_CAP};
+
+    #[test]
+    fn lexical_tuning_caps_stay_coherent() {
+        let t = LEXICAL_TUNING;
+        assert!(t.neighbor_result_cap > 0);
+        assert!(t.bm25_expression_terms > 0 && t.word_expression_terms > 0);
+        assert!(t.word_expression_terms >= t.phrase_expression_terms);
+        assert!(t.word_fts_cap >= t.word_candidate_limit);
+        assert!(t.phrase_fts_cap >= t.phrase_candidate_limit);
+        assert!(t.other_books_fts_floor >= t.other_books_fts_multiplier);
+        assert!(t.grouped_limit_cap > 0);
+        assert!(t.phrase_rarity_floor_scale > 1.0);
+    }
+
+    #[test]
+    fn shared_phrase_score_is_monotonic_and_bounded() {
+        assert!(shared_phrase_score(2, 0.0) < shared_phrase_score(3, 0.0));
+        assert!(shared_phrase_score(2, 1.0) < shared_phrase_score(2, 2.0));
+        // A one-word phrase must not underflow the "words beyond two" bonus.
+        assert_eq!(shared_phrase_score(1, 0.0), shared_phrase_score(2, 0.0));
+        assert_eq!(
+            shared_phrase_score(2, PHRASE_RARITY_CAP + 50.0),
+            shared_phrase_score(2, PHRASE_RARITY_CAP)
+        );
+    }
 }

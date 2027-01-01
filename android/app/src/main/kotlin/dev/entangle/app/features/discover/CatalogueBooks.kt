@@ -2,6 +2,8 @@ package dev.entangle.app.features.discover
 
 import android.net.Uri
 import androidx.core.net.toUri
+import dev.entangle.app.domain.DocumentFormats
+import dev.entangle.app.domain.formatBinarySize
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -93,6 +95,10 @@ internal suspend fun archiveFilesForId(
 ): List<CatalogueFile> =
     withContext(Dispatchers.IO) {
         val data = readArchiveJson("https://archive.org/metadata/".toUri().buildUpon().appendPath(id).build())
+        val itemMeta = data.optJSONObject("metadata")
+        if (itemMeta?.optString("access-restricted-item").equals("true", ignoreCase = true)) {
+            return@withContext emptyList()
+        }
         val files = data.optJSONArray("files") ?: return@withContext emptyList()
         archiveFiles(id, files).map { file ->
             val extension = file.filename.substringAfterLast('.')
@@ -115,7 +121,7 @@ internal fun archiveFiles(
     files: JSONArray,
 ): List<CatalogueFile> {
     val result = mutableMapOf<String, CatalogueFile>()
-    val order = listOf("epub", "pdf", "txt", "html", "htm", "fb2", "cbz")
+    val order = DocumentFormats.catalogueOrder
     for (i in 0 until files.length()) {
         val file = files.getJSONObject(i)
         val path = file.optString("name")
@@ -125,6 +131,9 @@ internal fun archiveFiles(
         val isDrmEncrypted =
             name.endsWith("_lcp.epub", ignoreCase = true) ||
                 name.contains(".lcp.", ignoreCase = true) ||
+                name.contains("_encrypted", ignoreCase = true) ||
+                "encrypted" in format ||
+                "drm" in format ||
                 "lcp" in format
         if (ext !in order ||
             isDrmEncrypted ||
@@ -139,7 +148,7 @@ internal fun archiveFiles(
         path.split('/').forEach { uri.appendPath(it) }
         val sizeBytes = file.optLong("size", 0)
         val sizeLabel =
-            if (sizeBytes > 0) " · %.1f MB".format(sizeBytes / 1_000_000.0) else ""
+            if (sizeBytes > 0) " · ${formatBinarySize(sizeBytes)}" else ""
         result.putIfAbsent(
             ext,
             CatalogueFile(
@@ -176,8 +185,7 @@ internal fun cataloguePage(
         val item = rows.getJSONObject(i)
         val uri = item.optString("url").toUri()
         val title = item.optString("title").trim()
-        val prefix = if (provider == ArchiveCatalogue.Anna) "md5" else "book"
-        if (!provider.owns(uri) || uri.pathSegments.firstOrNull() != prefix || title.isEmpty()) continue
+        if (!provider.owns(uri) || uri.pathSegments.firstOrNull() != "book" || title.isEmpty()) continue
         val cover = item.optString("cover").takeIf { it.toUri().scheme == "https" && !it.toUri().host.isNullOrBlank() }
         val downloadUri = item.optString("downloadPage").toUri()
         val downloadPage =

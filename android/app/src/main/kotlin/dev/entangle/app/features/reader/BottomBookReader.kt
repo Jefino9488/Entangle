@@ -82,6 +82,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -91,6 +92,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.entangle.app.R
 import dev.entangle.app.data.DocumentPreview
+import dev.entangle.app.data.ReaderMemoryBudget
 import dev.entangle.app.data.loadDocumentPreview
 import dev.entangle.app.domain.BottomReaderDetent
 import dev.entangle.app.domain.BottomReaderState
@@ -98,6 +100,7 @@ import dev.entangle.app.domain.LibraryDocument
 import dev.entangle.app.domain.ReadingSettings
 import dev.entangle.app.domain.SourcePassage
 import dev.entangle.app.ui.EntangleMonoTextStyle
+import dev.entangle.app.ui.readerTheme
 import dev.entangle.app.ui.rememberEntangleHaptics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -106,7 +109,7 @@ import java.io.IOException
 internal val bottomReaderDockHeight = 60.dp
 
 private val bottomPdfPageCache =
-    object : LruCache<Triple<String, String?, Int>, DocumentPreview>(20 * 1024 * 1024) {
+    object : LruCache<Triple<String, String?, Int>, DocumentPreview>(ReaderMemoryBudget.readerPreviewCacheBytes()) {
         override fun sizeOf(
             key: Triple<String, String?, Int>,
             value: DocumentPreview,
@@ -164,6 +167,7 @@ internal fun BottomBookReaderDock(
             document == null || (isPdf && it.pageNumber == state.pdfPageIndex + 1)
         }
 
+    val openFailedMessage = stringResource(R.string.reader_open_pdf_failed)
     LaunchedEffect(document?.id, document?.remoteEtag, document?.localPath, visible, attempt) {
         if (document?.isPdf != true || !visible || totalPages > 0) return@LaunchedEffect
         openingError = null
@@ -174,7 +178,7 @@ internal fun BottomBookReaderDock(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            openingError = error.message ?: "Could not open the original PDF."
+            openingError = error.message ?: openFailedMessage
         }
     }
 
@@ -201,16 +205,12 @@ internal fun BottomBookReaderDock(
         }
     }
 
-    val isDarkTheme =
-        when (settings.theme) {
-            "night", "amoled" -> true
-            "paper", "sepia", "white" -> false
-            else -> isSystemInDarkTheme()
-        }
+    val readerTheme = settings.readerTheme
+    val isDarkTheme = readerTheme.isDark(isSystemInDarkTheme())
     val pdfColorFilter =
         rememberReaderPdfColorFilter(
             nightInvert = isDarkTheme && settings.pdfNightInvert,
-            paperWarmth = !isDarkTheme && (settings.theme == "paper" || settings.theme == "sepia"),
+            paperWarmth = !isDarkTheme && readerTheme.warmPaper,
         )
     val density = LocalDensity.current
     val effectsSpecDp = MaterialTheme.motionScheme.defaultEffectsSpec<Dp>()
@@ -517,7 +517,7 @@ internal fun BottomBookReaderDock(
                             enabled = current != null,
                             contentPadding = PaddingValues(horizontal = 10.dp),
                             modifier = Modifier.testTag("sheetConnections"),
-                        ) { Text("Connections", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                        ) { Text(stringResource(R.string.bottom_connections), maxLines = 1, overflow = TextOverflow.Ellipsis) }
                         IconButton(
                             onClick = { navigateTo(position + 1) },
                             enabled = position + 1 < count && (pdfVisible || openingError != null || !isPdf),
@@ -539,7 +539,7 @@ internal fun BottomBookReaderDock(
                 OutlinedTextField(
                     value = input,
                     onValueChange = { input = it.take(9) },
-                    label = { Text("1 to $count") },
+                    label = { Text(stringResource(R.string.bottom_page_range, count)) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 )
@@ -548,9 +548,9 @@ internal fun BottomBookReaderDock(
                 TextButton(enabled = destination != null, onClick = {
                     jumpOpen = false
                     destination?.let { navigateTo(it - 1) }
-                }) { Text("Go") }
+                }) { Text(stringResource(R.string.reader_go)) }
             },
-            dismissButton = { TextButton(onClick = { jumpOpen = false }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { jumpOpen = false }) { Text(stringResource(R.string.action_cancel)) } },
         )
     }
 }
@@ -651,7 +651,7 @@ private fun ZoomableBottomPdfPages(
                 tonalElevation = 3.dp,
             ) {
                 TextButton(onClick = { onTransform(1f, Offset.Zero) }, modifier = Modifier.testTag("resetDockZoom")) {
-                    Text("Reset zoom")
+                    Text(stringResource(R.string.bottom_reset_zoom))
                 }
             }
         }
@@ -689,7 +689,7 @@ private fun BottomReaderSinglePdfPage(
             Column(Modifier.fillMaxWidth()) {
                 Image(
                     bitmap.asImageBitmap(),
-                    contentDescription = "Original PDF page ${pageIndex + 1}",
+                    contentDescription = stringResource(R.string.cd_original_pdf_page, pageIndex + 1),
                     contentScale = ContentScale.FillWidth,
                     colorFilter = pdfColorFilter,
                     modifier = Modifier.fillMaxWidth(),
@@ -717,8 +717,8 @@ private fun IndexedDockPage(
     // Later pages can fail individually inside the original PDF's scrolling list.
     Column(Modifier.fillMaxWidth().heightIn(min = 144.dp).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(message, style = MaterialTheme.typography.bodyMedium)
-        if (retry != null) TextButton(onClick = retry) { Text("Retry") }
-        if (passages.isNotEmpty()) Text("Indexed text", style = MaterialTheme.typography.titleSmall)
+        if (retry != null) TextButton(onClick = retry) { Text(stringResource(R.string.novel_reader_retry)) }
+        if (passages.isNotEmpty()) Text(stringResource(R.string.bottom_indexed_text), style = MaterialTheme.typography.titleSmall)
         passages.forEach { PassageText(it, settings) }
     }
 }

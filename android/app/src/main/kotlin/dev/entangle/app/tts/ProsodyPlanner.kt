@@ -155,7 +155,9 @@ internal class ProsodyPlanner(
         val raw = passage.text
         if (raw.isBlank()) return emptyList()
 
-        val effectiveRate = (userSpeed * profile.rateMultiplier).coerceIn(0.65f, 2.2f)
+        val effectiveRate =
+            (userSpeed * profile.rateMultiplier)
+                .coerceIn(MIN_EFFECTIVE_SPEECH_RATE, MAX_EFFECTIVE_SPEECH_RATE)
         val prepared = normalizer.normalizeWithAnalysis(raw)
         val resolved = pronunciationAdapter.adapt(prepared.aligned, capabilities, prepared.posTokens)
         val fullMapper = TextAlignmentMapper(resolved)

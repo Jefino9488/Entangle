@@ -13,4 +13,3 @@ UPDATE bibliographic_references
 SET target_document_id=NULL, match_method=NULL, match_confidence=0
 WHERE match_method='title-match';
 
-PRAGMA user_version = 11;

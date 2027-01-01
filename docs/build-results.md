@@ -88,7 +88,7 @@ Validated on 2026-11-21. Source changes are pushed to https://github.com/Jefino9
 
 ## APK
 
-App ID `dev.entangle.app`, version 0.1.0, minimum SDK 26, compile/target SDK 36. The debug APK includes arm64-v8a and x86_64 with actual Rust parsers, SQLite and llama.cpp.
+App ID `dev.entangle.app`, version 0.1.0, minimum SDK 28, compile/target SDK 36. The debug APK includes arm64-v8a and x86_64 with actual Rust parsers, SQLite and llama.cpp.
 
 - Build: `android/gradlew -p android assembleDebug` passed.
 - Local artifact: `artifacts/entangle-mvp-debug.apk`.
@@ -135,3 +135,129 @@ Source/text/passage/archive budgets are 64 MiB / 64 MiB / 10,000 passages / 128 
 *(Historical v1 note — superseded in schema v11/v12)*: At the initial 2026-11-21 MVP checkpoint, graph edges described co-occurrence and shared mentions while typed semantic relationship extraction and FastEmbed/ONNX dense vector retrieval were deferred. Both are now implemented in schema v12 (`grouped_passage_relations()`). OCR, rich EPUB/DOCX layout, EPUB CFIs, and optional server export/sync remain deferred.
 
 Ferrous's reference build remains blocked by its locked Rust 1.97.1 requirement and absent Flutter configuration. Entangle's independent APK is verified. Dependency inventories and the original reference license are preserved; a production release needs a selected new-source license and artifact-specific notices.
+
+## Startup and post-start memory measurement (API 35 emulator, 2026-12-21)
+
+Harness: `infrastructure/android-build/measure-startup.sh` (5 cold starts, 3 s settle, PSS sampled after each start; x86_64 emulator, not the Redmi hardware).
+
+| Build | Cold start median (min-max) | Post-start PSS median (min-max) |
+| --- | --- | --- |
+| Pre-warm tabs after 300 ms | 1,838 ms (1,730-2,091) | 124,367 KiB (124,085-189,293) |
+| Compose tabs on demand | 1,787 ms (1,602-2,024) | 124,252 KiB (124,128-124,365) |
+
+The cold-start ranges overlap and the median PSS differs by about 0.1%, so removing the pre-warm was not justified by measurement and was reverted. A macrobenchmark is still required to evaluate startup CPU and first tab-switch latency.
+
+## Repeated-run tab-switch frame timing (API 35 emulator, 2026-12-21)
+
+Harness: `infrastructure/android-build/measure_frames.py --serial emulator-5554 --runs 5` (startup `TotalTime`, then `gfxinfo` while tapping Discover → History → Settings → Home).
+
+| Build | Start median | Janky frames median | p95 median |
+| --- | --- | --- | --- |
+| Pre-warm tabs after 300 ms | 1,802 ms | 10.00% | 77 ms |
+| Compose tabs on demand | 1,775 ms | 9.78% | 117 ms |
+
+Startup is unchanged within noise, but on-demand composition moves work into the first tab switches (p95 77 → 117 ms). The pre-warm is kept; these are emulator numbers, not Redmi hardware.
+
+## SQLite page-cache measurement (host, 2026-12-21)
+
+Harness: `cargo test -p entangle-core --release --locked sqlite_cache_size_benchmark -- --ignored --nocapture` (synthetic 20-document library indexed to tens of thousands of passages; one warm-up then five grouped retrievals per cache size).
+
+| `cache_size` | Five grouped retrievals |
+| --- | --- |
+| 4 MiB (current default) | 0.2 ms |
+| 16 MiB | 0.2 ms |
+| 64 MiB | 0.2 ms |
+
+No cache-size sensitivity was measurable at this corpus size, so the 4 MiB default was kept. `SqliteMemoryConfig` and `Store::open_with_memory` now allow the value to be changed when a representative library shows a difference.
+
+## Macrobenchmark cold startup (API 35 emulator, 2026-12-21)
+
+Harness: test-only `:benchmark` module (`StartupBenchmark`, `StartupTimingMetric` + `FrameTimingMetric`, 5 iterations, `ANDROID_SERIAL=emulator-5554 ./gradlew :benchmark:connectedBenchmarkAndroidTest`). Emulator numbers are not representative of the Redmi hardware.
+
+| Build | TTID median (min-max) | Frames median | Frame CPU P50 / P95 / P99 |
+| --- | --- | --- | --- |
+| Pre-warm tabs | 1,077.8 ms (1,032.5-1,248.6) | 10 | 30.8 / 859.1 / 1,009.5 ms |
+| Compose tabs on demand | 1,258.1 ms (1,136.0-1,294.5) | 10 | 34.5 / 1,022.7 / 1,071.2 ms |
+
+The pre-warm is kept: removing it made both startup and frame CPU worse in this repeated-run harness.
+
+## Baseline profile (API 35 emulator, 2026-12-21)
+
+`BaselineProfileBenchmark` (test-only `:benchmark`) launched the app, walked all four tabs and generated a startup profile with 26,614 rules. AGP consumes `android/app/src/main/baselineProfiles/baseline-prof.txt` automatically: the release APK contains `assets/dexopt/baseline.prof` and `baseline.profm`, and `androidx.profileinstaller` is already on the classpath. The committed profile should be regenerated when major screens change. A repeat of the 5-iteration cold-start benchmark after packaging measured TTID median 1,227.8 ms (min 965.2, max 1,272.3) versus 1,077.8 ms before, i.e. no demonstrated improvement on the emulator within its variance; on-hardware measurement is required.
+
+## Macrobenchmark startup memory (API 35 emulator, 2026-12-21)
+
+`StartupBenchmark` now also collects `MemoryUsageMetric(Mode.Max, [HeapSize, RssAnon, Gpu])` over 5 cold starts (TTID median 1,189.7 ms in this run):
+
+| Metric | Median | Min-max |
+| --- | --- | --- |
+| Heap max | 8,783 KiB | 8,074-9,035 KiB |
+| Anonymous RSS max | 51,980 KiB | 51,320-52,516 KiB |
+
+GPU memory was not reported on the emulator. These are startup figures; reader-paging memory still needs a book in the emulator library.
+
+## Regression sweep after the A-01 splits (API 35 emulator, 2026-12-21)
+
+- Instrumented suite: all 12 Compose classes pass, **35 tests** (`OK` for every class).
+- `StartupBenchmark`: TTID median **1,222.9 ms** (min 1,035.8, max 1,661.7), 8 frames, heap max **8,359 KiB**, anonymous RSS max **51,288 KiB**, frame CPU P50 32.7 / P95 1,049.4 ms.
+- arm64 release gate: **91,767,170 bytes**.
+
+TTID varies by roughly ±15% between runs on this emulator, so only directional conclusions should be drawn from a single run.
+
+## Reader regression after the page-preview split (API 35 emulator, 2026-12-21)
+
+After moving page loading and window prefetch into `PagePreviewController`: `PdfReaderPagingTest` OK (3), `HomeAndReaderUiTest` OK (3), `ConnectedBookDockTest` OK (5).
+
+## Verification sweep for the assistant/reader splits (API 35 emulator, 2026-12-21)
+
+- Instrumented suite: all 12 Compose classes pass, **35 tests** (`OK` for every class).
+- `StartupBenchmark`: TTID median **1,255.0 ms** (min 1,054.5, max 1,315.7), 10 frames, heap max **8,251 KiB**, anonymous RSS max **51,100 KiB**, frame CPU P50 30.7 / P95 1,004.4 ms.
+- arm64 release gate: **91,767,602 bytes**.
+
+These remain emulator numbers; TTID varies roughly ±15% between runs.
+
+## Verification sweep for the bounds/folder policies (API 35 emulator, 2026-12-21)
+
+- Instrumented suite: all 12 Compose classes pass, **35 tests**.
+- `StartupBenchmark`: TTID median **1,274.3 ms** (min 1,086.3, max 1,614.7), 9 frames, heap max **8,811 KiB**, anonymous RSS max **51,848 KiB**, frame CPU P50 32.7 / P95 986.0 ms.
+- arm64 release gate: **91,768,854 bytes**.
+
+All metrics are within the recorded budgets; the emulator TTID still varies by roughly ±15% between runs.
+
+## Verification sweep for the semantic-index split (API 35 emulator, 2026-12-21)
+
+- Instrumented suite: all 12 Compose classes pass, **35 tests**.
+- `StartupBenchmark`: TTID median **1,347.3 ms** (min 1,091.3, max 1,395.0), 9 frames, heap max **8,551 KiB**, anonymous RSS max **51,380 KiB**, frame CPU P50 36.2 / P95 1,101.3 ms.
+- arm64 release gate: **91,769,489 bytes**.
+
+TTID exceeded the 1,300 ms emulator budget in this run (and frame P95 exceeded 1,100 ms by 1.3 ms). The repeated-run history is 1,078 / 1,189 / 1,228 / 1,255 / 1,274 / 1,347 ms, so this is flagged for on-hardware measurement rather than treated as a confirmed regression; the budget is not being raised.
+
+## Startup variance check (API 35 emulator, 2026-12-21)
+
+`StartupBenchmark` with a fixed `CompilationMode.None()` and 10 iterations:
+
+- TTID median **1,165.3 ms**, min 990.1, max 1,458.6, coefficient of variation **0.12**.
+- Runs: 1,458.6 / 1,199.8 / 1,068.2 / 1,080.6 / 1,217.7 / 1,171.3 / 1,078.3 / 1,355.1 / 990.1 / 1,159.2 ms.
+- Heap max 11,350.5 KiB, anonymous RSS max 49,114 KiB, frame CPU P95 998.1 ms.
+
+With 12% run-to-run variation, the earlier 1,078-1,347 ms medians are not evidence of a regression. The 1,300 ms budget stays; on-hardware runs are still needed to measure it reliably.
+
+## Automatic weak-label retrieval evaluation on the collected medical library (host, 2026-12-21)
+
+Corpus: 12 user-supplied medical PDFs (781 MB), indexed with the medical domain profile into a temporary database: **62,139 passages**. No neural embedding model was installed, so `similar_meaning` used the built-in distributional fallback.
+
+Labels: 40 randomly sampled source passages and **52 targets**, labelled when an exact 5-word phrase occurs exactly twice in the corpus, in two different books (`docs/benchmarks/auto_retrieval_eval.py build`). This is an automatic weak label, **not** a human relevance judgment, and it favours lexical channels by construction.
+
+| Channel | Recall@5 | Recall@10 | Recall@20 | MRR |
+| --- | --- | --- | --- | --- |
+| relationships | 0.000 | 0.000 | 0.000 | 0.000 |
+| same_concept | 0.296 | 0.358 | 0.396 | 0.297 |
+| similar_meaning (distributional) | 0.433 | 0.492 | 0.592 | 0.328 |
+| wording | 0.567 | 0.642 | 0.667 | 0.547 |
+| lexical_bm25 | 0.517 | 0.554 | 0.567 | 0.418 |
+| bibliographic | 0.000 | 0.000 | 0.000 | 0.000 |
+| union, any channel | - | - | 0.717 | - |
+
+Grouped-retrieval warm latency on this library: median **76.8 ms**, p95 **146.6 ms**, max 203.1 ms (target < 1,000 ms).
+
+`relationships` and `bibliographic` score zero because the labels are exact-phrase twins, which do not require typed assertions or citations; this measures label suitability as much as the channels.

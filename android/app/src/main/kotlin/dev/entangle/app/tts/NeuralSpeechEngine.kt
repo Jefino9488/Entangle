@@ -114,7 +114,7 @@ internal class NeuralSpeechEngine(
             } catch (t: Throwable) {
                 closeNativeEngine()
                 throw NeuralEngineUnavailableException(
-                    "Unable to initialize ${variant.title}: ${t.message ?: t.javaClass.simpleName}",
+                    "Unable to initialize ${variant.productName}: ${t.message ?: t.javaClass.simpleName}",
                     t,
                 )
             }
@@ -679,14 +679,7 @@ internal class NeuralSpeechEngine(
             return out
         }
 
-        private val PHONON_LABELS =
-            mapOf(
-                "freya" to "Freya (Default)",
-                "claire" to "Claire",
-                "lukas" to "Lukas",
-                "sofia" to "Sofia",
-                "lucas" to "Lucas",
-            )
+        private val PHONON_LABELS = PHONON_VOICES.associate { it.id to it.displayName }
 
         fun formatVoiceName(
             voiceId: String,

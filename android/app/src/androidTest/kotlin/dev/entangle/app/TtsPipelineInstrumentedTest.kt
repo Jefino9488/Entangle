@@ -4,10 +4,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.text.TextRange
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.entangle.app.domain.ReadingSettings
@@ -51,7 +52,7 @@ class TtsPipelineInstrumentedTest {
             }
         }
 
-        compose.onNodeWithText("Phonon · Standard voices").assertIsDisplayed()
+        compose.onNodeWithText("Everyday · Natural & fast").assertIsDisplayed()
         compose.onNodeWithTag("ttsTab-kokoro_82m").performClick()
         compose.onNodeWithTag("allowKokoroCpuSwitch").assertIsOff()
         compose.onNodeWithTag("kokoroCpuDownloadButton").assertDoesNotExist()
@@ -59,7 +60,7 @@ class TtsPipelineInstrumentedTest {
         compose.onNodeWithTag("ttsProfile-audiobook").performClick()
         assertEquals(NarrationProfile.AUDIOBOOK_READING, chosenProfile)
 
-        compose.onNodeWithText("Preview voice").performClick()
+        compose.onNodeWithText("Preview voice").performScrollTo().performClick()
         assertTrue(previewClicked)
 
         compose.onNodeWithTag("allowKokoroCpuSwitch").performClick()
@@ -91,9 +92,9 @@ class TtsPipelineInstrumentedTest {
             }
         }
         compose.onNodeWithTag("allowKokoroCpuSwitch").assertIsOn()
-        compose.onNodeWithTag("kokoroCpuDownloadButton").assertIsDisplayed()
-        compose.onNodeWithText("Sample from current page").assertIsDisplayed()
-        compose.onNodeWithText("Preview voice").performClick()
+        compose.onNodeWithTag("kokoroCpuDownloadButton").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Sample from current page").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Preview voice").performScrollTo().performClick()
         assertEquals("Habits are the compound interest of self-improvement.", previewedText)
     }
 

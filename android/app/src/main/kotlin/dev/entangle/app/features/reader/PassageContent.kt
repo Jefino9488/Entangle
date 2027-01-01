@@ -54,6 +54,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
@@ -62,6 +63,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.entangle.app.R
 import dev.entangle.app.data.lookupWordPattern
 import dev.entangle.app.domain.ReaderAnnotation
 import dev.entangle.app.domain.ReadingSettings
@@ -319,28 +321,28 @@ internal fun PassageContent(
                                     annotationKind = "highlight"
                                 },
                                 modifier = Modifier.testTag("highlight-${passage.id}"),
-                            ) { Text("Highlight") }
+                            ) { Text(stringResource(R.string.reader_highlight_selection)) }
                             TextButton(
                                 onClick = {
                                     haptics.tap()
                                     annotationKind = "note"
                                 },
                                 modifier = Modifier.testTag("note-${passage.id}"),
-                            ) { Text("Add note") }
+                            ) { Text(stringResource(R.string.reader_add_note)) }
                             TextButton(
                                 onClick = {
                                     haptics.tap()
                                     val firstWord = lookupWordPattern.find(quote)?.value ?: quote.trim()
                                     if (firstWord.isNotBlank()) lookup(firstWord)
                                 },
-                            ) { Text("Define") }
+                            ) { Text(stringResource(R.string.reader_define)) }
                             if (onSpeakPassage != null) {
                                 TextButton(
                                     onClick = {
                                         haptics.tap()
                                         onSpeakPassage(passage.id)
                                     },
-                                ) { Text("Speak") }
+                                ) { Text(stringResource(R.string.reader_speak)) }
                             }
                             if (onListenFromSelection != null && !selection.collapsed) {
                                 TextButton(
@@ -348,7 +350,7 @@ internal fun PassageContent(
                                         haptics.tap()
                                         onListenFromSelection(passage.id, selection.min)
                                     },
-                                ) { Text("Listen here") }
+                                ) { Text(stringResource(R.string.reader_listen_here)) }
                             }
                             TextButton(
                                 onClick = {
@@ -357,20 +359,20 @@ internal fun PassageContent(
                                     selectionStart = extended.first
                                     selectionEnd = extended.second
                                 },
-                            ) { Text("+Word") }
+                            ) { Text(stringResource(R.string.reader_add_word)) }
                             TextButton(
                                 onClick = {
                                     haptics.tap()
                                     selectionStart = 0
                                     selectionEnd = passage.text.length
                                 },
-                            ) { Text("All") }
+                            ) { Text(stringResource(R.string.reader_all)) }
                             TextButton(
                                 onClick = {
                                     selectionStart = 0
                                     selectionEnd = 0
                                 },
-                            ) { Text("Clear") }
+                            ) { Text(stringResource(R.string.action_clear)) }
                         }
                     }
                 }
@@ -450,12 +452,12 @@ private fun AnnotationSheet(
                 }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = onDismiss) { Text("Cancel") }
+                TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
                 Button(
                     onClick = { onSave(note.trim(), color) },
                     enabled = kind == "highlight" || note.isNotBlank(),
                     modifier = Modifier.testTag("saveAnnotation"),
-                ) { Text("Save") }
+                ) { Text(stringResource(R.string.action_save)) }
             }
         }
     }

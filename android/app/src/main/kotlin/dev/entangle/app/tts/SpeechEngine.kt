@@ -41,7 +41,8 @@ enum class NarrationProfile(
 enum class TtsModelVariant(
     val id: String,
     val engineKind: SpeechEngineKind,
-    val title: String,
+    /** Product name; deliberately not translated. UI descriptors come from string resources. */
+    val productName: String,
     val fileName: String,
     val downloadUrl: String,
     val sizeBytes: Long,
@@ -53,7 +54,7 @@ enum class TtsModelVariant(
     PHONON_31M_CPU(
         id = "phonon_31m_en",
         engineKind = SpeechEngineKind.PHONON_31M,
-        title = "Phonon-31M (Default)",
+        productName = "Phonon-31M",
         fileName = "phonon_int8.litertlm",
         downloadUrl =
             "https://huggingface.co/litert-community/phonon-31m-en/resolve/" +
@@ -67,7 +68,7 @@ enum class TtsModelVariant(
     KOKORO_82M_GPU(
         id = "kokoro_82m_gpu",
         engineKind = SpeechEngineKind.KOKORO_82M,
-        title = "Kokoro-82M (GPU)",
+        productName = "Kokoro-82M",
         fileName = "kokoro_int8_gpu_fp16.litertlm",
         downloadUrl =
             "https://huggingface.co/litert-community/Kokoro-82M/resolve/" +
@@ -81,7 +82,7 @@ enum class TtsModelVariant(
     KOKORO_82M_CPU(
         id = "kokoro_82m_cpu",
         engineKind = SpeechEngineKind.KOKORO_82M,
-        title = "Kokoro-82M (CPU · Advanced)",
+        productName = "Kokoro-82M",
         fileName = "kokoro_int8_fp16.litertlm",
         downloadUrl =
             "https://huggingface.co/litert-community/Kokoro-82M/resolve/" +
@@ -94,12 +95,46 @@ enum class TtsModelVariant(
     ),
 }
 
+/** Playback-rate window after the narration profile multiplier is applied. */
+const val MIN_EFFECTIVE_SPEECH_RATE: Float = 0.65f
+const val MAX_EFFECTIVE_SPEECH_RATE: Float = 2.2f
+
 data class SpeechVoice(
     val id: String,
     val displayName: String,
     val locale: String,
     val engineKind: SpeechEngineKind,
 )
+
+/**
+ * Built-in fallback catalogue. Engine-discovered voices take precedence at runtime; this list is
+ * what the UI shows before a model is loaded, and the single source for voice ids used by locale
+ * inference and display names.
+ */
+internal val PHONON_VOICES: List<SpeechVoice> =
+    listOf(
+        SpeechVoice("freya", "Freya (Default)", "en-US", SpeechEngineKind.PHONON_31M),
+        SpeechVoice("claire", "Claire", "en-US", SpeechEngineKind.PHONON_31M),
+        SpeechVoice("lukas", "Lukas", "en-US", SpeechEngineKind.PHONON_31M),
+        SpeechVoice("sofia", "Sofia", "en-US", SpeechEngineKind.PHONON_31M),
+        SpeechVoice("lucas", "Lucas", "en-US", SpeechEngineKind.PHONON_31M),
+    )
+
+internal val KOKORO_VOICES: List<SpeechVoice> =
+    listOf(
+        SpeechVoice("af_heart", "Heart (US)", "en-US", SpeechEngineKind.KOKORO_82M),
+        SpeechVoice("af_bella", "Bella (US)", "en-US", SpeechEngineKind.KOKORO_82M),
+        SpeechVoice("af_nova", "Nova (US)", "en-US", SpeechEngineKind.KOKORO_82M),
+        SpeechVoice("af_sky", "Sky (US)", "en-US", SpeechEngineKind.KOKORO_82M),
+        SpeechVoice("am_adam", "Adam (US)", "en-US", SpeechEngineKind.KOKORO_82M),
+        SpeechVoice("am_michael", "Michael (US)", "en-US", SpeechEngineKind.KOKORO_82M),
+        SpeechVoice("am_fenrir", "Fenrir (US)", "en-US", SpeechEngineKind.KOKORO_82M),
+        SpeechVoice("am_onyx", "Onyx (US)", "en-US", SpeechEngineKind.KOKORO_82M),
+        SpeechVoice("bf_emma", "Emma (UK)", "en-GB", SpeechEngineKind.KOKORO_82M),
+        SpeechVoice("bf_alice", "Alice (UK)", "en-GB", SpeechEngineKind.KOKORO_82M),
+        SpeechVoice("bm_george", "George (UK)", "en-GB", SpeechEngineKind.KOKORO_82M),
+        SpeechVoice("bm_lewis", "Lewis (UK)", "en-GB", SpeechEngineKind.KOKORO_82M),
+    )
 
 fun normalizeVoiceLocale(rawLocale: String?): String? {
     val trimmed = rawLocale?.trim()?.takeIf { it.isNotEmpty() } ?: return null
@@ -153,7 +188,7 @@ fun resolveVoiceLocale(
         ?: "en-US"
 }
 
-private val PHONON_VOICE_IDS = setOf("freya", "claire", "lukas", "sofia", "lucas")
+private val PHONON_VOICE_IDS = PHONON_VOICES.mapTo(mutableSetOf()) { it.id }
 
 data class SpokenWordTiming(
     val word: String,

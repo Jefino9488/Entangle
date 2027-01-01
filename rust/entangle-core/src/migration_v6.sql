@@ -9,4 +9,3 @@ ALTER TABLE evidence ADD COLUMN end_offset INTEGER;
 
 CREATE INDEX IF NOT EXISTS assertions_provenance ON assertions(provenance);
 CREATE INDEX IF NOT EXISTS assertions_rel_edition_prov ON assertions(relationship_id, edition_id, provenance);
-PRAGMA user_version = 6;

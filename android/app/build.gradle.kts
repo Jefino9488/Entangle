@@ -134,9 +134,22 @@ android {
                 signingConfig = signingConfigs.getByName("release")
             }
         }
+        // Release-shaped, installable, profileable target for macrobenchmarks.
+        create("benchmark") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
+            isDebuggable = false
+            isMinifyEnabled = false
+            isShrinkResources = false
+        }
     }
     if (bundleSemanticModel.get()) {
         sourceSets.getByName("release").assets.srcDir(files(generatedEmbeddingAssets).builtBy(stageBundledEmbedding))
+    }
+    sourceSets {
+        // The benchmark variant is release-shaped, so it uses the release diagnostics stub.
+        getByName("benchmark").java.srcDir("src/release/kotlin")
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -152,8 +165,51 @@ android {
     testOptions { unitTests.isReturnDefaultValues = true }
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
 }
+val hostQuickJsNativesDir = layout.buildDirectory.dir("hostQuickJsNatives")
+val hostQuickJsJni by configurations.creating { isTransitive = false }
+
+val stageHostQuickJsNatives by tasks.registering {
+    val outDir = hostQuickJsNativesDir
+    inputs.files(hostQuickJsJni)
+    outputs.dir(outDir)
+    doLast {
+        val targetDir = outDir.get().asFile.apply { mkdirs() }
+        val os = System.getProperty("os.name").lowercase()
+        val arch = System.getProperty("os.arch").lowercase()
+        val entryPath =
+            when {
+                "mac" in os && ("aarch64" in arch || "arm64" in arch) -> "jni/macos_aarch64/libquickjs.dylib"
+                "mac" in os -> "jni/macos_x64/libquickjs.dylib"
+                "win" in os -> "jni/windows_x64/quickjs.dll"
+                "aarch64" in arch || "arm64" in arch -> "jni/linux_aarch64/libquickjs.so"
+                else -> "jni/linux_x64/libquickjs.so"
+            }
+        val jar = hostQuickJsJni.files.firstOrNull { it.extension == "jar" } ?: return@doLast
+        ZipFile(jar).use { zip ->
+            val entry = zip.getEntry(entryPath) ?: return@use
+            val outFile = targetDir.resolve(entry.name.substringAfterLast('/'))
+            zip.getInputStream(entry).use { input -> outFile.outputStream().use { input.copyTo(it) } }
+        }
+    }
+}
+
 kotlin { jvmToolchain(17) }
 tasks.named("preBuild") { dependsOn(buildRust) }
+tasks.withType<Test>().configureEach {
+    dependsOn(stageHostQuickJsNatives)
+    doFirst {
+        val existing = System.getProperty("java.library.path").orEmpty()
+        val staged = hostQuickJsNativesDir.get().asFile.absolutePath
+        systemProperty("java.library.path", if (existing.isBlank()) staged else "$staged:$existing")
+        System.getProperty("entangleLivePluginTest")?.let {
+            systemProperty("entangleLivePluginTest", it)
+            systemProperty("java.net.preferIPv4Stack", "true")
+        }
+    }
+    testLogging {
+        showStandardStreams = true
+    }
+}
 if (bundleSemanticModel.get()) {
     tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn(stageBundledEmbedding) }
 }
@@ -203,7 +259,6 @@ dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2026.06.01")
     implementation(composeBom)
     implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3:1.5.0-alpha18")
     implementation("androidx.compose.material3:material3-window-size-class:1.5.0-alpha18")
     implementation("androidx.compose.material:material-icons-core")
@@ -211,6 +266,8 @@ dependencies {
     implementation("androidx.browser:browser:1.9.0")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
+    implementation("io.github.dokar3:quickjs-kt:1.0.1")
+    implementation("org.jsoup:jsoup:1.24.1")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.4")
     implementation("androidx.navigation:navigation-compose:2.9.4")
@@ -224,8 +281,9 @@ dependencies {
     }
     implementation("androidx.media3:media3-common:1.11.1")
     implementation("androidx.media3:media3-session:1.11.1")
-    debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
+    hostQuickJsJni("io.github.dokar3:quickjs-kt-jvm:1.0.1")
     androidTestImplementation(composeBom)
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-test-manifest")

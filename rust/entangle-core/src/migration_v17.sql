@@ -19,4 +19,3 @@ DELETE FROM passage_embeddings
 WHERE is_neural = 0
   AND EXISTS (SELECT 1 FROM semantic_vectors sv WHERE sv.passage_id = passage_embeddings.passage_id);
 
-PRAGMA user_version = 17;

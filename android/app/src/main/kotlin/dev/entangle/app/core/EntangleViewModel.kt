@@ -7,7 +7,6 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
-import android.os.Bundle
 import android.os.SystemClock
 import androidx.compose.ui.geometry.Offset
 import androidx.lifecycle.AndroidViewModel
@@ -16,10 +15,12 @@ import androidx.lifecycle.viewModelScope
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import dev.entangle.app.BuildConfig
+import dev.entangle.app.R
 import dev.entangle.app.data.AppUpdateManager
 import dev.entangle.app.data.BookCatalogCache
 import dev.entangle.app.data.BookCatalogClient
 import dev.entangle.app.data.BookCatalogEntry
+import dev.entangle.app.data.CatalogLookupResult
 import dev.entangle.app.data.CbzMangaArchive
 import dev.entangle.app.data.DiscoverCatalogHint
 import dev.entangle.app.data.DocumentPreview
@@ -34,6 +35,8 @@ import dev.entangle.app.data.OpenRouterConnector
 import dev.entangle.app.data.OpenRouterPreferences
 import dev.entangle.app.data.PdfPassageBounds
 import dev.entangle.app.data.PdfRendererGate
+import dev.entangle.app.data.ReaderMemoryBudget
+import dev.entangle.app.data.ReaderPageCache
 import dev.entangle.app.data.ReadingPreferences
 import dev.entangle.app.data.ReviewRequestException
 import dev.entangle.app.data.SemanticIndexWorker
@@ -41,7 +44,6 @@ import dev.entangle.app.data.UserProfileStatsStore
 import dev.entangle.app.data.WordDictionary
 import dev.entangle.app.data.loadPdfPassageBounds
 import dev.entangle.app.data.loadPdfWord
-import dev.entangle.app.data.lookupWordPattern
 import dev.entangle.app.diagnostics.AppDiagnostics
 import dev.entangle.app.domain.AppUpdateState
 import dev.entangle.app.domain.AssistantAnswer
@@ -55,13 +57,16 @@ import dev.entangle.app.domain.ConceptIdentity
 import dev.entangle.app.domain.ConnectionFeedback
 import dev.entangle.app.domain.ConnectionGroup
 import dev.entangle.app.domain.ContextualReference
+import dev.entangle.app.domain.DocumentDetailsUpdate
 import dev.entangle.app.domain.DocumentIdentifier
 import dev.entangle.app.domain.DocumentSection
 import dev.entangle.app.domain.DriveImportProgress
 import dev.entangle.app.domain.KnowledgeConcept
 import dev.entangle.app.domain.KnowledgeRelation
+import dev.entangle.app.domain.LibraryAnnotation
 import dev.entangle.app.domain.LibraryCategory
 import dev.entangle.app.domain.LibraryDocument
+import dev.entangle.app.domain.NoticeText
 import dev.entangle.app.domain.OpenRouterModel
 import dev.entangle.app.domain.OpenRouterSettings
 import dev.entangle.app.domain.PassageConnectionRepository
@@ -70,9 +75,9 @@ import dev.entangle.app.domain.ReaderAnnotation
 import dev.entangle.app.domain.ReaderRelationship
 import dev.entangle.app.domain.ReadingSettings
 import dev.entangle.app.domain.ReadingStatsSummary
+import dev.entangle.app.domain.ReadingStatus
 import dev.entangle.app.domain.ReferencePanelState
 import dev.entangle.app.domain.ResearchTrail
-import dev.entangle.app.domain.ResearchTrailStep
 import dev.entangle.app.domain.RetrievalWeights
 import dev.entangle.app.domain.SourcePassage
 import dev.entangle.app.domain.TtsState
@@ -80,18 +85,16 @@ import dev.entangle.app.domain.UserProfile
 import dev.entangle.app.domain.WordLookupState
 import dev.entangle.app.features.reader.clearBottomReaderPageCache
 import dev.entangle.app.telemetry.EntangleTelemetry
-import dev.entangle.app.telemetry.TelemetryRedactor
 import dev.entangle.app.telemetry.TelemetryStatusSnapshot
 import dev.entangle.app.tts.NarrationProfile
 import dev.entangle.app.tts.SpeechEngineKind
 import dev.entangle.app.tts.TtsModelManager
 import dev.entangle.app.tts.TtsModelManagerState
 import dev.entangle.app.tts.TtsModelVariant
+import dev.entangle.app.tts.TtsSettingsPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -100,7 +103,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
@@ -137,6 +139,9 @@ data class AppState(
     val librarySearchResults: List<SourcePassage> = emptyList(),
     val assistantAnswer: AssistantAnswer? = null,
     val assistantLoading: Boolean = false,
+    val assistantMessages: List<ChatMessage> = emptyList(),
+    val assistantThinking: Boolean = false,
+    val assistantActivity: String? = null,
     val model: LocalModelInfo? = null,
     val modelImporting: Boolean = false,
     val categories: List<LibraryCategory> = emptyList(),
@@ -190,8 +195,11 @@ data class AppState(
     val userProfile: UserProfile = UserProfile(),
     val readingStats: ReadingStatsSummary = ReadingStatsSummary(),
     val catalogMetadata: Map<String, BookCatalogEntry> = emptyMap(),
+    val libraryAnnotations: List<LibraryAnnotation> = emptyList(),
+    val ttsSleepTimerEndsAtMs: Long? = null,
+    val ttsSleepTimerMinutes: Int = 0,
     val organizingLibrary: Boolean = false,
-    val organizeStatus: String? = null,
+    val organizeStatus: NoticeText? = null,
     val appUpdate: AppUpdateState =
         AppUpdateState(
             currentVersionName = BuildConfig.VERSION_NAME,
@@ -210,6 +218,34 @@ class EntangleViewModel(
     private val profileStatsStore = UserProfileStatsStore.create(application)
     private val ttsModelManager = TtsModelManager(application)
     private val ttsController = EntangleTtsController(application, ttsModelManager)
+    private val ttsStartController =
+        TtsStartController(
+            scope = viewModelScope,
+            source = { documentId -> repository.passages(documentId) },
+            sink =
+                object : TtsPlaybackSink {
+                    override fun start(
+                        passages: List<SourcePassage>,
+                        index: Int,
+                        charOffset: Int,
+                        documentTitle: String,
+                    ) = ttsController.start(passages, index, charOffset, documentTitle)
+
+                    override fun speakSnippet(
+                        text: String,
+                        passageId: String,
+                        documentId: String,
+                        documentTitle: String,
+                    ) = ttsController.speakSnippet(text, passageId, documentId, documentTitle)
+
+                    override fun seekToPassage(
+                        passageId: String,
+                        charOffset: Int,
+                    ): Boolean = ttsController.seekToPassage(passageId, charOffset)
+                },
+            state = { mutableState.value },
+            onActivePassages = { activeTtsPassages = it },
+        )
     private var activeTtsPassages: List<SourcePassage> = emptyList()
     private val dictionary = WordDictionary(application.assets)
     private val openRouterPreferences = OpenRouterPreferences(application)
@@ -233,41 +269,360 @@ class EntangleViewModel(
             ),
         )
     val state = mutableState.asStateFlow()
-    private var previewJob: Job? = null
-    private var windowPrefetchJob: Job? = null
-    private var boundsJob: Job? = null
-    private var referenceJob: Job? = null
-    private var wordJob: Job? = null
-    private var conceptJob: Job? = null
-    private var searchJob: Job? = null
-    private var organizeJob: Job? = null
-    private var assistantJob: Job? = null
-    private var linksJob: Job? = null
+    private val boundsJob = JobOwner(viewModelScope)
+    private val referenceJob = JobOwner(viewModelScope)
+    private val referencePanelController =
+        ReferencePanelController(
+            job = referenceJob,
+            panel = { mutableState.value.referencePanel },
+            applyPanel = { panel -> mutableState.update { it.copy(referencePanel = panel) } },
+            bottomReader = { mutableState.value.bottomReader },
+            restoreBottomReader = { reader -> mutableState.update { it.copy(bottomReader = reader) } },
+        )
+    private val wordLookupSession =
+        WordLookupSession(
+            scope = viewModelScope,
+            location = { mutableState.value.selectedDocument?.let { it.id to it.pageIndex } },
+            now = { SystemClock.elapsedRealtime() },
+            onState = { lookup -> mutableState.update { it.copy(wordLookup = lookup) } },
+            onFailure = { request, error, elapsedMs ->
+                EntangleTelemetry.clientOrNull()?.onDictionaryLookupFailed(
+                    lookupId = request.lookupId,
+                    term = request.term,
+                    detectedDomain = request.domain,
+                    bookSubject = request.bookSubject,
+                    provider = "wordnet31_offline",
+                    failureCategory = classifyExceptionFailure(error),
+                    durationMs = elapsedMs.toDouble(),
+                    onlineSource = false,
+                )
+                WordLookupState(
+                    term = request.term,
+                    loading = false,
+                    noticeRes = R.string.lookup_failed,
+                    lookupId = request.lookupId,
+                    detectedDomain = request.domain,
+                    bookSubject = request.bookSubject,
+                )
+            },
+        )
+    private val organizeCoordinator =
+        OrganizeCoordinator(
+            scope = viewModelScope,
+            organizer =
+                object : LibraryOrganizer {
+                    override suspend fun resolveCatalog(
+                        document: LibraryDocument,
+                        hint: DiscoverCatalogHint?,
+                        onlineLookupEnabled: Boolean,
+                    ): CatalogLookupResult? {
+                        val localFile = document.localPath.takeIf { it.isNotBlank() }?.let(::File)
+                        val indexedText =
+                            if (document.mediaType == "application/pdf" && document.indexedPassages > 0) {
+                                repository
+                                    .passageRange(document.id, firstOrdinal = 0, count = 12)
+                                    .joinToString("\n") { it.text }
+                            } else {
+                                null
+                            }
+                        return BookCatalogClient.resolveBookCatalog(
+                            title = document.title,
+                            localFile = localFile,
+                            mediaType = document.mediaType,
+                            discoverHint = hint,
+                            onlineLookupEnabled = onlineLookupEnabled,
+                            extractPdfMetadata = { repository.pdfMetadata(document.id) },
+                            indexedText = indexedText,
+                        )
+                    }
+
+                    override fun cachedEntry(documentId: String): BookCatalogEntry? = catalogCache.get(documentId)
+
+                    override fun cacheEntry(
+                        documentId: String,
+                        entry: BookCatalogEntry,
+                    ) = catalogCache.put(documentId, entry)
+
+                    override suspend fun persistCatalogAuthor(
+                        documentId: String,
+                        author: String,
+                    ): Boolean = repository.setCatalogAuthor(documentId, author)
+
+                    override suspend fun resolveOrCreateCategory(name: String): String = repository.resolveOrCreateCategory(name).id
+
+                    override suspend fun assignCategory(
+                        documentId: String,
+                        categoryId: String?,
+                    ): Boolean = repository.setCatalogCategory(documentId, categoryId)
+                },
+            now = { System.currentTimeMillis() },
+            onOrganizing = { organizing -> mutableState.update { it.copy(organizingLibrary = organizing) } },
+            onStatus = { status -> mutableState.update { it.copy(organizeStatus = status) } },
+            onLibraryChanged = { refreshLibrary() },
+            onCatalogMetadataChanged = { mutableState.update { it.copy(catalogMetadata = catalogCache.all()) } },
+        )
+    private val conceptJob = JobOwner(viewModelScope)
+    private val ttsSleepJob = JobOwner(viewModelScope)
+    private val semanticIndexController =
+        SemanticIndexController(
+            scope = viewModelScope,
+            importModelAction = repository::importSemanticModel,
+            removeModelAction = repository::removeSemanticModel,
+            startIndexAction = repository::startSemanticIndex,
+            pauseIndexAction = repository::pauseSemanticIndex,
+            isBusy = { mutableState.value.semanticModelBusy },
+            setBusy = { busy -> mutableState.update { it.copy(semanticModelBusy = busy) } },
+            setError = { message -> mutableState.update { it.copy(semanticActionError = message) } },
+            refreshProgress = { refreshSemanticProgress() },
+            failureFallback = { notice(R.string.semantic_action_failed) },
+        )
+    private val libraryToolbox =
+        RustLibraryToolbox(
+            object : LibraryEvidenceSource {
+                override suspend fun search(
+                    query: String,
+                    documentId: String?,
+                ) = repository.search(query, documentId)
+
+                override suspend fun readWindow(passageId: String) = repository.readingWindow(passageId)
+
+                override suspend fun connections(
+                    passageId: String,
+                    otherBooksOnly: Boolean,
+                ) = repository.groupedPassageRelations(passageId, otherBooksOnly, 8)
+            },
+        )
+    private val searchController =
+        LibrarySearchController(
+            scope = viewModelScope,
+            source =
+                object : PassageSearchSource {
+                    override suspend fun search(query: String) = repository.search(query)
+
+                    override suspend fun searchWithin(
+                        query: String,
+                        documentId: String,
+                    ) = repository.search(query, documentId)
+
+                    override suspend fun searchWithLens(
+                        query: String,
+                        lens: dev.entangle.app.domain.SearchLens,
+                        scopeId: String?,
+                    ) = repository.searchWithLens(query, lens, scopeId)
+                },
+            onDocumentLoading = { loading -> mutableState.update { it.copy(readerSearchLoading = loading) } },
+            onDocumentResults = { results -> mutableState.update { it.copy(readerSearchResults = results) } },
+            onLibraryResults = { results -> mutableState.update { it.copy(librarySearchResults = results) } },
+            onLensSelected = { lens -> mutableState.update { it.copy(searchLens = lens) } },
+            onLensLoading = { loading -> mutableState.update { it.copy(multiLensLoading = loading) } },
+            onLensResults = { result -> mutableState.update { it.copy(multiLensResult = result) } },
+            onError = { error -> handleErrors { throw error } },
+        )
+    private val assistantJob = JobOwner(viewModelScope)
+    private val assistantAnswerController =
+        AssistantAnswerController(
+            job = assistantJob,
+            source = { question, useModel, documentIds -> repository.answer(question, useModel, documentIds) },
+            state = { mutableState.value },
+            update = { transform -> mutableState.update(transform) },
+            onError = { error -> handleErrors { throw error } },
+        )
+    private val linksJob = JobOwner(viewModelScope)
     private var cachedBoundsKey: Pair<String, Int>? = null
-    private val slidingPageCache = linkedMapOf<Pair<String, Int>, DocumentPreview>()
-    private var openRouterJob: Job? = null
-    private var appUpdateCheckJob: Job? = null
-    private var appUpdateDownloadJob: Job? = null
-    private var bottomReaderJob: Job? = null
+    private val slidingPageCache =
+        ReaderPageCache<Pair<String, Int>, DocumentPreview>(
+            maxBytes = ReaderMemoryBudget.readerSlidingCacheBytes().toLong(),
+        ) { preview -> preview.bitmap?.allocationByteCount?.toLong() ?: 0L }
+
+    private val pagePreviewController =
+        PagePreviewController(
+            scope = viewModelScope,
+            source =
+                object : PagePreviewSource {
+                    override suspend fun load(
+                        document: LibraryDocument,
+                        pageIndex: Int,
+                        targetWidth: Int,
+                        allowDownload: Boolean,
+                        onDownloading: () -> Unit,
+                    ) = repository.loadCloudPreviewWithFallback(document, pageIndex, targetWidth, allowDownload, onDownloading)
+
+                    override fun localPdfCacheBytes(): Long = repository.localPdfCacheBytes()
+                },
+            cache = slidingPageCache,
+            state = { mutableState.value },
+            update = { transform -> mutableState.update(transform) },
+            now = { SystemClock.elapsedRealtime() },
+            onPageLoaded = { document, elapsedMs, rendered ->
+                EntangleTelemetry.clientOrNull()?.onReaderPageLoaded(
+                    readerRole = "primary",
+                    documentId = document.id,
+                    sourceType = LibraryMetadataPolicy.sourceType(document),
+                    pageIndex = document.pageIndex,
+                    durationMs = elapsedMs,
+                    renderedPdf = rendered,
+                )
+            },
+            onPageFailed = { document, error, elapsedMs ->
+                EntangleTelemetry.clientOrNull()?.onReaderPageFailed(
+                    readerRole = "primary",
+                    documentId = document.id,
+                    sourceType = LibraryMetadataPolicy.sourceType(document),
+                    pageIndex = document.pageIndex,
+                    failureCategory = classifyExceptionFailure(error),
+                    durationMs = elapsedMs,
+                    throwable = error,
+                )
+            },
+            onPdfBoundsReady = ::schedulePdfBoundsIfReady,
+            fallbackError = { notice(R.string.reader_open_pdf_failed) },
+            pageDirection = { primaryPageDirection },
+        )
+    private val openRouterJob = JobOwner(viewModelScope)
+    private val appUpdateChecker =
+        AppUpdateChecker(
+            scope = viewModelScope,
+            gateway =
+                object : AppUpdateCheckGateway {
+                    override fun includePreReleases(): Boolean = appUpdateManager.includePreReleases()
+
+                    override fun lastCheckedAtMs(): Long? = appUpdateManager.lastCheckedAtMs()
+
+                    override fun canInstallPackages(): Boolean = appUpdateManager.canInstallPackages()
+
+                    override suspend fun checkForUpdates(
+                        includePreReleases: Boolean,
+                        currentVersionName: String,
+                        currentIsDebug: Boolean,
+                    ) = appUpdateManager.checkForUpdates(includePreReleases, currentVersionName, currentIsDebug)
+
+                    override fun existingVerifiedApk(release: dev.entangle.app.domain.AppUpdateRelease) =
+                        appUpdateManager.existingVerifiedApk(release)
+
+                    override suspend fun downloadAndVerify(
+                        release: dev.entangle.app.domain.AppUpdateRelease,
+                        onProgress: (downloaded: Long, total: Long) -> Unit,
+                    ) = appUpdateManager.downloadAndVerify(release, onProgress)
+
+                    override fun launchInstaller(apkFile: File): Result<Unit> =
+                        runCatching {
+                            getApplication<Application>().startActivity(appUpdateManager.buildInstallIntent(apkFile))
+                        }
+
+                    override fun openInstallSettings(): Result<Unit> =
+                        runCatching {
+                            getApplication<Application>().startActivity(appUpdateManager.buildUnknownSourcesSettingsIntent())
+                        }
+                },
+            currentVersionName = BuildConfig.VERSION_NAME,
+            currentIsDebug = BuildConfig.DEBUG,
+            state = { mutableState.value.appUpdate },
+            update = { transform ->
+                mutableState.update { it.copy(appUpdate = transform(it.appUpdate)) }
+            },
+        )
+    private val bottomReaderLoader =
+        BottomReaderContentLoader(
+            scope = viewModelScope,
+            source =
+                object : BottomReaderContentSource {
+                    override suspend fun findDocument(documentId: String) = repository.findDocument(documentId)
+
+                    override suspend fun indexedPdfPageCount(documentId: String) = repository.indexedPdfPageCount(documentId)
+
+                    override suspend fun passages(
+                        documentId: String,
+                        pageNumber: Int,
+                    ) = repository.passages(documentId, pageNumber)
+
+                    override suspend fun passageRange(
+                        documentId: String,
+                        start: Int,
+                        count: Int,
+                    ) = repository.passageRange(documentId, start, count)
+                },
+            now = { SystemClock.elapsedRealtime() },
+            classifyError = ::classifyExceptionFailure,
+            onLoaded = { load ->
+                emitBottomReaderOutcome(
+                    load.anchor,
+                    load.document,
+                    load.success,
+                    load.durationMs,
+                    load.pageNumber,
+                    load.failureCategory,
+                )
+                updateBottomReader(load.sessionId) {
+                    it.copy(
+                        document = load.document ?: it.document,
+                        passages = if (load.success) load.passages else it.passages,
+                        currentIndex = load.currentIndex,
+                        loading = false,
+                        error = load.errorRes?.let(::notice),
+                        indexedPdfPageCount = load.indexedPdfPageCount,
+                    )
+                }
+            },
+        )
     private var primaryPageDirection = 1
-    private val positionMutex = Mutex()
-    private val connectionMutex = Mutex()
-    private val feedbackWrites = mutableSetOf<Set<String>>()
+    private val positionWriter =
+        ReadingPositionWriter(scope = viewModelScope) { documentId, pageIndex, scrollOffset ->
+            handleErrors { repository.savePosition(documentId, pageIndex, scrollOffset) }
+        }
+    private val connectionFeedbackStore = ConnectionFeedbackStore()
+    private val connectionFeedbackController =
+        ConnectionFeedbackController(
+            scope = viewModelScope,
+            store = connectionFeedbackStore,
+            panels = referencePanelController,
+            persist = { source, target, feedback -> passageConnections.setConnectionFeedback(source, target, feedback) },
+            categoryOf = ::categoryLabelForDocument,
+            failureNotice = { notice(R.string.feedback_save_failed) },
+            onCompleted = { completion ->
+                val payload = completion.payload
+                EntangleTelemetry.clientOrNull()?.onConnectionFeedbackAction(
+                    retrievalRequestId = payload.retrievalRequestId,
+                    connectionId = payload.connectionId,
+                    statementId = payload.statementId,
+                    vote = payload.vote,
+                    feedbackReason = payload.feedbackReason,
+                    channel = payload.channel,
+                    rank = payload.rank,
+                    retrievalMode = payload.retrievalMode,
+                    sourceDocumentId = payload.sourceDocumentId,
+                    targetDocumentId = payload.targetDocumentId,
+                    sourceCategory = payload.sourceCategory,
+                    targetCategory = payload.targetCategory,
+                )
+                if (completion.feedback != null) {
+                    profileStatsStore.recordFeedbackSubmitted()
+                    refreshProfileAndStats()
+                }
+                AppDiagnostics.recordConnectionFeedback(
+                    completion.interactionId,
+                    completion.sourcePassage,
+                    completion.reference,
+                    completion.feedback,
+                )
+                refreshTelemetryStatus()
+            },
+        )
     private var activeInteractionId: String? = null
-    private var bottomReaderOpenedAtMs: Long = 0L
-    private var activeBottomReaderRequestId: String? = null
-    private var activeBottomReaderConnectionId: String? = null
-    private var activeBottomReaderStatementId: String? = null
-    private var activeBottomReaderChannel: String? = null
-    private var activeBottomReaderRank: Int = 0
-    private var activeBottomReaderSourceDocId: String? = null
-    private var activeBottomReaderStartedMs: Long = 0L
-    private var appInForeground: Boolean = false
-    private var readerSessionActive: Boolean = false
-    private var activeReadingStartElapsedMs: Long = 0L
-    private var activeReadingDocId: String? = null
-    private var activeReadingDocTitle: String? = null
-    private var readingHeartbeatJob: Job? = null
+    private val bottomReaderSession =
+        BottomReaderSession(
+            now = { SystemClock.elapsedRealtime() },
+            onClosed = { passage, dwellMs -> AppDiagnostics.recordBottomReaderClosed(passage, dwellMs) },
+        )
+    private val readingClock =
+        ReadingSessionClock(
+            scope = viewModelScope,
+            now = { SystemClock.elapsedRealtime() },
+            currentDocument = ::currentReadingBook,
+            onElapsed = { documentId, documentTitle, elapsedMs ->
+                profileStatsStore.recordReadingDuration(documentId, documentTitle, elapsedMs)
+                refreshProfileAndStats()
+            },
+        )
 
     private var semanticWorkInfos = emptyList<WorkInfo>()
 
@@ -295,7 +650,20 @@ class EntangleViewModel(
         viewModelScope.launch {
             handleErrors {
                 val status = repository.status()
-                val documents = repository.documents()
+                var documents = repository.documents()
+                val cachedCatalog = catalogCache.all()
+                var authorsBackfilled = false
+                documents.forEach { document ->
+                    val legacyAuthor = cachedCatalog[document.id]?.author?.trim().orEmpty()
+                    if (document.author.isNullOrBlank() &&
+                        legacyAuthor.isNotEmpty() &&
+                        repository.setCatalogAuthor(document.id, legacyAuthor)
+                    ) {
+                        authorsBackfilled = true
+                    }
+                    catalogCache.clearLegacyAuthor(document.id)
+                }
+                if (authorsBackfilled) documents = repository.documents()
                 val model = repository.modelInfo()
                 val categories = repository.categories()
                 val profiles = repository.domainProfiles()
@@ -304,6 +672,7 @@ class EntangleViewModel(
                 val weights = repository.retrievalWeights()
                 val termCount = repository.terminologyEntryCount()
                 val trails = repository.researchTrails()
+                val libraryAnnotations = repository.allAnnotations()
                 val cacheBytes = repository.temporaryCacheBytes()
                 val localPdfCacheBytes = repository.localPdfCacheBytes()
                 repository.migrateCloudPreferences()
@@ -318,6 +687,7 @@ class EntangleViewModel(
                         retrievalWeights = weights,
                         terminologyEntryCount = termCount,
                         researchTrails = trails,
+                        libraryAnnotations = libraryAnnotations,
                         cacheBytes = cacheBytes,
                         localPdfCacheBytes = localPdfCacheBytes,
                         installedPackageBytes = repository.coreAppBytes(),
@@ -440,49 +810,31 @@ class EntangleViewModel(
         val previousDocs = mutableState.value.documents
         val documents = repository.documents()
         val categories = repository.categories()
-        val indexingChanged =
-            documents.map { it.id to it.indexedPassages } != previousDocs.map { it.id to it.indexedPassages }
-        val readyCountChanged =
-            documents.count { it.ingestionState == "ready" } != previousDocs.count { it.ingestionState == "ready" }
-        val cacheChanged =
-            readyCountChanged ||
-                documents.size != previousDocs.size ||
-                documents.map { it.id to it.cachedLocally } != previousDocs.map { it.id to it.cachedLocally }
+        val libraryAnnotations = repository.allAnnotations()
         val current = mutableState.value.selectedDocument
-        val updated = documents.find { it.id == current?.id }
-        val selectedMetadataChanged =
-            updated == null ||
-                current == null ||
-                updated.indexedPassages != current.indexedPassages ||
-                updated.ingestionState != current.ingestionState ||
-                updated.cachedLocally != current.cachedLocally ||
-                updated.sourceProvider != current.sourceProvider ||
-                updated.sourceLocator != current.sourceLocator ||
-                updated.remoteEtag != current.remoteEtag ||
-                updated.lastReadAt != current.lastReadAt ||
-                updated.title != current.title ||
-                updated.error != current.error
+        val decision = LibraryRefreshPolicy.decide(previousDocs, documents, current)
         mutableState.update { state ->
             state.copy(
                 documents = documents,
                 categories = categories,
+                libraryAnnotations = libraryAnnotations,
                 libraryIndexBytes = repository.libraryIndexBytes(),
                 offlinePins = repository.pinnedDocuments(),
                 catalogMetadata = catalogCache.all(),
-                localPdfCacheBytes = if (cacheChanged) repository.localPdfCacheBytes() else state.localPdfCacheBytes,
+                localPdfCacheBytes = if (decision.cacheChanged) repository.localPdfCacheBytes() else state.localPdfCacheBytes,
                 cloudSettings = repository.cloudSettingsSummary(),
                 selectedDocument =
-                    if (selectedMetadataChanged) {
-                        updated?.copy(pageIndex = current?.pageIndex ?: 0, scrollOffset = current?.scrollOffset ?: 0)
+                    if (decision.selectedMetadataChanged) {
+                        decision.selected?.copy(pageIndex = current?.pageIndex ?: 0, scrollOffset = current?.scrollOffset ?: 0)
                     } else {
                         current
                     },
             )
         }
-        if (indexingChanged) refreshSemanticProgress()
-        if (updated != null && (updated.indexedPassages != current?.indexedPassages || updated.ingestionState != current?.ingestionState)) {
-            loadReaderData(updated.id)
-        } else if (updated != null && readyCountChanged) {
+        if (decision.indexingChanged) refreshSemanticProgress()
+        if (decision.readerDataChanged) {
+            decision.selected?.let { loadReaderData(it.id) }
+        } else if (decision.passageLinksChanged) {
             refreshPassageLinksOnly()
         }
     }
@@ -507,7 +859,8 @@ class EntangleViewModel(
             it.copy(
                 importing = true,
                 error = null,
-                importStatus = if (uris.size == 1) "Adding your book…" else "Adding ${uris.size} books…",
+                importStatus =
+                    if (uris.size == 1) notice(R.string.import_adding_book) else notice(R.string.import_adding_books, uris.size),
             )
         }
         viewModelScope.launch {
@@ -518,7 +871,11 @@ class EntangleViewModel(
                         mutableState.update {
                             it.copy(
                                 importStatus =
-                                    if (uris.size == 1) "Adding your book…" else "Importing ${index + 1} of ${uris.size} books…",
+                                    if (uris.size == 1) {
+                                        notice(R.string.import_adding_book)
+                                    } else {
+                                        notice(R.string.import_progress, index + 1, uris.size)
+                                    },
                             )
                         }
                         val document = repository.importDocument(uri)
@@ -551,7 +908,7 @@ class EntangleViewModel(
         onImported: (LibraryDocument) -> Unit = {},
     ) {
         if (mutableState.value.importing || mutableState.value.loading) return
-        mutableState.update { it.copy(importing = true, error = null, importStatus = "Adding $title…") }
+        mutableState.update { it.copy(importing = true, error = null, importStatus = notice(R.string.import_adding, title)) }
         viewModelScope.launch {
             try {
                 handleErrors {
@@ -610,7 +967,7 @@ class EntangleViewModel(
     fun rescanFolders() {
         val folders = preferences.readFolders()
         if (folders.isEmpty() || mutableState.value.folderScanning || mutableState.value.importing) return
-        mutableState.update { it.copy(folderScanning = true, importStatus = "Scanning folders…", error = null) }
+        mutableState.update { it.copy(folderScanning = true, importStatus = notice(R.string.import_scanning_folders), error = null) }
         viewModelScope.launch {
             try {
                 handleErrors {
@@ -626,22 +983,21 @@ class EntangleViewModel(
                         val found = FolderScanner.scanTree(getApplication(), treeUri)
                         for (file in found) {
                             val uriKey = file.uri.toString()
-                            if (uriKey in knownKeys || file.dedupKey in knownKeys || file.displayName.lowercase() in existingTitles) {
+                            if (!FolderImportPolicy.isNew(uriKey, file.dedupKey, file.displayName, knownKeys, existingTitles)) {
                                 continue
                             }
                             runCatching {
                                 val doc = repository.importDocumentWithName(file.uri, file.displayName)
                                 preferences.markSourceImported(uriKey)
                                 preferences.markSourceImported(file.dedupKey)
-                                knownKeys.add(uriKey)
-                                knownKeys.add(file.dedupKey)
+                                knownKeys.addAll(FolderImportPolicy.keysAfterImport(uriKey, file.dedupKey))
                                 existingTitles.add(file.displayName.lowercase())
                                 if (doc.ingestionState != "ready") {
                                     IngestionWorker.enqueue(getApplication(), doc.id)
                                 }
                                 importedDocs += doc
                                 added += 1
-                                mutableState.update { it.copy(importStatus = "Imported $added books from folders…") }
+                                mutableState.update { it.copy(importStatus = notice(R.string.import_folder_books_imported, added)) }
                             }
                         }
                     }
@@ -716,67 +1072,17 @@ class EntangleViewModel(
     }
 
     fun setAppForeground(foreground: Boolean) {
-        if (appInForeground == foreground) return
-        if (!foreground) {
-            flushReadingTime()
-            appInForeground = false
-            syncReadingClockState()
-        } else {
-            appInForeground = true
-            syncReadingClockState()
-            onAppUpdateResume()
-        }
+        if (readingClock.setForeground(foreground) && foreground) onAppUpdateResume()
     }
 
     fun setReaderSessionActive(active: Boolean) {
-        if (readerSessionActive == active) return
-        flushReadingTime()
-        readerSessionActive = active
-        syncReadingClockState()
+        readingClock.setSessionActive(active)
     }
 
     private fun currentReadingBook(): Pair<String?, String?> {
         val state = mutableState.value
         val doc = state.bottomReader?.document ?: state.selectedDocument
         return doc?.id to doc?.title
-    }
-
-    private fun syncReadingClockState() {
-        val (docId, docTitle) = currentReadingBook()
-        if (appInForeground && readerSessionActive && docId != null) {
-            activeReadingDocId = docId
-            activeReadingDocTitle = docTitle
-            if (activeReadingStartElapsedMs == 0L) {
-                activeReadingStartElapsedMs = SystemClock.elapsedRealtime()
-            }
-            if (readingHeartbeatJob?.isActive != true) {
-                readingHeartbeatJob =
-                    viewModelScope.launch {
-                        while (isActive && appInForeground && readerSessionActive) {
-                            delay(15_000L)
-                            flushReadingTime()
-                        }
-                    }
-            }
-        } else {
-            readingHeartbeatJob?.cancel()
-            readingHeartbeatJob = null
-            activeReadingStartElapsedMs = 0L
-            activeReadingDocId = docId
-            activeReadingDocTitle = docTitle
-        }
-    }
-
-    private fun flushReadingTime() {
-        val started = activeReadingStartElapsedMs
-        if (started <= 0L) return
-        val now = SystemClock.elapsedRealtime()
-        val delta = (now - started).coerceAtLeast(0L)
-        activeReadingStartElapsedMs = if (appInForeground && readerSessionActive && activeReadingDocId != null) now else 0L
-        if (delta >= 1_000L) {
-            profileStatsStore.recordReadingDuration(activeReadingDocId, activeReadingDocTitle, delta)
-            refreshProfileAndStats()
-        }
     }
 
     private fun refreshProfileAndStats() {
@@ -857,12 +1163,9 @@ class EntangleViewModel(
         return categories.find { it.id == doc.categoryId }?.name ?: "Uncategorized"
     }
 
-    private fun sourceTypeForDocument(document: LibraryDocument): String =
-        if (document.sourceProvider == "google_drive" || document.isAvailableRemotely) "google_drive" else "local"
-
     fun createCategory(name: String) {
         if (mutableState.value.categories.any { it.name.equals(name.trim(), ignoreCase = true) }) {
-            mutableState.update { it.copy(error = "A category with this name already exists.") }
+            mutableState.update { it.copy(error = notice(R.string.error_category_exists)) }
             return
         }
         viewModelScope.launch {
@@ -894,6 +1197,48 @@ class EntangleViewModel(
         }
     }
 
+    fun updateDocumentDetails(
+        documentId: String,
+        update: DocumentDetailsUpdate,
+    ) {
+        viewModelScope.launch {
+            handleErrors {
+                repository.updateDocumentDetails(documentId, update)
+                refreshLibrary()
+            }
+        }
+    }
+
+    fun setDocumentProgressFraction(
+        documentId: String,
+        fraction: Float,
+    ) {
+        if (!fraction.isFinite()) return
+        val normalized = fraction.coerceIn(0f, 1f).toDouble()
+        if (mutableState.value.selectedDocument
+                ?.takeIf { it.id == documentId }
+                ?.savedProgressFraction == normalized
+        ) {
+            return
+        }
+        mutableState.update { state ->
+            state.copy(
+                selectedDocument =
+                    state.selectedDocument?.takeIf { it.id == documentId }?.copy(savedProgressFraction = normalized),
+                documents =
+                    state.documents.map {
+                        if (it.id == documentId) it.copy(savedProgressFraction = normalized) else it
+                    },
+            )
+        }
+        if (isStreamDocumentId(documentId)) return
+        viewModelScope.launch {
+            runCatching {
+                repository.setDocumentProgressFraction(documentId, normalized)
+            }
+        }
+    }
+
     fun autoOrganizeLibrary(forceRetry: Boolean = true) {
         val docs =
             mutableState.value.documents.filter { doc ->
@@ -907,77 +1252,20 @@ class EntangleViewModel(
         targets: List<Pair<LibraryDocument, DiscoverCatalogHint?>>,
         showBanner: Boolean,
     ) {
-        if (targets.isEmpty()) return
-        val onlineEnabled = mutableState.value.readingSettings.onlineCatalogLookup
-        if (showBanner) organizeJob?.cancel()
-        val job =
-            viewModelScope.launch {
-                if (showBanner) {
-                    mutableState.update {
-                        it.copy(organizingLibrary = true, organizeStatus = "Matching books with catalog…")
-                    }
-                }
-                try {
-                    var changed = false
-                    targets.forEachIndexed { index, (doc, hint) ->
-                        currentCoroutineContext().ensureActive()
-                        if (showBanner) {
-                            mutableState.update {
-                                it.copy(organizeStatus = "Checking ${index + 1} of ${targets.size}: ${doc.title}…")
-                            }
-                        }
-                        val localFile = doc.localPath.takeIf { it.isNotBlank() }?.let(::File)
-                        val result =
-                            runCatching {
-                                BookCatalogClient.resolveBookCatalog(
-                                    title = doc.title,
-                                    localFile = localFile,
-                                    mediaType = doc.mediaType,
-                                    discoverHint = hint,
-                                    onlineLookupEnabled = onlineEnabled,
-                                )
-                            }.getOrNull()
-                        val entry =
-                            BookCatalogEntry(
-                                author = result?.author ?: catalogCache.get(doc.id)?.author,
-                                primaryCategory = result?.primaryCategory,
-                                subjects = result?.subjects.orEmpty(),
-                                isbn = result?.isbn ?: catalogCache.get(doc.id)?.isbn,
-                                source = result?.source ?: "checked",
-                                updatedAtMs = System.currentTimeMillis(),
-                            )
-                        catalogCache.put(doc.id, entry)
-                        val categoryName = result?.primaryCategory
-                        if (!categoryName.isNullOrBlank()) {
-                            runCatching {
-                                val category = repository.resolveOrCreateCategory(categoryName)
-                                if (repository.setCatalogCategory(doc.id, category.id)) {
-                                    changed = true
-                                }
-                            }
-                        }
-                    }
-                    if (changed) {
-                        refreshLibrary()
-                    } else {
-                        mutableState.update { it.copy(catalogMetadata = catalogCache.all()) }
-                    }
-                } finally {
-                    if (showBanner) {
-                        mutableState.update { it.copy(organizingLibrary = false, organizeStatus = null) }
-                    }
-                }
-            }
-        if (showBanner) organizeJob = job
+        organizeCoordinator.organize(
+            targets = targets,
+            showBanner = showBanner,
+            onlineLookupEnabled = mutableState.value.readingSettings.onlineCatalogLookup,
+        )
     }
 
     private fun loadPassageLinks() {
         val document = mutableState.value.selectedDocument ?: return
         val targetKey = document.id to document.pageIndex
         val sameTarget = cachedBoundsKey == targetKey
-        linksJob?.cancel()
+        linksJob.cancel()
         if (!sameTarget) {
-            boundsJob?.cancel()
+            boundsJob.cancel()
             cachedBoundsKey = null
             mutableState.update {
                 it.copy(
@@ -987,46 +1275,45 @@ class EntangleViewModel(
                 )
             }
         }
-        linksJob =
-            viewModelScope.launch {
-                handleErrors {
-                    val links =
-                        if (document.mediaType == "application/pdf") {
-                            repository.passageLinks(document.id, document.pageIndex + 1)
-                        } else {
-                            mutableState.value.passages
-                                .find { it.documentId == document.id && it.ordinal == document.pageIndex }
-                                ?.let { repository.passageLinksForPassage(it.id) }
-                                .orEmpty()
-                        }
-                    val pagePassages =
-                        if (document.mediaType == "application/pdf") {
-                            repository.passages(document.id, document.pageIndex + 1)
-                        } else {
-                            emptyList()
-                        }
-                    val fallbackCount =
-                        if (document.mediaType == "application/pdf" &&
-                            mutableState.value.pdfFallbackDocumentId != document.id
-                        ) {
-                            maxOf(repository.indexedPdfPageCount(document.id), document.pageIndex + 1)
-                        } else {
-                            null
-                        }
-                    val current = mutableState.value.selectedDocument
-                    if (current?.id == document.id && current.pageIndex == document.pageIndex) {
-                        mutableState.update { state ->
-                            state.copy(
-                                passageLinks = links,
-                                passages = if (document.mediaType == "application/pdf") pagePassages else state.passages,
-                                pdfFallbackDocumentId = if (fallbackCount != null) document.id else state.pdfFallbackDocumentId,
-                                pdfFallbackPageCount = fallbackCount ?: state.pdfFallbackPageCount,
-                            )
-                        }
-                        schedulePdfBoundsIfReady(current)
+        linksJob.launch {
+            handleErrors {
+                val links =
+                    if (document.mediaType == "application/pdf") {
+                        repository.passageLinks(document.id, document.pageIndex + 1)
+                    } else {
+                        mutableState.value.passages
+                            .find { it.documentId == document.id && it.ordinal == document.pageIndex }
+                            ?.let { repository.passageLinksForPassage(it.id) }
+                            .orEmpty()
                     }
+                val pagePassages =
+                    if (document.mediaType == "application/pdf") {
+                        repository.passages(document.id, document.pageIndex + 1)
+                    } else {
+                        emptyList()
+                    }
+                val fallbackCount =
+                    if (document.mediaType == "application/pdf" &&
+                        mutableState.value.pdfFallbackDocumentId != document.id
+                    ) {
+                        maxOf(repository.indexedPdfPageCount(document.id), document.pageIndex + 1)
+                    } else {
+                        null
+                    }
+                val current = mutableState.value.selectedDocument
+                if (current?.id == document.id && current.pageIndex == document.pageIndex) {
+                    mutableState.update { state ->
+                        state.copy(
+                            passageLinks = links,
+                            passages = if (document.mediaType == "application/pdf") pagePassages else state.passages,
+                            pdfFallbackDocumentId = if (fallbackCount != null) document.id else state.pdfFallbackDocumentId,
+                            pdfFallbackPageCount = fallbackCount ?: state.pdfFallbackPageCount,
+                        )
+                    }
+                    schedulePdfBoundsIfReady(current)
                 }
             }
+        }
     }
 
     private fun refreshPassageLinksOnly() {
@@ -1051,34 +1338,35 @@ class EntangleViewModel(
     }
 
     private fun schedulePdfBoundsIfReady(document: LibraryDocument) {
-        if (document.mediaType != "application/pdf" || Build.VERSION.SDK_INT < 35) return
         val state = mutableState.value
-        val current = state.selectedDocument ?: return
-        if (current.id != document.id || current.pageIndex != document.pageIndex) return
-        val pagePassages = state.passages.filter { it.documentId == document.id && it.pageNumber == document.pageIndex + 1 }
-        if (pagePassages.isEmpty()) return
-        val targetKey = document.id to document.pageIndex
-        if (cachedBoundsKey == targetKey && state.pdfPassageBounds.isNotEmpty()) return
-        val previewReady =
-            document.cachedLocally ||
-                (state.preview?.let { it.pageIndex == document.pageIndex && it.bitmap != null } == true)
-        if (!previewReady) return
-        boundsJob?.cancel()
-        boundsJob =
-            viewModelScope.launch {
-                val bounds = computePdfBoundsSafely(document, pagePassages)
-                val after = mutableState.value.selectedDocument
-                if (after?.id == document.id && after.pageIndex == document.pageIndex) {
-                    if (bounds.isNotEmpty()) cachedBoundsKey = targetKey
-                    android.util.Log.d(
-                        "EntanglePdf",
-                        "bounds doc=${document.id.take(8)} page=${document.pageIndex + 1} " +
-                            "passages=${pagePassages.size} mapped=${bounds.count { it.bounds.isNotEmpty() }} " +
-                            "links=${mutableState.value.passageLinks.size}",
-                    )
-                    mutableState.update { it.copy(pdfPassageBounds = bounds) }
-                }
+        val request =
+            PdfBoundsRequest(
+                document = document,
+                selected = state.selectedDocument,
+                passages = state.passages,
+                preview = state.preview,
+                cachedKey = cachedBoundsKey,
+                existingBounds = state.pdfPassageBounds,
+                sdkInt = Build.VERSION.SDK_INT,
+            )
+        if (!PdfBoundsPolicy.shouldCompute(request)) return
+        val pagePassages = request.pagePassages
+        val targetKey = request.targetKey
+        boundsJob.cancel()
+        boundsJob.launch {
+            val bounds = computePdfBoundsSafely(document, pagePassages)
+            val after = mutableState.value.selectedDocument
+            if (after?.id == document.id && after.pageIndex == document.pageIndex) {
+                if (bounds.isNotEmpty()) cachedBoundsKey = targetKey
+                android.util.Log.d(
+                    "EntanglePdf",
+                    "bounds doc=${document.id.take(8)} page=${document.pageIndex + 1} " +
+                        "passages=${pagePassages.size} mapped=${bounds.count { it.bounds.isNotEmpty() }} " +
+                        "links=${mutableState.value.passageLinks.size}",
+                )
+                mutableState.update { it.copy(pdfPassageBounds = bounds) }
             }
+        }
     }
 
     private suspend fun computePdfBoundsSafely(
@@ -1119,12 +1407,12 @@ class EntangleViewModel(
                 mutableState.update {
                     it.copy(
                         openRouter = openRouterPreferences.settings(),
-                        openRouterNotice = "Key saved on this device.",
+                        openRouterNotice = notice(R.string.openrouter_key_saved),
                     )
                 }
                 loadOpenRouterModels()
             } catch (error: Exception) {
-                mutableState.update { it.copy(openRouterNotice = error.message ?: "Could not save the API key.") }
+                mutableState.update { it.copy(openRouterNotice = error.message ?: notice(R.string.openrouter_key_save_failed)) }
             } finally {
                 mutableState.update { it.copy(openRouterKeySaving = false) }
             }
@@ -1134,49 +1422,57 @@ class EntangleViewModel(
     fun removeOpenRouterKey() {
         stopPassageReview()
         openRouterPreferences.removeKey()
-        mutableState.update { it.copy(openRouter = openRouterPreferences.settings(), openRouterNotice = "API key removed.") }
+        mutableState.update {
+            it.copy(
+                openRouter = openRouterPreferences.settings(),
+                openRouterNotice = notice(R.string.openrouter_key_removed),
+            )
+        }
         viewModelScope.launch { openRouterConnector.clearCachedReviews() }
     }
 
     fun loadOpenRouterModels() {
-        openRouterJob?.cancel()
+        openRouterJob.cancel()
         mutableState.update { it.copy(openRouterLoading = true, openRouterNotice = null) }
-        openRouterJob =
-            viewModelScope.launch {
-                try {
-                    val models = openRouterConnector.models()
-                    mutableState.update { it.copy(openRouterModels = models, openRouterNotice = "Model list updated.") }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    mutableState.update {
-                        it.copy(
-                            openRouterNotice =
-                                error.message ?: "Could not load OpenRouter models.",
-                        )
-                    }
-                } finally {
-                    mutableState.update { it.copy(openRouterLoading = false) }
+        openRouterJob.launch {
+            try {
+                val models = openRouterConnector.models()
+                mutableState.update {
+                    it.copy(
+                        openRouterModels = models,
+                        openRouterNotice = notice(R.string.openrouter_models_updated),
+                    )
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                mutableState.update {
+                    it.copy(
+                        openRouterNotice =
+                            error.message ?: notice(R.string.openrouter_models_load_failed),
+                    )
+                }
+            } finally {
+                mutableState.update { it.copy(openRouterLoading = false) }
             }
+        }
     }
 
     fun testOpenRouterConnection() {
         if (mutableState.value.openRouterLoading) return
         mutableState.update { it.copy(openRouterLoading = true, openRouterNotice = null) }
-        openRouterJob =
-            viewModelScope.launch {
-                try {
-                    openRouterConnector.testConnection()
-                    mutableState.update { it.copy(openRouterNotice = "OpenRouter connection is ready.") }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    mutableState.update { it.copy(openRouterNotice = error.message ?: "Connection test failed.") }
-                } finally {
-                    mutableState.update { it.copy(openRouterLoading = false) }
-                }
+        openRouterJob.launch {
+            try {
+                openRouterConnector.testConnection()
+                mutableState.update { it.copy(openRouterNotice = notice(R.string.openrouter_ready)) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                mutableState.update { it.copy(openRouterNotice = error.message ?: notice(R.string.openrouter_connection_failed)) }
+            } finally {
+                mutableState.update { it.copy(openRouterLoading = false) }
             }
+        }
     }
 
     fun findPassageRelations(passage: SourcePassage) {
@@ -1187,7 +1483,7 @@ class EntangleViewModel(
         if (panel == null && returnReader == null) selectPassage(passage)
         val previous =
             if (panel?.reviewLoading == true) {
-                panel.copy(reviewLoading = false, reviewRetryable = true, reviewNotice = "AI review paused.")
+                panel.copy(reviewLoading = false, reviewRetryable = true, reviewNotice = notice(R.string.review_paused))
             } else {
                 panel
             }
@@ -1208,7 +1504,7 @@ class EntangleViewModel(
         previous: ReferencePanelState?,
         returnReader: BottomReaderState?,
     ) {
-        referenceJob?.cancel()
+        referenceJob.cancel()
         val domainName =
             mutableState.value.domainProfiles
                 .find { it.id == mutableState.value.readingSettings.activeDomainId }
@@ -1242,155 +1538,154 @@ class EntangleViewModel(
                         previous = previous,
                         returnReader = returnReader,
                         otherBooksOnly = otherBooksOnly,
-                        feedbackSaving = feedbackWrites.filter { passage.id in it }.map { (it - passage.id).single() }.toSet(),
+                        feedbackSaving = connectionFeedbackStore.feedbackSavingFor(passage.id),
                         retrievalRequestId = retrievalRequestId,
                         retrievalMode = activeMode,
                     ),
             )
         }
-        referenceJob =
-            viewModelScope.launch {
-                try {
-                    val reviewCandidates =
-                        connectionMutex.withLock {
-                            val outcome = passageConnections.groupedPassageRelationsProfiled(passage.id, otherBooksOnly, 8)
-                            val rawGrouped = outcome?.grouped
-                            val rawFallback =
-                                if (rawGrouped == null) {
+        referenceJob.launch {
+            try {
+                val reviewCandidates =
+                    connectionFeedbackStore.withLock {
+                        val outcome = passageConnections.groupedPassageRelationsProfiled(passage.id, otherBooksOnly, 8)
+                        val rawGrouped = outcome?.grouped
+                        val rawFallback =
+                            if (rawGrouped == null) {
+                                passageConnections.passageRelations(passage.id, otherBooksOnly)
+                            } else {
+                                rawGrouped.itemsForGroup(ConnectionGroup.ALL).ifEmpty {
                                     passageConnections.passageRelations(passage.id, otherBooksOnly)
-                                } else {
-                                    rawGrouped.itemsForGroup(ConnectionGroup.ALL).ifEmpty {
-                                        passageConnections.passageRelations(passage.id, otherBooksOnly)
-                                    }
                                 }
-                            val rankById = LinkedHashMap<String, Int>(rawFallback.size)
-                            rawFallback.forEachIndexed { idx, ref -> rankById[ref.id] = idx + 1 }
+                            }
+                        val rankById = LinkedHashMap<String, Int>(rawFallback.size)
+                        rawFallback.forEachIndexed { idx, ref -> rankById[ref.id] = idx + 1 }
 
-                            fun annotateRef(
-                                ref: ContextualReference,
-                                fallbackRank: Int,
-                            ): ContextualReference {
-                                val r = rankById[ref.id] ?: fallbackRank
-                                val connId = ref.resolvedConnectionId(passage.id)
-                                val stmtId = ref.resolvedStatementId(connId, r)
-                                val existingFb = EntangleTelemetry.clientOrNull()?.feedbackStore?.getRecord(connId)
-                                return ref.copy(
-                                    connectionId = connId,
-                                    statementId = stmtId,
-                                    rankIndex = r,
-                                    feedbackReason = existingFb?.feedbackReason ?: ref.feedbackReason,
-                                )
-                            }
-                            val fallbackReferences =
-                                rawFallback.mapIndexed { idx, ref -> annotateRef(ref, idx + 1) }
-                            val grouped =
-                                rawGrouped?.copy(
-                                    relatedRelationships = rawGrouped.relatedRelationships.mapIndexed { idx, r -> annotateRef(r, idx + 1) },
-                                    sameConcept = rawGrouped.sameConcept.mapIndexed { idx, r -> annotateRef(r, idx + 1) },
-                                    similarMeaning = rawGrouped.similarMeaning.mapIndexed { idx, r -> annotateRef(r, idx + 1) },
-                                    samePhrase = rawGrouped.samePhrase.mapIndexed { idx, r -> annotateRef(r, idx + 1) },
-                                    lexicalMatches = rawGrouped.lexicalMatches.mapIndexed { idx, r -> annotateRef(r, idx + 1) },
-                                    bibliographic = rawGrouped.bibliographic.mapIndexed { idx, r -> annotateRef(r, idx + 1) },
-                                )
-                            val sourceConcepts =
-                                grouped?.sourceConcepts?.ifEmpty {
-                                    if (previous != null) repository.conceptsForPassage(passage.id) else emptyList()
-                                } ?: if (previous != null) repository.conceptsForPassage(passage.id) else emptyList()
-                            val elapsed = android.os.SystemClock.elapsedRealtime() - started
-                            val profile = outcome?.profile
-                            val resolvedMode = profile?.semanticMode ?: activeMode
-                            val channelCounts =
-                                linkedMapOf(
-                                    "TYPED_ASSERTION" to (grouped?.relatedRelationships?.size ?: 0),
-                                    "CONCEPT_MATCH" to (grouped?.sameConcept?.size ?: 0),
-                                    "SEMANTIC_SIMILARITY" to (grouped?.similarMeaning?.size ?: 0),
-                                    "SHARED_PHRASE" to (grouped?.samePhrase?.size ?: 0),
-                                    "LEXICAL_BM25" to (grouped?.lexicalMatches?.size ?: 0),
-                                    "BIBLIOGRAPHIC" to (grouped?.bibliographic?.size ?: 0),
-                                )
-                            val client = EntangleTelemetry.clientOrNull()
-                            channelCounts.forEach { (ch, count) ->
-                                client?.onRetrievalChannelCompleted(
-                                    retrievalRequestId = retrievalRequestId,
-                                    channel = ch,
-                                    resultCount = count,
-                                    durationMs = profile?.channelDurationsMs?.get(ch) ?: 0.0,
-                                    retrievalMode = resolvedMode,
-                                    candidateCount = if (ch == "SEMANTIC_SIMILARITY") (profile?.semanticCandidateCount ?: count) else count,
-                                )
-                            }
-                            client?.onRetrievalCompleted(
-                                retrievalRequestId = retrievalRequestId,
-                                sourceDocumentId = passage.documentId,
-                                sourcePassageId = passage.id,
-                                sourceCategory = sourceCategory,
-                                retrievalMode = resolvedMode,
-                                candidatePoolSize = profile?.candidatePoolSize ?: 500,
-                                binaryCandidateCount = profile?.binaryCandidateCount ?: 0,
-                                semanticCandidateCount = profile?.semanticCandidateCount ?: (grouped?.similarMeaning?.size ?: 0),
-                                totalResults = fallbackReferences.size,
-                                uniqueTargetBooks = fallbackReferences.map { it.location.documentId }.distinct().size,
-                                channelCounts = channelCounts,
-                                binaryScanMs = profile?.binaryScanMs ?: 0.0,
-                                int8RerankMs = profile?.int8RerankMs ?: 0.0,
-                                groupedRetrievalMs = profile?.totalMs ?: elapsed.toDouble(),
-                                totalDurationMs = elapsed.toDouble(),
-                                usedHybridIndex = profile?.usedHybridIndex ?: false,
-                                cacheHit = profile?.cacheHit ?: false,
+                        fun annotateRef(
+                            ref: ContextualReference,
+                            fallbackRank: Int,
+                        ): ContextualReference {
+                            val r = rankById[ref.id] ?: fallbackRank
+                            val connId = ref.resolvedConnectionId(passage.id)
+                            val stmtId = ref.resolvedStatementId(connId, r)
+                            val existingFb = EntangleTelemetry.clientOrNull()?.feedbackStore?.getRecord(connId)
+                            return ref.copy(
+                                connectionId = connId,
+                                statementId = stmtId,
+                                rankIndex = r,
+                                feedbackReason = existingFb?.feedbackReason ?: ref.feedbackReason,
                             )
-                            refreshTelemetryStatus()
-                            val configuration = mutableState.value.openRouter
-                            val candidates =
-                                if (configuration.enabled && configuration.hasKey && configuration.modelId.isNotBlank()) {
-                                    fallbackReferences.filter {
-                                        it.citations.isEmpty() && it.feedback != ConnectionFeedback.UNHELPFUL
-                                    }
-                                } else {
-                                    emptyList()
-                                }
-                            updateReferencePanel {
-                                it.copy(
-                                    concept =
-                                        if (passage.documentTitle.isNotBlank()) {
-                                            passage.documentTitle + (passage.pageNumber?.let { p -> " · p.$p" } ?: "")
-                                        } else {
-                                            "Passage connections"
-                                        },
-                                    references = fallbackReferences,
-                                    grouped = grouped,
-                                    sourceConcepts = sourceConcepts,
-                                    isLoading = false,
-                                    reviewLoading = candidates.isNotEmpty(),
-                                    retrievalMillis = elapsed,
-                                    cacheHit = profile?.cacheHit ?: false,
-                                    retrievalMode = resolvedMode,
-                                )
-                            }
-                            AppDiagnostics.recordConnectionsShown(
-                                interactionId,
-                                passage,
-                                fallbackReferences,
-                                grouped,
-                                elapsed,
-                            )
-                            candidates
                         }
-                    if (reviewCandidates.isNotEmpty()) reviewReferences(passage, reviewCandidates)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (err: Exception) {
-                    val elapsed = (android.os.SystemClock.elapsedRealtime() - started).toDouble()
-                    EntangleTelemetry.clientOrNull()?.onRetrievalFailed(
-                        retrievalRequestId = retrievalRequestId,
-                        sourceDocumentId = passage.documentId,
-                        retrievalMode = activeMode,
-                        failureCategory = classifyExceptionCategory(err),
-                        durationMs = elapsed,
-                        throwable = err,
-                    )
-                    updateReferencePanel { it.copy(isLoading = false, error = "Could not retrieve passage connections.") }
-                }
+                        val fallbackReferences =
+                            rawFallback.mapIndexed { idx, ref -> annotateRef(ref, idx + 1) }
+                        val grouped =
+                            rawGrouped?.copy(
+                                relatedRelationships = rawGrouped.relatedRelationships.mapIndexed { idx, r -> annotateRef(r, idx + 1) },
+                                sameConcept = rawGrouped.sameConcept.mapIndexed { idx, r -> annotateRef(r, idx + 1) },
+                                similarMeaning = rawGrouped.similarMeaning.mapIndexed { idx, r -> annotateRef(r, idx + 1) },
+                                samePhrase = rawGrouped.samePhrase.mapIndexed { idx, r -> annotateRef(r, idx + 1) },
+                                lexicalMatches = rawGrouped.lexicalMatches.mapIndexed { idx, r -> annotateRef(r, idx + 1) },
+                                bibliographic = rawGrouped.bibliographic.mapIndexed { idx, r -> annotateRef(r, idx + 1) },
+                            )
+                        val sourceConcepts =
+                            grouped?.sourceConcepts?.ifEmpty {
+                                if (previous != null) repository.conceptsForPassage(passage.id) else emptyList()
+                            } ?: if (previous != null) repository.conceptsForPassage(passage.id) else emptyList()
+                        val elapsed = android.os.SystemClock.elapsedRealtime() - started
+                        val profile = outcome?.profile
+                        val resolvedMode = profile?.semanticMode ?: activeMode
+                        val channelCounts =
+                            linkedMapOf(
+                                "TYPED_ASSERTION" to (grouped?.relatedRelationships?.size ?: 0),
+                                "CONCEPT_MATCH" to (grouped?.sameConcept?.size ?: 0),
+                                "SEMANTIC_SIMILARITY" to (grouped?.similarMeaning?.size ?: 0),
+                                "SHARED_PHRASE" to (grouped?.samePhrase?.size ?: 0),
+                                "LEXICAL_BM25" to (grouped?.lexicalMatches?.size ?: 0),
+                                "BIBLIOGRAPHIC" to (grouped?.bibliographic?.size ?: 0),
+                            )
+                        val client = EntangleTelemetry.clientOrNull()
+                        channelCounts.forEach { (ch, count) ->
+                            client?.onRetrievalChannelCompleted(
+                                retrievalRequestId = retrievalRequestId,
+                                channel = ch,
+                                resultCount = count,
+                                durationMs = profile?.channelDurationsMs?.get(ch) ?: 0.0,
+                                retrievalMode = resolvedMode,
+                                candidateCount = if (ch == "SEMANTIC_SIMILARITY") (profile?.semanticCandidateCount ?: count) else count,
+                            )
+                        }
+                        client?.onRetrievalCompleted(
+                            retrievalRequestId = retrievalRequestId,
+                            sourceDocumentId = passage.documentId,
+                            sourcePassageId = passage.id,
+                            sourceCategory = sourceCategory,
+                            retrievalMode = resolvedMode,
+                            candidatePoolSize = profile?.candidatePoolSize ?: 500,
+                            binaryCandidateCount = profile?.binaryCandidateCount ?: 0,
+                            semanticCandidateCount = profile?.semanticCandidateCount ?: (grouped?.similarMeaning?.size ?: 0),
+                            totalResults = fallbackReferences.size,
+                            uniqueTargetBooks = fallbackReferences.map { it.location.documentId }.distinct().size,
+                            channelCounts = channelCounts,
+                            binaryScanMs = profile?.binaryScanMs ?: 0.0,
+                            int8RerankMs = profile?.int8RerankMs ?: 0.0,
+                            groupedRetrievalMs = profile?.totalMs ?: elapsed.toDouble(),
+                            totalDurationMs = elapsed.toDouble(),
+                            usedHybridIndex = profile?.usedHybridIndex ?: false,
+                            cacheHit = profile?.cacheHit ?: false,
+                        )
+                        refreshTelemetryStatus()
+                        val configuration = mutableState.value.openRouter
+                        val candidates =
+                            if (configuration.enabled && configuration.hasKey && configuration.modelId.isNotBlank()) {
+                                fallbackReferences.filter {
+                                    it.citations.isEmpty() && it.feedback != ConnectionFeedback.UNHELPFUL
+                                }
+                            } else {
+                                emptyList()
+                            }
+                        updateReferencePanel {
+                            it.copy(
+                                concept =
+                                    if (passage.documentTitle.isNotBlank()) {
+                                        passage.documentTitle + (passage.pageNumber?.let { p -> " · p.$p" } ?: "")
+                                    } else {
+                                        "Passage connections"
+                                    },
+                                references = fallbackReferences,
+                                grouped = grouped,
+                                sourceConcepts = sourceConcepts,
+                                isLoading = false,
+                                reviewLoading = candidates.isNotEmpty(),
+                                retrievalMillis = elapsed,
+                                cacheHit = profile?.cacheHit ?: false,
+                                retrievalMode = resolvedMode,
+                            )
+                        }
+                        AppDiagnostics.recordConnectionsShown(
+                            interactionId,
+                            passage,
+                            fallbackReferences,
+                            grouped,
+                            elapsed,
+                        )
+                        candidates
+                    }
+                if (reviewCandidates.isNotEmpty()) reviewReferences(passage, reviewCandidates)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Exception) {
+                val elapsed = (android.os.SystemClock.elapsedRealtime() - started).toDouble()
+                EntangleTelemetry.clientOrNull()?.onRetrievalFailed(
+                    retrievalRequestId = retrievalRequestId,
+                    sourceDocumentId = passage.documentId,
+                    retrievalMode = activeMode,
+                    failureCategory = classifyExceptionFailure(err),
+                    durationMs = elapsed,
+                    throwable = err,
+                )
+                updateReferencePanel { it.copy(isLoading = false, error = notice(R.string.connections_load_failed)) }
             }
+        }
     }
 
     fun recordConnectionResultsRendered(
@@ -1503,30 +1798,31 @@ class EntangleViewModel(
     ) {
         val panel = mutableState.value.referencePanel ?: return
         val sourcePassage = panel.sourcePassage ?: return
-        val targetRef = panel.references.find { it.id == target } ?: return
-        val rank =
-            if (targetRef.rankIndex > 0) {
-                targetRef.rankIndex
-            } else {
-                (panel.references.indexOfFirst { it.id == target }.takeIf { it >= 0 } ?: 0) + 1
-            }
-        val connId = targetRef.resolvedConnectionId(sourcePassage.id)
-        val stmtId = targetRef.resolvedStatementId(connId, rank)
-        val voteStr = if (vote == ConnectionFeedback.HELPFUL) "up" else "down"
-        val reqId = panel.retrievalRequestId.ifBlank { activeInteractionId.orEmpty() }
+        val selection = ReferenceSelection.from(panel, target) ?: return
+        val targetRef = selection.reference
+        val payload =
+            ConnectionFeedbackPayload
+                .from(
+                    panel = panel,
+                    selection = selection,
+                    sourcePassage = sourcePassage,
+                    feedback = vote,
+                    interactionId = panel.retrievalRequestId.ifBlank { activeInteractionId.orEmpty() },
+                    categoryOf = ::categoryLabelForDocument,
+                ).copy(feedbackReason = reason)
         EntangleTelemetry.clientOrNull()?.onConnectionFeedbackAction(
-            retrievalRequestId = reqId,
-            connectionId = connId,
-            statementId = stmtId,
-            vote = voteStr,
-            feedbackReason = reason,
-            channel = targetRef.discoveryChannel,
-            rank = rank,
-            retrievalMode = panel.retrievalMode,
-            sourceDocumentId = sourcePassage.documentId,
-            targetDocumentId = targetRef.location.documentId,
-            sourceCategory = categoryLabelForDocument(sourcePassage.documentId),
-            targetCategory = categoryLabelForDocument(targetRef.location.documentId),
+            retrievalRequestId = payload.retrievalRequestId,
+            connectionId = payload.connectionId,
+            statementId = payload.statementId,
+            vote = payload.vote,
+            feedbackReason = payload.feedbackReason,
+            channel = payload.channel,
+            rank = payload.rank,
+            retrievalMode = payload.retrievalMode,
+            sourceDocumentId = payload.sourceDocumentId,
+            targetDocumentId = payload.targetDocumentId,
+            sourceCategory = payload.sourceCategory,
+            targetCategory = payload.targetCategory,
         )
         mutableState.update { state ->
             state.copy(
@@ -1543,102 +1839,18 @@ class EntangleViewModel(
         target: String,
         feedback: ConnectionFeedback?,
     ) {
-        val panel = mutableState.value.referencePanel ?: return
-        val sourcePassageObj = panel.sourcePassage
-        val targetRef = panel.references.find { it.id == target }
-        val source = sourcePassageObj?.id ?: return
-        if (source == target || targetRef == null) return
-        val interactionIdSnapshot = panel.retrievalRequestId.ifBlank { activeInteractionId.orEmpty() }
-        val rank =
-            if (targetRef.rankIndex > 0) {
-                targetRef.rankIndex
-            } else {
-                (panel.references.indexOfFirst { it.id == target }.takeIf { it >= 0 } ?: 0) + 1
-            }
-        val pair = setOf(source, target)
-        if (!feedbackWrites.add(pair)) return
-        mutableState.update {
-            it.copy(referencePanel = panel.copy(feedbackSaving = panel.feedbackSaving + target, feedbackNotice = null))
-        }
-        viewModelScope.launch {
-            try {
-                connectionMutex.withLock {
-                    passageConnections.setConnectionFeedback(source, target, feedback)
-                    val voteStr =
-                        when (feedback) {
-                            ConnectionFeedback.HELPFUL -> "up"
-                            ConnectionFeedback.UNHELPFUL -> "down"
-                            null -> null
-                        }
-                    val connId = targetRef.resolvedConnectionId(source)
-                    val stmtId = targetRef.resolvedStatementId(connId, rank)
-                    EntangleTelemetry.clientOrNull()?.onConnectionFeedbackAction(
-                        retrievalRequestId = interactionIdSnapshot,
-                        connectionId = connId,
-                        statementId = stmtId,
-                        vote = voteStr,
-                        feedbackReason = if (feedback == targetRef.feedback) targetRef.feedbackReason else null,
-                        channel = targetRef.discoveryChannel,
-                        rank = rank,
-                        retrievalMode = panel.retrievalMode,
-                        sourceDocumentId = sourcePassageObj.documentId,
-                        targetDocumentId = targetRef.location.documentId,
-                        sourceCategory = categoryLabelForDocument(sourcePassageObj.documentId),
-                        targetCategory = categoryLabelForDocument(targetRef.location.documentId),
-                    )
-                    if (feedback != null) {
-                        profileStatsStore.recordFeedbackSubmitted()
-                        refreshProfileAndStats()
-                    }
-                    AppDiagnostics.recordConnectionFeedback(
-                        interactionIdSnapshot,
-                        sourcePassageObj,
-                        targetRef.copy(feedbackReason = null),
-                        feedback,
-                    )
-                    updateFeedbackPanel(pair) { current, related ->
-                        current.withUpdatedReference(related) {
-                            it.copy(
-                                feedback = feedback,
-                                feedbackReason = if (feedback == it.feedback) it.feedbackReason else null,
-                            )
-                        }
-                    }
-                    refreshTelemetryStatus()
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                updateFeedbackPanel(pair) { current, _ -> current.copy(feedbackNotice = "Could not save connection feedback.") }
-            } finally {
-                feedbackWrites.remove(pair)
-                updateFeedbackPanel(pair) { current, related -> current.copy(feedbackSaving = current.feedbackSaving - related) }
-            }
-        }
-    }
-
-    private fun updateFeedbackPanel(
-        pair: Set<String>,
-        update: (ReferencePanelState, String) -> ReferencePanelState,
-    ) {
-        fun updateTrail(panel: ReferencePanelState): ReferencePanelState {
-            val previous = panel.previous?.let(::updateTrail)
-            val current = if (previous === panel.previous) panel else panel.copy(previous = previous)
-            val source = current.sourcePassage?.id ?: return current
-            return if (source in pair) update(current, (pair - source).single()) else current
-        }
-        mutableState.update { it.copy(referencePanel = it.referencePanel?.let(::updateTrail)) }
+        connectionFeedbackController.submit(target, feedback, activeInteractionId)
     }
 
     fun stopPassageReview() {
         if (mutableState.value.referencePanel?.reviewLoading != true) return
-        referenceJob?.cancel()
+        referenceJob.cancel()
         mutableState.update { state ->
             state.copy(
                 referencePanel =
                     state.referencePanel?.copy(
                         reviewLoading = false,
-                        reviewNotice = "AI review stopped.",
+                        reviewNotice = notice(R.string.review_stopped),
                         reviewRetryable = true,
                     ),
             )
@@ -1650,11 +1862,11 @@ class EntangleViewModel(
         val source = panel.sourcePassage ?: return
         val candidates = panel.references.filter { it.citations.isEmpty() && it.feedback != ConnectionFeedback.UNHELPFUL }
         if (!panel.reviewRetryable || panel.reviewLoading || candidates.isEmpty()) return
-        referenceJob?.cancel()
+        referenceJob.cancel()
         mutableState.update {
             it.copy(referencePanel = panel.copy(reviewLoading = true, reviewNotice = null, reviewRetryable = false))
         }
-        referenceJob = viewModelScope.launch { reviewReferences(source, candidates) }
+        referenceJob.launch { reviewReferences(source, candidates) }
     }
 
     private suspend fun reviewReferences(
@@ -1691,7 +1903,7 @@ class EntangleViewModel(
 
     private suspend fun updateReferencePanel(update: (ReferencePanelState) -> ReferencePanelState) {
         currentCoroutineContext().ensureActive()
-        mutableState.update { state -> state.copy(referencePanel = state.referencePanel?.let(update)) }
+        referencePanelController.update(update)
     }
 
     fun lookupPdfWord(point: Offset) {
@@ -1701,7 +1913,7 @@ class EntangleViewModel(
             if (Build.VERSION.SDK_INT < 35) {
                 WordLookupState(
                     loading = false,
-                    notice = "Open Text view to look up words on this Android version.",
+                    noticeRes = R.string.lookup_open_text_view,
                     lookupId = lookupId,
                     detectedDomain = domain,
                     bookSubject = subject,
@@ -1728,7 +1940,7 @@ class EntangleViewModel(
                     )
                     WordLookupState(
                         loading = false,
-                        notice = "Hold directly on a printed word. Scanned pages need selectable text.",
+                        noticeRes = R.string.lookup_hold_word,
                         lookupId = lookupId,
                         detectedDomain = domain,
                         bookSubject = subject,
@@ -1753,14 +1965,12 @@ class EntangleViewModel(
         load: suspend (lookupId: String, detectedDomain: String, bookSubject: String) -> WordLookupState,
     ) {
         dismissReferences()
-        wordJob?.cancel()
         val lookupId = "dict_${UUID.randomUUID().toString().replace("-", "").take(16)}"
         val bookSubject = categoryLabelForDocument(document.id)
         val activeDomain =
             mutableState.value.domainProfiles
                 .find { it.id == mutableState.value.readingSettings.activeDomainId }
                 ?.id ?: "general"
-        val startedMs = SystemClock.elapsedRealtime()
         val online = EntangleTelemetry.currentNetworkStatus() != "offline"
         EntangleTelemetry.clientOrNull()?.onDictionaryLookupStarted(
             lookupId = lookupId,
@@ -1769,52 +1979,27 @@ class EntangleViewModel(
             bookSubject = bookSubject,
             onlineSource = online,
         )
-        mutableState.update {
-            it.copy(
-                wordLookup =
-                    WordLookupState(
-                        term = term.orEmpty(),
-                        lookupId = lookupId,
-                        detectedDomain = activeDomain,
-                        bookSubject = bookSubject,
-                        onlineSource = online,
-                    ),
-            )
+        wordLookupSession.launch(
+            request =
+                WordLookupRequest(
+                    lookupId = lookupId,
+                    term = term.orEmpty(),
+                    domain = activeDomain,
+                    bookSubject = bookSubject,
+                    documentId = document.id,
+                    pageIndex = document.pageIndex,
+                ),
+            initial =
+                WordLookupState(
+                    term = term.orEmpty(),
+                    lookupId = lookupId,
+                    detectedDomain = activeDomain,
+                    bookSubject = bookSubject,
+                    onlineSource = online,
+                ),
+        ) {
+            load(lookupId, activeDomain, bookSubject)
         }
-        wordJob =
-            viewModelScope.launch {
-                val result =
-                    try {
-                        load(lookupId, activeDomain, bookSubject)
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (err: Exception) {
-                        val elapsed = (SystemClock.elapsedRealtime() - startedMs).toDouble()
-                        EntangleTelemetry.clientOrNull()?.onDictionaryLookupFailed(
-                            lookupId = lookupId,
-                            term = term.orEmpty(),
-                            detectedDomain = activeDomain,
-                            bookSubject = bookSubject,
-                            provider = "wordnet31_offline",
-                            failureCategory = classifyExceptionCategory(err),
-                            durationMs = elapsed,
-                            onlineSource = false,
-                        )
-                        WordLookupState(
-                            term = term.orEmpty(),
-                            loading = false,
-                            notice = "Could not look up this word.",
-                            lookupId = lookupId,
-                            detectedDomain = activeDomain,
-                            bookSubject = bookSubject,
-                        )
-                    }
-                currentCoroutineContext().ensureActive()
-                val current = mutableState.value.selectedDocument
-                if (current?.id == document.id && current.pageIndex == document.pageIndex) {
-                    mutableState.update { it.copy(wordLookup = result) }
-                }
-            }
     }
 
     private suspend fun defineWord(
@@ -1829,14 +2014,13 @@ class EntangleViewModel(
         val entries = outcome.definitions
         val headword = outcome.headword
         val domain = if (outcome.detectedDomain != "general") outcome.detectedDomain else defaultDomain
-        val spellings = setOf(term.lowercase(), headword.lowercase())
         val citations =
-            repository
-                .search(headword)
-                .filter { passage -> lookupWordPattern.findAll(passage.text).any { it.value.lowercase() in spellings } }
-                .sortedBy { it.documentId == document.id }
-                .distinctBy { it.documentId }
-                .take(4)
+            WordLookupPolicy.citations(
+                passages = repository.search(headword),
+                term = term,
+                headword = headword,
+                currentDocumentId = document.id,
+            )
         val elapsedMs = (SystemClock.elapsedRealtime() - startedMs).toDouble()
         val client = EntangleTelemetry.clientOrNull()
         if (entries.isEmpty()) {
@@ -1929,7 +2113,7 @@ class EntangleViewModel(
     }
 
     fun dismissWordLookup() {
-        wordJob?.cancel()
+        wordLookupSession.cancel()
         mutableState.update { it.copy(wordLookup = null) }
     }
 
@@ -1947,7 +2131,7 @@ class EntangleViewModel(
     }
 
     fun retryIngestion(document: LibraryDocument) {
-        referenceJob?.cancel()
+        referenceJob.cancel()
         mutableState.update { it.copy(referencePanel = null) }
         viewModelScope.launch {
             handleErrors {
@@ -1960,7 +2144,7 @@ class EntangleViewModel(
     }
 
     fun removeDocument(document: LibraryDocument) {
-        referenceJob?.cancel()
+        referenceJob.cancel()
         mutableState.update { it.copy(referencePanel = null) }
         viewModelScope.launch {
             handleErrors {
@@ -1988,26 +2172,96 @@ class EntangleViewModel(
         }
     }
 
+    internal companion object {
+        const val STREAM_DOC_PREFIX = "stream:"
+
+        fun isStreamDocumentId(id: String?): Boolean = id?.startsWith(STREAM_DOC_PREFIX) == true
+    }
+
+    private var pendingStreamHint: Pair<String, DiscoverCatalogHint?>? = null
+
     fun openDocument(document: LibraryDocument) = openDocumentInternal(document, true)
+
+    fun openStreamBook(
+        title: String,
+        file: java.io.File,
+        mediaType: String,
+        discoverHint: DiscoverCatalogHint? = null,
+    ) {
+        val doc =
+            LibraryDocument(
+                id = "$STREAM_DOC_PREFIX${UUID.randomUUID()}",
+                title = title,
+                localPath = file.absolutePath,
+                mediaType = mediaType,
+                ingestionState = "ready",
+                fileSizeBytes = file.length(),
+                cachedLocally = true,
+            )
+        pendingStreamHint = doc.id to discoverHint
+        openDocumentInternal(doc, recordRead = false)
+    }
+
+    fun saveCurrentStreamToLibrary(skipIndexing: Boolean = true) {
+        val doc = mutableState.value.selectedDocument ?: return
+        if (!isStreamDocumentId(doc.id) || mutableState.value.importing || mutableState.value.loading) return
+        val sourceFile = java.io.File(doc.localPath)
+        if (!sourceFile.isFile) {
+            mutableState.update { it.copy(error = "This streamed file is no longer in cache.") }
+            return
+        }
+        val hint = pendingStreamHint?.takeIf { it.first == doc.id }?.second
+        mutableState.update { it.copy(importing = true, error = null, importStatus = notice(R.string.import_adding, doc.title)) }
+        viewModelScope.launch {
+            try {
+                handleErrors {
+                    val saved =
+                        repository.importLocalFile(
+                            title = doc.title,
+                            sourceFile = sourceFile,
+                            mediaType = doc.mediaType,
+                            skipIndexing = skipIndexing,
+                        )
+                    if (doc.pageIndex > 0 || doc.scrollOffset > 0) {
+                        repository.savePosition(saved.id, doc.pageIndex, doc.scrollOffset)
+                    }
+                    if (saved.ingestionState != "ready") {
+                        IngestionWorker.enqueue(getApplication(), saved.id)
+                    }
+                    refreshLibrary()
+                    organizeDocumentsAsync(listOf(saved to hint), showBanner = false)
+                    pendingStreamHint = null
+                    runCatching { sourceFile.delete() }
+                    openDocumentInternal(
+                        saved.copy(pageIndex = doc.pageIndex, scrollOffset = doc.scrollOffset),
+                        recordRead = true,
+                    )
+                }
+            } finally {
+                mutableState.update { it.copy(importing = false, importStatus = null) }
+            }
+        }
+    }
 
     private fun openDocumentInternal(
         document: LibraryDocument,
         recordRead: Boolean,
     ) {
+        val isStream = isStreamDocumentId(document.id)
         val openStartedMs = SystemClock.elapsedRealtime()
-        flushReadingTime()
+        readingClock.flush()
         val previousDoc = mutableState.value.selectedDocument
-        referenceJob?.cancel()
+        referenceJob.cancel()
         dismissWordLookup()
-        searchJob?.cancel()
-        conceptJob?.cancel()
-        linksJob?.cancel()
-        boundsJob?.cancel()
-        windowPrefetchJob?.cancel()
+        searchController.cancel()
+        conceptJob.cancel()
+        linksJob.cancel()
+        boundsJob.cancel()
+        pagePreviewController.cancelPrefetch()
         cachedBoundsKey = null
         primaryPageDirection = 1
-        slidingPageCache.keys.removeAll { it.first != document.id }
-        savedState["documentId"] = document.id
+        slidingPageCache.removeWhere { it.first != document.id }
+        if (!isStream) savedState["documentId"] = document.id
         mutableState.update {
             it.copy(
                 selectedDocument = document,
@@ -2026,22 +2280,33 @@ class EntangleViewModel(
         }
         loadPreview(document)
         val telemetry = EntangleTelemetry.clientOrNull()
-        val sourceType = sourceTypeForDocument(document)
-        if (previousDoc != null && previousDoc.id != document.id) {
+        val sourceType = LibraryMetadataPolicy.sourceType(document)
+        if (!isStream && previousDoc != null && previousDoc.id != document.id) {
             telemetry?.onReaderSwitched("primary", "primary", document.id, sourceType)
         }
-        if (document.pageIndex > 0 || document.scrollOffset > 0) {
+        if (!isStream && (document.pageIndex > 0 || document.scrollOffset > 0)) {
             telemetry?.onReaderPositionRestored("primary", document.id, sourceType, document.pageIndex, document.scrollOffset)
         }
-        if (recordRead) {
+        if (recordRead && !isStream) {
             AppDiagnostics.recordDocumentOpened(document)
             profileStatsStore.recordBookOpened(document.id, document.title)
             refreshProfileAndStats()
         }
-        syncReadingClockState()
+        readingClock.sync()
+        if (isStream) return
         viewModelScope.launch {
             handleErrors {
-                if (recordRead) repository.markOpened(document.id)
+                if (recordRead) {
+                    repository.markOpened(document.id)
+                    if (document.statusEnum in setOf(ReadingStatus.UNREAD, ReadingStatus.WANT_TO_READ)) {
+                        repository.updateDocumentDetails(
+                            document.id,
+                            DocumentDetailsUpdate(
+                                readingStatus = ReadingStatus.READING.key,
+                            ),
+                        )
+                    }
+                }
                 loadReaderData(document.id, reloadLinks = document.mediaType != "application/pdf")
                 telemetry?.onPrimaryReaderOpened(
                     documentId = document.id,
@@ -2062,7 +2327,7 @@ class EntangleViewModel(
         toMode: String,
         document: LibraryDocument,
     ) {
-        EntangleTelemetry.clientOrNull()?.onReaderSwitched(fromMode, toMode, document.id, sourceTypeForDocument(document))
+        EntangleTelemetry.clientOrNull()?.onReaderSwitched(fromMode, toMode, document.id, LibraryMetadataPolicy.sourceType(document))
     }
 
     private suspend fun loadReaderData(
@@ -2081,19 +2346,17 @@ class EntangleViewModel(
 
     fun changePage(pageIndex: Int) {
         val document = mutableState.value.selectedDocument ?: return
+        val state = mutableState.value
         val count =
-            when (document.mediaType) {
-                "application/pdf" ->
-                    maxOf(
-                        mutableState.value.preview?.pageCount ?: 1,
-                        if (mutableState.value.pdfFallbackDocumentId == document.id) mutableState.value.pdfFallbackPageCount else 1,
-                    )
-                "application/vnd.comicbook+zip", "application/x-cbz" ->
-                    CbzMangaArchive.listEntries(document.localPath).size.coerceAtLeast(1)
-                else ->
-                    mutableState.value.passages.size
-                        .coerceAtLeast(1)
-            }
+            ReaderPageCountPolicy.count(
+                mediaType = document.mediaType,
+                previewPageCount = state.preview?.pageCount,
+                pdfFallbackPageCount = state.pdfFallbackPageCount,
+                pdfFallbackDocumentId = state.pdfFallbackDocumentId,
+                documentId = document.id,
+                passageCount = state.passages.size,
+                mangaEntryCount = { CbzMangaArchive.listEntries(document.localPath).size },
+            )
         if (pageIndex !in 0 until count || pageIndex == document.pageIndex) return
         AppDiagnostics.recordPageChanged(document, pageIndex)
         profileStatsStore.recordPageTurned(document.id, document.title)
@@ -2101,6 +2364,7 @@ class EntangleViewModel(
         primaryPageDirection = if (pageIndex > document.pageIndex) 1 else -1
         dismissWordLookup()
         savePosition(pageIndex, 0)
+        setDocumentProgressFraction(document.id, (pageIndex + 1).toFloat() / count.toFloat())
         loadPassageLinks()
         if (document.mediaType == "application/pdf") loadPreview(document.copy(pageIndex = pageIndex, scrollOffset = 0))
     }
@@ -2108,14 +2372,13 @@ class EntangleViewModel(
     fun selectPassage(passage: SourcePassage) {
         if (mutableState.value.selectedPassage?.id == passage.id) return
         mutableState.update { it.copy(selectedPassage = passage, selectedConcepts = emptyList()) }
-        conceptJob?.cancel()
-        conceptJob =
-            viewModelScope.launch {
-                handleErrors {
-                    val concepts = repository.conceptsForPassage(passage.id)
-                    if (mutableState.value.selectedPassage?.id == passage.id) mutableState.update { it.copy(selectedConcepts = concepts) }
-                }
+        conceptJob.cancel()
+        conceptJob.launch {
+            handleErrors {
+                val concepts = repository.conceptsForPassage(passage.id)
+                if (mutableState.value.selectedPassage?.id == passage.id) mutableState.update { it.copy(selectedConcepts = concepts) }
             }
+        }
     }
 
     fun jumpToPassage(
@@ -2124,7 +2387,7 @@ class EntangleViewModel(
     ): Boolean {
         val document = mutableState.value.documents.find { it.id == passage.documentId }
         if (document == null) {
-            mutableState.update { it.copy(error = "This book is no longer in the library.") }
+            mutableState.update { it.copy(error = notice(R.string.book_missing)) }
             return false
         }
         val page = if (document.mediaType == "application/pdf") pdfPageIndex ?: (passage.pageNumber ?: 1) - 1 else passage.ordinal
@@ -2152,8 +2415,8 @@ class EntangleViewModel(
                     },
             )
         }
-        viewModelScope.launch {
-            positionMutex.withLock { handleErrors { repository.savePosition(document.id, pageIndex, scrollOffset) } }
+        if (!isStreamDocumentId(document.id)) {
+            positionWriter.save(document.id, pageIndex, scrollOffset)
         }
     }
 
@@ -2165,90 +2428,72 @@ class EntangleViewModel(
         val current = mutableState.value.selectedDocument ?: return
         if (current.id != documentId || current.pageIndex != pageIndex) return
         savePosition(pageIndex, scrollOffset)
+        if (!current.isPdf && current.indexedPassages > 0) {
+            setDocumentProgressFraction(
+                current.id,
+                (pageIndex + 1).toFloat() / current.indexedPassages.toFloat(),
+            )
+        }
     }
 
     fun searchDocument(query: String) {
-        val id = mutableState.value.selectedDocument?.id ?: return
-        searchJob?.cancel()
-        mutableState.update { it.copy(readerSearchLoading = query.isNotBlank()) }
-        searchJob =
-            viewModelScope.launch {
-                handleErrors {
-                    val results = if (query.isBlank()) emptyList() else repository.search(query, id)
-                    mutableState.update { it.copy(readerSearchResults = results) }
-                }
-                mutableState.update { it.copy(readerSearchLoading = false) }
-            }
+        searchController.searchDocument(query, mutableState.value.selectedDocument?.id)
     }
 
     fun searchLibrary(query: String) {
-        searchJob?.cancel()
-        searchJob =
-            viewModelScope.launch {
-                handleErrors {
-                    val results = if (query.isBlank()) emptyList() else repository.search(query)
-                    mutableState.update { it.copy(librarySearchResults = results) }
-                }
-            }
+        searchController.searchLibrary(query)
     }
 
     fun findReferences(concept: KnowledgeConcept) {
         mutableState.update { it.copy(referencePanel = ReferencePanelState(concept.label, emptyList(), null, isLoading = true)) }
-        referenceJob?.cancel()
-        referenceJob =
-            viewModelScope.launch {
-                try {
-                    val references = repository.referencesFor(concept.id, mutableState.value.selectedDocument?.id)
-                    mutableState.update { it.copy(referencePanel = ReferencePanelState(concept.label, references, null)) }
-                } catch (
-                    error: CancellationException,
-                ) {
-                    throw error
-                } catch (
-                    error: Exception,
-                ) {
-                    mutableState.update { it.copy(referencePanel = it.referencePanel?.copy(isLoading = false, error = error.message)) }
-                }
+        referenceJob.cancel()
+        referenceJob.launch {
+            try {
+                val references = repository.referencesFor(concept.id, mutableState.value.selectedDocument?.id)
+                mutableState.update { it.copy(referencePanel = ReferencePanelState(concept.label, references, null)) }
+            } catch (
+                error: CancellationException,
+            ) {
+                throw error
+            } catch (
+                error: Exception,
+            ) {
+                mutableState.update { it.copy(referencePanel = it.referencePanel?.copy(isLoading = false, error = error.message)) }
             }
+        }
     }
 
     fun selectReference(id: String) {
-        val panel = mutableState.value.referencePanel
-        if (panel != null) {
-            val idx = panel.references.indexOfFirst { it.id == id }
-            panel.references.getOrNull(idx)?.let { ref ->
-                val rank = if (ref.rankIndex > 0) ref.rankIndex else idx + 1
-                val sourcePassage = panel.sourcePassage
-                if (sourcePassage != null) {
-                    val connId = ref.resolvedConnectionId(sourcePassage.id)
-                    val stmtId = ref.resolvedStatementId(connId, rank)
-                    EntangleTelemetry.clientOrNull()?.onConnectionResultOpened(
-                        retrievalRequestId = panel.retrievalRequestId.ifBlank { activeInteractionId.orEmpty() },
-                        connectionId = connId,
-                        statementId = stmtId,
-                        channel = ref.discoveryChannel,
-                        rank = rank,
-                        sourceDocumentId = sourcePassage.documentId,
-                        targetDocumentId = ref.location.documentId,
-                        retrievalMode = panel.retrievalMode,
-                        openTarget = "details_preview",
-                        readerOpenedSuccess = true,
-                    )
-                }
-                AppDiagnostics.recordConnectionSelected(
-                    activeInteractionId,
-                    panel.sourcePassage,
-                    ref,
-                    panel.selectedGroup,
-                    idx,
+        val panel = referencePanelController.current()
+        val selection = referencePanelController.select(id)
+        if (selection != null && panel != null) {
+            val connectionId = selection.connectionId
+            val statementId = selection.statementId
+            if (selection.sourcePassage != null && connectionId != null && statementId != null) {
+                EntangleTelemetry.clientOrNull()?.onConnectionResultOpened(
+                    retrievalRequestId = panel.retrievalRequestId.ifBlank { activeInteractionId.orEmpty() },
+                    connectionId = connectionId,
+                    statementId = statementId,
+                    channel = selection.reference.discoveryChannel,
+                    rank = selection.rank,
+                    sourceDocumentId = selection.sourcePassage.documentId,
+                    targetDocumentId = selection.reference.location.documentId,
+                    retrievalMode = panel.retrievalMode,
+                    openTarget = "details_preview",
+                    readerOpenedSuccess = true,
                 )
             }
+            AppDiagnostics.recordConnectionSelected(
+                activeInteractionId,
+                panel.sourcePassage,
+                selection.reference,
+                panel.selectedGroup,
+                selection.index,
+            )
         }
-        mutableState.update { it.copy(referencePanel = it.referencePanel?.copy(selectedReferenceId = id)) }
     }
 
-    fun selectReferenceGroup(group: ConnectionGroup) =
-        mutableState.update { it.copy(referencePanel = it.referencePanel?.copy(selectedGroup = group)) }
+    fun selectReferenceGroup(group: ConnectionGroup) = referencePanelController.selectGroup(group)
 
     fun saveCurrentResearchTrail() {
         val panel = mutableState.value.referencePanel ?: return
@@ -2256,27 +2501,9 @@ class EntangleViewModel(
             generateSequence(panel) { it.previous }
                 .toList()
                 .reversed()
-        val steps =
-            chain.mapIndexedNotNull { index, node ->
-                val passage = node.sourcePassage ?: return@mapIndexedNotNull null
-                val excerpt = passage.text.trim().take(120)
-                ResearchTrailStep(
-                    stepOrder = index,
-                    stepKind = "passage",
-                    entityId = passage.id,
-                    title =
-                        buildString {
-                            append(passage.documentTitle)
-                            passage.pageNumber?.let { page -> append(" · p.$page") }
-                        },
-                    subtitle = node.concept,
-                    note = excerpt,
-                )
-            }
+        val steps = ResearchTrailBuilder.steps(chain)
         if (steps.isEmpty()) return
-        val firstTitle = steps.first().title
-        val lastTitle = steps.last().title
-        val trailTitle = if (steps.size == 1) firstTitle else "$firstTitle → $lastTitle (${steps.size} steps)"
+        val trailTitle = ResearchTrailBuilder.title(steps)
         val id = "trail:${UUID.randomUUID()}"
         viewModelScope.launch {
             handleErrors {
@@ -2285,7 +2512,7 @@ class EntangleViewModel(
                 mutableState.update { state ->
                     state.copy(
                         researchTrails = trails,
-                        referencePanel = state.referencePanel?.copy(trailNotice = "Saved research trail."),
+                        referencePanel = state.referencePanel?.copy(trailNotice = notice(R.string.trail_saved)),
                     )
                 }
             }
@@ -2310,41 +2537,20 @@ class EntangleViewModel(
         passage: SourcePassage,
         returnPanel: ReferencePanelState? = null,
     ) {
-        referenceJob?.cancel()
-        wordJob?.cancel()
-        windowPrefetchJob?.cancel()
+        referenceJob.cancel()
+        wordLookupSession.cancel()
+        pagePreviewController.cancelPrefetch()
         recordBottomReaderClosed()
-        bottomReaderOpenedAtMs = SystemClock.elapsedRealtime()
-        val matchedRef = returnPanel?.references?.find { it.id == passage.id }
         val sourcePassage = returnPanel?.sourcePassage
-        val reqId = returnPanel?.retrievalRequestId?.ifBlank { activeInteractionId.orEmpty() } ?: activeInteractionId.orEmpty()
-        val rank =
-            matchedRef?.let { ref ->
-                if (ref.rankIndex >
-                    0
-                ) {
-                    ref.rankIndex
-                } else {
-                    (returnPanel.references.indexOfFirst { it.id == ref.id }.takeIf { it >= 0 } ?: 0) + 1
-                }
-            } ?: 0
-        val connId =
-            when {
-                sourcePassage != null && matchedRef != null -> matchedRef.resolvedConnectionId(sourcePassage.id)
-                matchedRef != null ->
-                    matchedRef.connectionId.ifBlank {
-                        TelemetryRedactor.connectionId(sourcePassage?.id.orEmpty(), passage.id, matchedRef.discoveryChannel)
-                    }
-                else -> TelemetryRedactor.connectionId(sourcePassage?.id.orEmpty(), passage.id, "DIRECT")
-            }
-        val stmtId = matchedRef?.resolvedStatementId(connId, rank) ?: TelemetryRedactor.statementId(connId, emptyList(), "DIRECT", rank)
-        activeBottomReaderRequestId = reqId
-        activeBottomReaderConnectionId = connId
-        activeBottomReaderStatementId = stmtId
-        activeBottomReaderChannel = matchedRef?.discoveryChannel ?: "DIRECT"
-        activeBottomReaderRank = rank
-        activeBottomReaderSourceDocId = sourcePassage?.documentId
-        activeBottomReaderStartedMs = SystemClock.elapsedRealtime()
+        val matchedRef = returnPanel?.references?.find { it.id == passage.id }
+        bottomReaderSession.opened(
+            BottomReaderAttribution.from(
+                passage = passage,
+                returnPanel = returnPanel,
+                activeInteractionId = activeInteractionId,
+                nowMs = SystemClock.elapsedRealtime(),
+            ),
+        )
         if (sourcePassage != null) {
             EntangleTelemetry.clientOrNull()?.onReaderSwitched("primary", "secondary_bottom", passage.documentId, "local")
         }
@@ -2356,19 +2562,21 @@ class EntangleViewModel(
             "bottom_reader",
         )
         showBottomReader(passage, returnPanel)
-        syncReadingClockState()
+        readingClock.sync()
     }
 
     private suspend fun restoreBottomReader() {
-        val snapshot = savedState.get<Bundle>("bottomReader") ?: return
-        val anchorId = snapshot.getString("passage") ?: return
-        val passage = repository.readingWindow(anchorId).firstOrNull { it.id == anchorId } ?: return
+        val snapshot =
+            BottomReaderSnapshot.decode(BottomReaderSnapshot.KEYS.associateWith { savedState.get<Any>(it) })
+                ?: return
+        val passage =
+            repository.readingWindow(snapshot.passageId).firstOrNull { it.id == snapshot.passageId } ?: return
         EntangleTelemetry.clientOrNull()?.onReaderPositionRestored(
             readerRole = "secondary_bottom",
             documentId = passage.documentId,
             sourceType = "local",
-            pageIndex = snapshot.getInt("page"),
-            scrollOffset = snapshot.getInt("index"),
+            pageIndex = snapshot.page ?: 0,
+            scrollOffset = snapshot.index ?: 0,
         )
         showBottomReader(passage, snapshot = snapshot)
     }
@@ -2376,19 +2584,14 @@ class EntangleViewModel(
     private fun showBottomReader(
         passage: SourcePassage,
         returnPanel: ReferencePanelState? = null,
-        snapshot: Bundle? = null,
+        snapshot: BottomReaderSnapshot? = null,
     ) {
         val reader =
-            BottomReaderState(
-                document = null,
-                passages = listOf(passage),
-                currentIndex = snapshot?.getInt("index") ?: passage.ordinal,
-                detent = BottomReaderDetent.entries.firstOrNull { it.name == snapshot?.getString("detent") } ?: BottomReaderDetent.HALF,
-                loading = true,
+            BottomReaderFactory.create(
+                passage = passage,
                 returnPanel = returnPanel,
-                openedPassage = passage,
-                pdfPageIndex = snapshot?.getInt("page") ?: ((passage.pageNumber ?: 1) - 1).coerceAtLeast(0),
-                sessionId = snapshot?.getString("session") ?: UUID.randomUUID().toString(),
+                snapshot = snapshot,
+                newSessionId = { UUID.randomUUID().toString() },
             )
         mutableState.update { it.copy(referencePanel = null, wordLookup = null, bottomReader = reader) }
         saveBottomReader()
@@ -2396,68 +2599,8 @@ class EntangleViewModel(
     }
 
     private fun loadBottomReaderContent(reader: BottomReaderState) {
-        val anchor = reader.openedPassage ?: return
-        bottomReaderJob?.cancel()
-        bottomReaderJob =
-            viewModelScope.launch {
-                val loadStartMs = SystemClock.elapsedRealtime()
-                try {
-                    val document = reader.document ?: repository.findDocument(anchor.documentId)
-                    if (document == null) {
-                        val elapsed = (SystemClock.elapsedRealtime() - loadStartMs).toDouble()
-                        emitBottomReaderOutcome(anchor, null, success = false, durationMs = elapsed, failureCategory = "document_missing")
-                        updateBottomReader(reader.sessionId) {
-                            it.copy(loading = false, error = "This book is no longer in the library.")
-                        }
-                        return@launch
-                    }
-                    val pageCount = if (document.isPdf) repository.indexedPdfPageCount(document.id) else 0
-                    val passages =
-                        if (document.isPdf) {
-                            repository.passages(document.id, reader.pdfPageIndex + 1)
-                        } else {
-                            val start = ((reader.currentIndex / 16) - 1).coerceAtLeast(0) * 16
-                            repository.passageRange(document.id, start, 48)
-                        }.filter { it.editionId == anchor.editionId }
-                    val first = if (document.isPdf) passages.indexOfFirst { it.id == anchor.id }.coerceAtLeast(0) else reader.currentIndex
-                    val elapsed = (SystemClock.elapsedRealtime() - loadStartMs).toDouble()
-                    emitBottomReaderOutcome(
-                        anchor,
-                        document,
-                        success = true,
-                        durationMs = elapsed,
-                        pageNumber = passagePageNumber(anchor, reader.pdfPageIndex),
-                    )
-                    updateBottomReader(reader.sessionId) {
-                        it.copy(
-                            document = document,
-                            passages = if (passages.isEmpty() && anchor.pageNumber == reader.pdfPageIndex + 1) listOf(anchor) else passages,
-                            currentIndex = if (document.isPdf) first else it.currentIndex,
-                            loading = false,
-                            error = null,
-                            indexedPdfPageCount = pageCount,
-                        )
-                    }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (err: Exception) {
-                    val elapsed = (SystemClock.elapsedRealtime() - loadStartMs).toDouble()
-                    emitBottomReaderOutcome(
-                        anchor,
-                        reader.document,
-                        success = false,
-                        durationMs = elapsed,
-                        failureCategory = classifyExceptionCategory(err),
-                    )
-                    updateBottomReader(reader.sessionId) { it.copy(loading = false, error = "Could not load this book's indexed text.") }
-                }
-            }
+        bottomReaderLoader.load(reader)
     }
-
-    private fun passagePageNumber(
-        anchor: SourcePassage,
-        pdfPageIndex: Int,
-    ): Int = anchor.pageNumber ?: (pdfPageIndex + 1)
 
     private fun emitBottomReaderOutcome(
         anchor: SourcePassage,
@@ -2468,18 +2611,19 @@ class EntangleViewModel(
         failureCategory: String? = null,
     ) {
         val telemetry = EntangleTelemetry.clientOrNull() ?: return
-        val sourceType = document?.let(::sourceTypeForDocument) ?: "local"
-        val reqId = activeBottomReaderRequestId.orEmpty()
-        val connId = activeBottomReaderConnectionId
-        val stmtId = activeBottomReaderStatementId
-        val sourceDocId = activeBottomReaderSourceDocId
+        val sourceType = document?.let(LibraryMetadataPolicy::sourceType) ?: "local"
+        val attribution = bottomReaderSession.attribution
+        val reqId = attribution?.requestId.orEmpty()
+        val connId = attribution?.connectionId
+        val stmtId = attribution?.statementId
+        val sourceDocId = attribution?.sourceDocumentId
         if (sourceDocId != null && connId != null && stmtId != null) {
             telemetry.onConnectionResultOpened(
                 retrievalRequestId = reqId,
                 connectionId = connId,
                 statementId = stmtId,
-                channel = activeBottomReaderChannel ?: "DIRECT",
-                rank = activeBottomReaderRank,
+                channel = attribution?.channel ?: "DIRECT",
+                rank = attribution?.rank ?: 0,
                 sourceDocumentId = sourceDocId,
                 targetDocumentId = anchor.documentId,
                 retrievalMode = mutableState.value.readingSettings.semanticRetrievalMode,
@@ -2531,20 +2675,10 @@ class EntangleViewModel(
     }
 
     private fun saveBottomReader() {
-        val reader = mutableState.value.bottomReader
-        val passage = reader?.openedPassage
-        if (reader == null || passage == null) {
-            savedState.remove<Bundle>("bottomReader")
-            return
+        BottomReaderSnapshot.KEYS.forEach { savedState.remove<Any>(it) }
+        BottomReaderSnapshot.of(mutableState.value.bottomReader)?.encode()?.forEach { (key, value) ->
+            savedState[key] = value
         }
-        savedState["bottomReader"] =
-            Bundle().apply {
-                putString("passage", passage.id)
-                putString("session", reader.sessionId)
-                putString("detent", reader.detent.name)
-                putInt("page", reader.pdfPageIndex)
-                putInt("index", reader.currentIndex)
-            }
     }
 
     fun setBottomReaderDetent(detent: BottomReaderDetent) {
@@ -2578,91 +2712,31 @@ class EntangleViewModel(
     }
 
     fun closeBottomReader() {
-        flushReadingTime()
+        readingClock.flush()
         recordBottomReaderClosed()
-        bottomReaderJob?.cancel()
+        bottomReaderLoader.cancel()
         mutableState.update { it.copy(bottomReader = null) }
         saveBottomReader()
-        syncReadingClockState()
+        readingClock.sync()
     }
 
     private fun recordBottomReaderClosed() {
-        if (bottomReaderOpenedAtMs <= 0L) return
-        val reader = mutableState.value.bottomReader
-        AppDiagnostics.recordBottomReaderClosed(
-            reader?.currentPassage ?: reader?.openedPassage,
-            (SystemClock.elapsedRealtime() - bottomReaderOpenedAtMs).coerceAtLeast(0L),
-        )
-        bottomReaderOpenedAtMs = 0L
+        bottomReaderSession.closed(mutableState.value.bottomReader)
     }
 
-    fun startTtsFromPassage(passageId: String? = null) {
-        startTtsInternal(passageId, charOffset = 0)
-    }
+    fun startTtsFromPassage(passageId: String? = null) = ttsStartController.startFromPassage(passageId)
 
     fun startTtsFromOffset(
         passageId: String,
         charOffset: Int,
-    ) {
-        startTtsInternal(passageId, charOffset)
-    }
+    ) = ttsStartController.startFromOffset(passageId, charOffset)
 
     fun seekTtsPassage(
         passageId: String,
         charOffset: Int = 0,
-    ) {
-        if (!ttsController.seekToPassage(passageId, charOffset)) {
-            startTtsInternal(passageId, charOffset)
-        }
-    }
+    ) = ttsStartController.seek(passageId, charOffset)
 
-    private fun startTtsInternal(
-        passageId: String?,
-        charOffset: Int,
-    ) {
-        val selected = mutableState.value.selectedDocument
-        if (selected != null && selected.mediaType == "application/pdf") {
-            viewModelScope.launch {
-                val allPassages = repository.passages(selected.id)
-                if (allPassages.isEmpty()) return@launch
-                activeTtsPassages = allPassages
-                val idx =
-                    passageId
-                        ?.let { id -> allPassages.indexOfFirst { it.id == id }.takeIf { it >= 0 } }
-                        ?: allPassages.indexOfFirst { it.pageNumber == selected.pageIndex + 1 }.takeIf { it >= 0 }
-                        ?: allPassages.indexOfFirst { (it.pageNumber ?: 1) >= selected.pageIndex + 1 }.takeIf { it >= 0 }
-                        ?: allPassages.lastIndex.coerceAtLeast(0)
-                ttsController.start(allPassages, idx, charOffset, selected.title)
-            }
-            return
-        }
-        val passages = mutableState.value.passages
-        if (passages.isEmpty()) return
-        activeTtsPassages = passages
-        val idx =
-            passageId
-                ?.let { id -> passages.indexOfFirst { it.id == id }.takeIf { it >= 0 } }
-                ?: selected?.let { doc ->
-                    passages
-                        .indexOfFirst {
-                            if (doc.mediaType == "application/pdf") it.pageNumber == doc.pageIndex + 1 else it.ordinal == doc.pageIndex
-                        }.takeIf { it >= 0 }
-                }
-                ?: 0
-        ttsController.start(passages, idx, charOffset, selected?.title.orEmpty())
-    }
-
-    fun speakSelectedText(text: String) {
-        val doc = mutableState.value.selectedDocument ?: return
-        val trimmed = text.trim()
-        if (trimmed.isEmpty()) return
-        ttsController.speakSnippet(
-            text = trimmed,
-            passageId = "sel:${UUID.randomUUID()}",
-            documentId = doc.id,
-            documentTitle = doc.title,
-        )
-    }
+    fun speakSelectedText(text: String) = ttsStartController.speakSelectedText(text)
 
     fun previewTtsVoice(sampleText: String? = null) {
         val chosen = sampleText?.trim()?.takeIf { it.length >= 12 }
@@ -2674,22 +2748,31 @@ class EntangleViewModel(
     }
 
     fun setTtsEnginePreference(preference: String) {
-        updateReadingSettings(mutableState.value.readingSettings.copy(ttsEnginePreference = preference))
+        updateReadingSettings(TtsSettingsPolicy.withEnginePreference(mutableState.value.readingSettings, preference))
     }
 
     fun setTtsNarrationProfile(profile: NarrationProfile) {
-        updateReadingSettings(mutableState.value.readingSettings.copy(ttsNarrationProfile = profile.id))
+        updateReadingSettings(TtsSettingsPolicy.withNarrationProfile(mutableState.value.readingSettings, profile))
+    }
+
+    fun setTtsSleepTimerMinutes(minutes: Int) {
+        ttsSleepJob.cancel()
+        if (minutes <= 0) {
+            mutableState.update { it.copy(ttsSleepTimerEndsAtMs = null, ttsSleepTimerMinutes = 0) }
+            return
+        }
+        val delayMs = minutes.toLong() * 60_000L
+        val endsAt = System.currentTimeMillis() + delayMs
+        mutableState.update { it.copy(ttsSleepTimerEndsAtMs = endsAt, ttsSleepTimerMinutes = minutes) }
+        ttsSleepJob.launch {
+            kotlinx.coroutines.delay(delayMs)
+            ttsController.stop()
+            mutableState.update { it.copy(ttsSleepTimerEndsAtMs = null, ttsSleepTimerMinutes = 0) }
+        }
     }
 
     fun toggleTtsNarrationProfile() {
-        val current = NarrationProfile.fromId(mutableState.value.readingSettings.ttsNarrationProfile)
-        val next =
-            if (current == NarrationProfile.NATURAL_READING) {
-                NarrationProfile.AUDIOBOOK_READING
-            } else {
-                NarrationProfile.NATURAL_READING
-            }
-        setTtsNarrationProfile(next)
+        updateReadingSettings(TtsSettingsPolicy.toggledNarrationProfile(mutableState.value.readingSettings))
     }
 
     fun setTtsVoice(
@@ -2697,41 +2780,17 @@ class EntangleViewModel(
         voiceId: String,
     ) {
         val current = mutableState.value.readingSettings
-        val modelState = mutableState.value.ttsModels
-        val engineInstalled = modelState.installedForKind(engineKind, current.ttsAllowKokoroCpuAdvanced) != null
-        val updated =
-            when (engineKind) {
-                SpeechEngineKind.PHONON_31M ->
-                    current.copy(
-                        ttsPhononVoiceId = voiceId,
-                        ttsEnginePreference =
-                            if (engineInstalled) {
-                                SpeechEngineKind.PHONON_31M.id
-                            } else {
-                                current.ttsEnginePreference
-                            },
-                    )
-                SpeechEngineKind.KOKORO_82M ->
-                    current.copy(
-                        ttsKokoroVoiceId = voiceId,
-                        ttsEnginePreference =
-                            if (engineInstalled) {
-                                SpeechEngineKind.KOKORO_82M.id
-                            } else {
-                                current.ttsEnginePreference
-                            },
-                    )
-                SpeechEngineKind.SYSTEM -> current
-            }
-        updateReadingSettings(updated)
+        val engineInstalled =
+            mutableState.value.ttsModels.installedForKind(engineKind, current.ttsAllowKokoroCpuAdvanced) != null
+        updateReadingSettings(TtsSettingsPolicy.withVoice(current, engineKind, voiceId, engineInstalled))
     }
 
     fun setTtsSpeed(speed: Float) {
-        updateReadingSettings(mutableState.value.readingSettings.copy(ttsSpeed = speed.coerceIn(0.65f, 2.0f)))
+        updateReadingSettings(TtsSettingsPolicy.withSpeed(mutableState.value.readingSettings, speed))
     }
 
     fun setAllowKokoroCpuAdvanced(enabled: Boolean) {
-        updateReadingSettings(mutableState.value.readingSettings.copy(ttsAllowKokoroCpuAdvanced = enabled))
+        updateReadingSettings(TtsSettingsPolicy.withKokoroCpuAdvanced(mutableState.value.readingSettings, enabled))
     }
 
     fun downloadTtsModel(variant: TtsModelVariant) {
@@ -2787,11 +2846,14 @@ class EntangleViewModel(
         mutableState.update { it.copy(readingSettings = updated) }
     }
 
-    fun stopTts() = ttsController.stop()
+    fun stopTts() {
+        ttsSleepJob.cancel()
+        mutableState.update { it.copy(ttsSleepTimerEndsAtMs = null, ttsSleepTimerMinutes = 0) }
+        ttsController.stop()
+    }
 
     override fun onCleared() {
-        flushReadingTime()
-        readingHeartbeatJob?.cancel()
+        readingClock.shutdown()
         super.onCleared()
         ttsController.shutdown()
         repository.protectReaderOriginals(emptySet())
@@ -2800,39 +2862,37 @@ class EntangleViewModel(
 
     suspend fun referenceReadingWindow(id: String): List<SourcePassage> = repository.readingWindow(id)
 
-    fun backToReferences() {
-        val panel = mutableState.value.referencePanel ?: return
-        if (panel.reading == null && panel.selectedReferenceId == null) referenceJob?.cancel()
-        val previous = panel.back()
-        mutableState.update { state ->
-            if (previous == null && panel.returnReader != null) {
-                state.copy(referencePanel = null, bottomReader = state.bottomReader ?: panel.returnReader)
-            } else {
-                state.copy(referencePanel = previous)
-            }
-        }
-    }
+    fun backToReferences() = referencePanelController.back()
 
-    fun dismissReferences() {
-        referenceJob?.cancel()
-        mutableState.update { it.copy(referencePanel = null) }
-    }
+    fun dismissReferences() = referencePanelController.dismiss()
 
     fun saveAnnotation(annotation: ReaderAnnotation) {
+        if (isStreamDocumentId(annotation.documentId)) {
+            mutableState.update { it.copy(annotations = it.annotations + annotation) }
+            return
+        }
         viewModelScope.launch {
             handleErrors {
                 repository.saveAnnotation(annotation)
                 loadReaderData(annotation.documentId)
+                val all = repository.allAnnotations()
+                mutableState.update { it.copy(libraryAnnotations = all) }
             }
         }
     }
 
     fun deleteAnnotation(id: String) {
-        val document = mutableState.value.selectedDocument ?: return
+        val documentId = mutableState.value.selectedDocument?.id
+        if (isStreamDocumentId(documentId)) {
+            mutableState.update { it.copy(annotations = it.annotations.filterNot { ann -> ann.id == id }) }
+            return
+        }
         viewModelScope.launch {
             handleErrors {
                 repository.deleteAnnotation(id)
-                loadReaderData(document.id)
+                if (documentId != null) loadReaderData(documentId)
+                val all = repository.allAnnotations()
+                mutableState.update { it.copy(libraryAnnotations = all) }
             }
         }
     }
@@ -2874,7 +2934,7 @@ class EntangleViewModel(
         repository.documentBibliographicReferences(documentId)
 
     fun importTerminology(uri: Uri) {
-        mutableState.update { it.copy(terminologyNotice = "Importing terminology glossary…") }
+        mutableState.update { it.copy(terminologyNotice = notice(R.string.terminology_importing)) }
         viewModelScope.launch {
             handleErrors {
                 val imported = repository.importTerminologyUri(uri)
@@ -2882,7 +2942,7 @@ class EntangleViewModel(
                 mutableState.update {
                     it.copy(
                         terminologyEntryCount = total,
-                        terminologyNotice = "Imported $imported terminology entries ($total total).",
+                        terminologyNotice = notice(R.string.terminology_imported, imported, total),
                         knowledgeRevision = it.knowledgeRevision + 1,
                     )
                 }
@@ -2916,30 +2976,13 @@ class EntangleViewModel(
         }
     }
 
-    fun importSemanticModel(uri: Uri) = semanticAction { repository.importSemanticModel(uri) }
+    fun importSemanticModel(uri: Uri) = semanticIndexController.importModel(uri)
 
-    fun removeSemanticModel() = semanticAction { repository.removeSemanticModel() }
+    fun removeSemanticModel() = semanticIndexController.removeModel()
 
-    fun startSemanticIndex() = semanticAction { repository.startSemanticIndex() }
+    fun startSemanticIndex() = semanticIndexController.startIndex()
 
-    fun pauseSemanticIndex() = semanticAction { repository.pauseSemanticIndex() }
-
-    private fun semanticAction(action: suspend () -> Unit) {
-        if (mutableState.value.semanticModelBusy) return
-        mutableState.update { it.copy(semanticModelBusy = true, semanticActionError = null) }
-        viewModelScope.launch {
-            try {
-                action()
-                refreshSemanticProgress()
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                mutableState.update { it.copy(semanticActionError = error.message ?: "Could not update semantic indexing") }
-            } finally {
-                mutableState.update { it.copy(semanticModelBusy = false) }
-            }
-        }
-    }
+    fun pauseSemanticIndex() = semanticIndexController.pauseIndex()
 
     suspend fun knowledgeEvidence(
         relationshipId: String,
@@ -2968,26 +3011,88 @@ class EntangleViewModel(
         useModel: Boolean,
         documentIds: List<String> = emptyList(),
     ) {
-        if (question.isBlank() || mutableState.value.assistantLoading) return
-        mutableState.update { it.copy(assistantLoading = true, assistantAnswer = null, error = null) }
-        assistantJob =
-            viewModelScope.launch {
-                try {
-                    handleErrors {
-                        val answer = repository.answer(question, useModel, documentIds)
-                        mutableState.update { it.copy(assistantAnswer = answer) }
-                    }
-                } finally {
-                    mutableState.update { it.copy(assistantLoading = false) }
-                }
-            }
+        assistantAnswerController.ask(question, useModel, documentIds)
     }
 
+    fun sendAssistantMessage(
+        question: String,
+        documentId: String? = mutableState.value.selectedDocument?.id,
+        documentIds: List<String> = emptyList(),
+    ) {
+        val trimmed = question.trim()
+        if (trimmed.isEmpty() || mutableState.value.assistantThinking) return
+        mutableState.update {
+            it.copy(assistantMessages = it.assistantMessages + ChatMessage("user", trimmed), assistantThinking = true, error = null)
+        }
+        assistantJob.launch {
+            try {
+                val documents = mutableState.value.documents
+                val scope =
+                    ToolScope(
+                        documentIds = documentIds,
+                        currentDocumentId = documentId,
+                        currentBookTitle = documentId?.let { id -> documents.firstOrNull { it.id == id }?.title },
+                        documentTitles = documentIds.mapNotNull { id -> documents.firstOrNull { it.id == id }?.title },
+                    )
+                val useModel =
+                    mutableState.value.openRouter.enabled &&
+                        mutableState.value.openRouter.hasKey &&
+                        mutableState.value.readingSettings.aiOptInEnabled
+                val loop =
+                    AssistantToolLoop(
+                        model = { messages, tools, allowTools -> openRouterConnector.chatWithTools(messages, tools, allowTools) },
+                        toolbox = libraryToolbox,
+                        parseArguments = JsonToolArguments::parse,
+                        onToolActivity = { tool -> mutableState.update { it.copy(assistantActivity = tool) } },
+                    )
+                val outcome = if (useModel) loop.run(trimmed, scope) else loop.evidenceOnly(trimmed, scope)
+                val answer =
+                    outcome.answer.trim().takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+                        ?: notice(R.string.chat_no_answer)
+                mutableState.update {
+                    it.copy(
+                        assistantMessages = it.assistantMessages + ChatMessage("assistant", answer, citations = outcome.citations),
+                        assistantThinking = false,
+                        assistantActivity = null,
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                mutableState.update {
+                    it.copy(
+                        assistantMessages =
+                            it.assistantMessages +
+                                ChatMessage("assistant", error.message?.takeIf(String::isNotBlank) ?: notice(R.string.chat_error_generic)),
+                        assistantThinking = false,
+                        error = error.message,
+                    )
+                }
+            } finally {
+                mutableState.update { it.copy(assistantThinking = false, assistantActivity = null) }
+            }
+        }
+    }
+
+    /** Opens a cited passage in the reader and runs [onOpened] when navigation can proceed. */
+    fun openCitation(
+        passageId: String,
+        onOpened: () -> Unit,
+    ) {
+        viewModelScope.launch {
+            handleErrors {
+                val passage = repository.readingWindow(passageId).firstOrNull { it.id == passageId } ?: return@handleErrors
+                if (jumpToPassage(passage)) onOpened()
+            }
+        }
+    }
+
+    fun clearAssistantChat() = mutableState.update { it.copy(assistantMessages = emptyList()) }
+
     fun cancelAnswer() {
-        val job = assistantJob ?: return
-        if (!job.isActive) return
+        if (!assistantJob.isActive) return
         viewModelScope.launch(Dispatchers.IO) { cancelLocalGeneration() }
-        job.cancel()
+        assistantJob.cancel()
     }
 
     fun importModel(uri: Uri) {
@@ -3015,193 +3120,18 @@ class EntangleViewModel(
         }
     }
 
-    private fun neighborsFor(
-        documentId: String,
-        pageIndex: Int,
-    ): Map<Int, Bitmap> =
-        buildMap {
-            for (adjacent in listOf(pageIndex - 1, pageIndex + 1)) {
-                slidingPageCache[documentId to adjacent]?.bitmap?.let { put(adjacent, it) }
-            }
-        }
-
-    private fun trimSlidingCache(
-        documentId: String,
-        centerPage: Int,
-    ) {
-        val keepRange = (centerPage - 2)..(centerPage + 4)
-        slidingPageCache.keys.removeAll { (docId, page) -> docId != documentId || page !in keepRange }
-    }
-
     fun retryOriginalPdf() {
         mutableState.value.selectedDocument?.let(::loadPreview)
     }
 
     private fun loadPreview(document: LibraryDocument) {
-        previewJob?.cancel()
-        windowPrefetchJob?.cancel()
-        if (document.mediaType != "application/pdf" && document.mediaType !in setOf("text/plain", "text/markdown")) {
-            mutableState.update { it.copy(preview = null, windowNeighbors = emptyMap(), previewLoading = false) }
-            return
-        }
-        if (document.mediaType == "application/pdf") {
-            val cached = slidingPageCache[document.id to document.pageIndex]
-            if (cached?.bitmap != null) {
-                trimSlidingCache(document.id, document.pageIndex)
-                mutableState.update {
-                    it.copy(
-                        preview = cached,
-                        windowNeighbors = neighborsFor(document.id, document.pageIndex),
-                        previewLoading = false,
-                        error = null,
-                        pdfReaderError = null,
-                    )
-                }
-                schedulePdfBoundsIfReady(document)
-                startSlidingWindowPrefetch(document, cached.pageCount)
-                return
-            }
-        }
-        mutableState.update {
-            it.copy(
-                windowNeighbors = neighborsFor(document.id, document.pageIndex),
-                previewLoading = true,
-                pdfReaderError = null,
-                pdfDownloadingOriginal = false,
-                error = null,
-            )
-        }
-        previewJob =
-            viewModelScope.launch {
-                val pageLoadStartMs = SystemClock.elapsedRealtime()
-                val sourceType = sourceTypeForDocument(document)
-                try {
-                    val preview =
-                        repository.loadCloudPreviewWithFallback(document, document.pageIndex, targetWidth = 1500) {
-                            mutableState.update { state ->
-                                if (state.selectedDocument?.let { it.id == document.id && it.pageIndex == document.pageIndex } == true) {
-                                    state.copy(pdfDownloadingOriginal = true)
-                                } else {
-                                    state
-                                }
-                            }
-                        }
-                    val current = mutableState.value.selectedDocument
-                    if (current?.id == document.id && current.pageIndex == document.pageIndex) {
-                        val elapsedMs = (SystemClock.elapsedRealtime() - pageLoadStartMs).toDouble()
-                        if (document.mediaType == "application/pdf" && preview.bitmap != null) {
-                            slidingPageCache[document.id to document.pageIndex] = preview
-                            trimSlidingCache(document.id, document.pageIndex)
-                        }
-                        EntangleTelemetry.clientOrNull()?.onReaderPageLoaded(
-                            readerRole = "primary",
-                            documentId = document.id,
-                            sourceType = sourceType,
-                            pageIndex = document.pageIndex,
-                            durationMs = elapsedMs,
-                            renderedPdf = preview.bitmap != null,
-                        )
-                        mutableState.update {
-                            it.copy(
-                                preview = preview,
-                                windowNeighbors = neighborsFor(document.id, document.pageIndex),
-                                localPdfCacheBytes = repository.localPdfCacheBytes(),
-                            )
-                        }
-                        schedulePdfBoundsIfReady(current)
-                        startSlidingWindowPrefetch(current, preview.pageCount)
-                    }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    val current = mutableState.value.selectedDocument
-                    if (current?.id == document.id && current.pageIndex == document.pageIndex) {
-                        val elapsedMs = (SystemClock.elapsedRealtime() - pageLoadStartMs).toDouble()
-                        EntangleTelemetry.clientOrNull()?.onReaderPageFailed(
-                            readerRole = "primary",
-                            documentId = document.id,
-                            sourceType = sourceType,
-                            pageIndex = document.pageIndex,
-                            failureCategory = classifyExceptionCategory(error),
-                            durationMs = elapsedMs,
-                            throwable = error,
-                        )
-                        val message = error.localizedMessage ?: "Could not open the original PDF."
-                        mutableState.update {
-                            if (document.mediaType == "application/pdf") {
-                                it.copy(preview = null, pdfReaderError = message)
-                            } else {
-                                it.copy(preview = null, error = message)
-                            }
-                        }
-                    }
-                } finally {
-                    val current = mutableState.value.selectedDocument
-                    if (current?.id == document.id && current.pageIndex == document.pageIndex) {
-                        mutableState.update { it.copy(previewLoading = false, pdfDownloadingOriginal = false) }
-                    }
-                }
-            }
-    }
-
-    private fun startSlidingWindowPrefetch(
-        document: LibraryDocument,
-        pageCount: Int,
-    ) {
-        if (document.mediaType != "application/pdf" || pageCount <= 1) return
-        val canReadRemote = document.isAvailableRemotely && mutableState.value.cloudSettings.remotePdfStreamingEnabled
-        if (!document.cachedLocally && !canReadRemote) return
-        val center = document.pageIndex
-        val direction = primaryPageDirection
-        val candidates =
-            if (document.cachedLocally) {
-                listOf(center + direction, center + 2 * direction, center - direction)
-            } else {
-                listOf(center + direction)
-            }
-        val targets =
-            candidates
-                .filter { it in 0 until pageCount }
-                .filterNot { slidingPageCache[document.id to it]?.bitmap != null }
-        if (targets.isEmpty()) return
-        windowPrefetchJob?.cancel()
-        windowPrefetchJob =
-            viewModelScope.launch {
-                delay(250)
-                for (targetPage in targets) {
-                    val active = mutableState.value.selectedDocument
-                    if (active?.id != document.id || active.pageIndex != center) break
-                    if (slidingPageCache[document.id to targetPage]?.bitmap != null) continue
-                    val prefetched =
-                        try {
-                            repository.loadCloudPreviewWithFallback(
-                                document = active.copy(pageIndex = targetPage),
-                                pageIndex = targetPage,
-                                targetWidth = 1500,
-                                allowDownload = false,
-                            )
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (_: Exception) {
-                            break
-                        }
-                    val stillHere = mutableState.value.selectedDocument
-                    if (stillHere?.id != document.id || stillHere.pageIndex != center) break
-                    if (prefetched.bitmap != null) {
-                        slidingPageCache[document.id to targetPage] = prefetched
-                        trimSlidingCache(document.id, center)
-                        mutableState.update {
-                            it.copy(windowNeighbors = neighborsFor(document.id, center))
-                        }
-                    }
-                }
-            }
+        pagePreviewController.load(document)
     }
 
     fun releasePreview() {
-        previewJob?.cancel()
-        windowPrefetchJob?.cancel()
-        boundsJob?.cancel()
+        pagePreviewController.cancel()
+        pagePreviewController.cancelPrefetch()
+        boundsJob.cancel()
         cachedBoundsKey = null
         slidingPageCache.clear()
         mutableState.update { it.copy(preview = null, windowNeighbors = emptyMap(), previewLoading = false) }
@@ -3251,274 +3181,23 @@ class EntangleViewModel(
         }
     }
 
-    fun checkForAppUpdates(manual: Boolean = true) {
-        if (mutableState.value.appUpdate.checking || mutableState.value.appUpdate.downloading) return
-        appUpdateCheckJob?.cancel()
-        appUpdateCheckJob =
-            viewModelScope.launch {
-                mutableState.update {
-                    it.copy(
-                        appUpdate =
-                            it.appUpdate.copy(
-                                checking = true,
-                                error = if (manual) null else it.appUpdate.error,
-                                statusNotice = if (manual) "Checking for updates…" else it.appUpdate.statusNotice,
-                            ),
-                    )
-                }
-                try {
-                    val includePre = appUpdateManager.includePreReleases()
-                    val release =
-                        appUpdateManager.checkForUpdates(
-                            includePreReleases = includePre,
-                            currentVersionName = BuildConfig.VERSION_NAME,
-                            currentIsDebug = BuildConfig.DEBUG,
-                        )
-                    val readyExisting = release?.let { appUpdateManager.existingVerifiedApk(it) }
-                    mutableState.update {
-                        it.copy(
-                            appUpdate =
-                                it.appUpdate.copy(
-                                    checking = false,
-                                    includePreReleases = includePre,
-                                    availableRelease = release,
-                                    readyApkPath = readyExisting?.file?.absolutePath,
-                                    readyApkVersion = if (readyExisting != null) release.versionName else null,
-                                    verifiedSha256 = readyExisting?.sha256Hex,
-                                    needsInstallPermission =
-                                        readyExisting != null && !appUpdateManager.canInstallPackages(),
-                                    lastCheckedAtMs = appUpdateManager.lastCheckedAtMs(),
-                                    error = null,
-                                    statusNotice =
-                                        when {
-                                            readyExisting != null ->
-                                                "Update v${release?.versionName} is verified and ready to install."
-                                            release != null ->
-                                                "Update v${release.versionName} is available."
-                                            manual ->
-                                                "You are on the latest version (v${BuildConfig.VERSION_NAME})."
-                                            else -> null
-                                        },
-                                ),
-                        )
-                    }
-                } catch (
-                    cancelled: CancellationException,
-                ) {
-                    throw cancelled
-                } catch (
-                    error: Exception,
-                ) {
-                    mutableState.update {
-                        it.copy(
-                            appUpdate =
-                                it.appUpdate.copy(
-                                    checking = false,
-                                    statusNotice = if (manual) null else it.appUpdate.statusNotice,
-                                    error =
-                                        if (manual) {
-                                            error.message ?: "Could not check for updates."
-                                        } else {
-                                            it.appUpdate.error
-                                        },
-                                ),
-                        )
-                    }
-                }
-            }
-    }
+    fun checkForAppUpdates(manual: Boolean = true) = appUpdateChecker.check(manual)
 
-    fun downloadAndPrepareUpdate() {
-        val release = mutableState.value.appUpdate.availableRelease ?: return
-        if (mutableState.value.appUpdate.downloading) return
-        appUpdateDownloadJob?.cancel()
-        appUpdateDownloadJob =
-            viewModelScope.launch {
-                mutableState.update {
-                    it.copy(
-                        appUpdate =
-                            it.appUpdate.copy(
-                                downloading = true,
-                                downloadProgress = 0f,
-                                downloadedBytes = 0L,
-                                totalBytes = release.apkSizeBytes,
-                                error = null,
-                                statusNotice = "Downloading v${release.versionName}…",
-                            ),
-                    )
-                }
-                try {
-                    val verified =
-                        appUpdateManager.downloadAndVerify(release) { downloaded, total ->
-                            val frac =
-                                if (total > 0L) {
-                                    (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-                                } else {
-                                    null
-                                }
-                            mutableState.update {
-                                it.copy(
-                                    appUpdate =
-                                        it.appUpdate.copy(
-                                            downloadProgress = frac,
-                                            downloadedBytes = downloaded,
-                                            totalBytes = total,
-                                        ),
-                                )
-                            }
-                        }
-                    val permitted = appUpdateManager.canInstallPackages()
-                    mutableState.update {
-                        it.copy(
-                            appUpdate =
-                                it.appUpdate.copy(
-                                    downloading = false,
-                                    downloadProgress = 1f,
-                                    readyApkPath = verified.file.absolutePath,
-                                    readyApkVersion = release.versionName,
-                                    verifiedSha256 = verified.sha256Hex,
-                                    needsInstallPermission = !permitted,
-                                    error = null,
-                                    statusNotice =
-                                        if (permitted) {
-                                            "Verified update package. Opening installer…"
-                                        } else {
-                                            "Verified download. Allow app installs from Entangle to finish updating."
-                                        },
-                                ),
-                        )
-                    }
-                    launchInstallIntentForVerified(verified.file)
-                } catch (
-                    cancelled: CancellationException,
-                ) {
-                    mutableState.update {
-                        it.copy(
-                            appUpdate =
-                                it.appUpdate.copy(
-                                    downloading = false,
-                                    downloadProgress = null,
-                                    statusNotice = "Update download canceled.",
-                                ),
-                        )
-                    }
-                    throw cancelled
-                } catch (
-                    error: Exception,
-                ) {
-                    mutableState.update {
-                        it.copy(
-                            appUpdate =
-                                it.appUpdate.copy(
-                                    downloading = false,
-                                    downloadProgress = null,
-                                    statusNotice = null,
-                                    error = error.message ?: "Could not download update.",
-                                ),
-                        )
-                    }
-                }
-            }
-    }
+    fun downloadAndPrepareUpdate() = appUpdateChecker.download()
 
     fun cancelAppUpdateDownload() {
-        appUpdateDownloadJob?.cancel()
-        appUpdateDownloadJob = null
-        mutableState.update {
-            it.copy(
-                appUpdate =
-                    it.appUpdate.copy(
-                        downloading = false,
-                        downloadProgress = null,
-                        statusNotice = "Update download canceled.",
-                    ),
-            )
-        }
+        appUpdateChecker.cancelDownload()
     }
 
     fun requestInstallReadyUpdate() {
-        val path = mutableState.value.appUpdate.readyApkPath ?: return
-        val file = File(path)
-        if (!file.isFile) {
-            mutableState.update {
-                it.copy(
-                    appUpdate =
-                        it.appUpdate.copy(
-                            readyApkPath = null,
-                            readyApkVersion = null,
-                            verifiedSha256 = null,
-                            needsInstallPermission = false,
-                            error = "Cached update APK was removed. Please download again.",
-                        ),
-                )
-            }
-            return
-        }
-        launchInstallIntentForVerified(file)
+        appUpdateChecker.requestInstallReadyUpdate()
     }
 
     private fun onAppUpdateResume() {
-        val current = mutableState.value.appUpdate
-        if (current.needsInstallPermission && current.readyApkPath != null && appUpdateManager.canInstallPackages()) {
-            val file = File(current.readyApkPath)
-            if (file.isFile) {
-                mutableState.update {
-                    it.copy(
-                        appUpdate =
-                            it.appUpdate.copy(
-                                needsInstallPermission = false,
-                                statusNotice = "Install permission granted. Opening installer…",
-                            ),
-                    )
-                }
-                launchInstallIntentForVerified(file)
-                return
-            }
-        }
+        if (appUpdateChecker.resumeInstallPermission()) return
         if (!isRunningUnderInstrumentation() && appUpdateManager.shouldAutoCheck()) {
             checkForAppUpdates(manual = false)
         }
-    }
-
-    private fun launchInstallIntentForVerified(apkFile: File) {
-        val context = getApplication<Application>()
-        if (!appUpdateManager.canInstallPackages()) {
-            mutableState.update {
-                it.copy(
-                    appUpdate =
-                        it.appUpdate.copy(
-                            needsInstallPermission = true,
-                            statusNotice = "Enable 'Allow from this source' in Settings, then return to Entangle.",
-                        ),
-                )
-            }
-            runCatching { context.startActivity(appUpdateManager.buildUnknownSourcesSettingsIntent()) }
-                .onFailure { err ->
-                    mutableState.update {
-                        it.copy(
-                            appUpdate =
-                                it.appUpdate.copy(
-                                    error = err.message ?: "Open Android Settings to allow installs from Entangle.",
-                                ),
-                        )
-                    }
-                }
-            return
-        }
-        mutableState.update {
-            it.copy(appUpdate = it.appUpdate.copy(needsInstallPermission = false, error = null))
-        }
-        runCatching { context.startActivity(appUpdateManager.buildInstallIntent(apkFile)) }
-            .onFailure { err ->
-                mutableState.update {
-                    it.copy(
-                        appUpdate =
-                            it.appUpdate.copy(
-                                error = err.message ?: "Could not launch the Android package installer.",
-                            ),
-                    )
-                }
-            }
     }
 
     private fun isRunningUnderInstrumentation(): Boolean =
@@ -3588,52 +3267,6 @@ class EntangleViewModel(
         mutableState.update { it.copy(readingSettings = updated) }
     }
 
-    fun createCustomDomainProfile(
-        name: String,
-        description: String,
-        categoriesCsv: String,
-        vocabCsv: String,
-    ) {
-        val trimmedName = name.trim()
-        if (trimmedName.isBlank()) return
-        val id = "custom:${trimmedName.lowercase().replace(Regex("[^a-z0-9]+"), "-")}"
-        val categories =
-            categoriesCsv
-                .split(',')
-                .map { it.trim() }
-                .filter { it.isNotBlank() }
-                .map { cat ->
-                    dev.entangle.app.domain.DomainCategoryTemplate(
-                        name = cat,
-                        keywords = cat.lowercase().split(Regex("\\s+")).filter { it.length >= 3 },
-                    )
-                }
-        val vocab =
-            vocabCsv
-                .split(',')
-                .map { it.trim().lowercase().replace(' ', '_') }
-                .filter { it.isNotBlank() }
-        viewModelScope.launch {
-            handleErrors {
-                repository.createDomainProfile(id, trimmedName, description.trim(), categories, vocab)
-                repository.applyDomainProfile(id)
-                val profiles = repository.domainProfiles()
-                val cats = repository.categories()
-                val scopes = repository.knowledgeScopes()
-                val updated = mutableState.value.readingSettings.copy(activeDomainId = id)
-                preferences.save(updated)
-                mutableState.update {
-                    it.copy(
-                        readingSettings = updated,
-                        domainProfiles = profiles,
-                        categories = cats,
-                        knowledgeScopes = scopes,
-                    )
-                }
-            }
-        }
-    }
-
     fun setSearchLens(lens: dev.entangle.app.domain.SearchLens) {
         mutableState.update { it.copy(searchLens = lens) }
         val currentQuery = mutableState.value.multiLensResult?.query
@@ -3642,29 +3275,11 @@ class EntangleViewModel(
         }
     }
 
-    fun setActiveScope(scopeId: String?) {
-        mutableState.update { it.copy(activeScopeId = scopeId) }
-    }
-
     fun searchWithLens(
         query: String,
         lens: dev.entangle.app.domain.SearchLens = mutableState.value.searchLens,
     ) {
-        val trimmed = query.trim()
-        if (trimmed.isBlank()) {
-            mutableState.update { it.copy(multiLensResult = null, multiLensLoading = false) }
-            return
-        }
-        searchJob?.cancel()
-        mutableState.update { it.copy(multiLensLoading = true, searchLens = lens) }
-        searchJob =
-            viewModelScope.launch {
-                handleErrors {
-                    val res = repository.searchWithLens(trimmed, lens, mutableState.value.activeScopeId)
-                    mutableState.update { it.copy(multiLensResult = res) }
-                }
-                mutableState.update { it.copy(multiLensLoading = false) }
-            }
+        searchController.searchWithLens(query, lens, mutableState.value.activeScopeId)
     }
 
     fun reviewAssertion(
@@ -3699,8 +3314,6 @@ class EntangleViewModel(
         }
 
     suspend fun loadBookCoverBitmap(document: LibraryDocument): Bitmap? = repository.loadCoverThumbnail(document)
-
-    fun dismissCloudNotice() = mutableState.update { it.copy(cloudNotice = null) }
 
     fun updateCloudLifecycleOptions(
         cacheBudget: CacheBudgetOption,
@@ -3778,7 +3391,7 @@ class EntangleViewModel(
             }
         val authStartedMs = SystemClock.elapsedRealtime()
         EntangleTelemetry.clientOrNull()?.onDriveAuthAttempted(mode)
-        mutableState.update { it.copy(cloudBusy = true, cloudNotice = "Contacting Google Drive…") }
+        mutableState.update { it.copy(cloudBusy = true, cloudNotice = notice(R.string.cloud_contacting_drive)) }
         viewModelScope.launch {
             try {
                 val result = repository.startDriveAuthorization(pickBooks, switchAccount)
@@ -3800,7 +3413,7 @@ class EntangleViewModel(
                 EntangleTelemetry.clientOrNull()?.onDriveAuthCompleted(
                     outcome = "failed",
                     durationMs = elapsedMs,
-                    failureCategory = classifyExceptionCategory(error),
+                    failureCategory = classifyExceptionFailure(error),
                 )
                 finishDriveAuthorization(error.message ?: "Could not connect to Google Drive.")
             }
@@ -3837,7 +3450,7 @@ class EntangleViewModel(
                 EntangleTelemetry.clientOrNull()?.onDriveAuthCompleted(
                     outcome = "denied_or_failed",
                     durationMs = elapsedMs,
-                    failureCategory = classifyExceptionCategory(error),
+                    failureCategory = classifyExceptionFailure(error),
                 )
                 finishDriveAuthorization(error.message ?: "Google Drive access was denied.")
             }
@@ -3958,6 +3571,11 @@ class EntangleViewModel(
         }
     }
 
+    private fun notice(
+        @androidx.annotation.StringRes id: Int,
+        vararg args: Any,
+    ): String = getApplication<Application>().getString(id, *args)
+
     private suspend fun handleErrors(block: suspend () -> Unit) {
         try {
             block()
@@ -3973,24 +3591,11 @@ class EntangleViewModel(
             EntangleTelemetry.clientOrNull()?.recordError(
                 category = "viewmodel",
                 throwable = error,
-                attributes = mapOf("failure_category" to classifyExceptionCategory(error)),
+                attributes = mapOf("failure_category" to classifyExceptionFailure(error)),
             )
             mutableState.update { it.copy(error = msg) }
         }
     }
 
-    private fun classifyExceptionCategory(error: Throwable): String {
-        val msg = error.message?.lowercase().orEmpty()
-        return when {
-            error is java.net.SocketTimeoutException || msg.contains("timeout") -> "timeout"
-            error is java.io.IOException || msg.contains("network") || msg.contains("connect") -> "io_or_network"
-            error is SecurityException || msg.contains("auth") || msg.contains("token") -> "auth_or_permission"
-            msg.contains("sqlite") || msg.contains("database") -> "database"
-            msg.contains("pdf") -> "pdf_render"
-            else ->
-                error.javaClass.simpleName
-                    .lowercase()
-                    .ifBlank { "unknown" }
-        }
-    }
+    private fun classifyExceptionFailure(error: Throwable): String = ErrorClassification.category(error)
 }

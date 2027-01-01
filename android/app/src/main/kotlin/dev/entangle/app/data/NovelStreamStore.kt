@@ -1,6 +1,7 @@
 package dev.entangle.app.data
 
 import android.content.Context
+import androidx.core.content.edit
 
 /** Persists streaming-reader position, read chapters, and bookmarks per web novel, independent of the library DB. */
 class NovelStreamStore(
@@ -32,13 +33,12 @@ class NovelStreamStore(
     ) {
         val readIds = readChapterIds(key).toMutableSet()
         if (chapterId.isNotBlank()) readIds += chapterId
-        preferences
-            .edit()
-            .putInt("idx:$key", chapterIndex)
-            .putString("ch:$key", chapterId)
-            .putInt("scroll:$key", scrollY)
-            .putStringSet("read:$key", readIds)
-            .apply()
+        preferences.edit {
+            putInt("idx:$key", chapterIndex)
+            putString("ch:$key", chapterId)
+            putInt("scroll:$key", scrollY)
+            putStringSet("read:$key", readIds)
+        }
     }
 
     fun readChapterIds(key: String): Set<String> = preferences.getStringSet("read:$key", emptySet())?.toSet() ?: emptySet()
@@ -50,7 +50,7 @@ class NovelStreamStore(
     ) {
         val updated = readChapterIds(key).toMutableSet()
         if (read) updated.addAll(chapterIds) else updated.removeAll(chapterIds.toSet())
-        preferences.edit().putStringSet("read:$key", updated).apply()
+        preferences.edit { putStringSet("read:$key", updated) }
     }
 
     fun isBookmarked(key: String): Boolean = preferences.getBoolean("bm:$key", false)
@@ -59,17 +59,16 @@ class NovelStreamStore(
         key: String,
         bookmarked: Boolean,
     ) {
-        preferences.edit().putBoolean("bm:$key", bookmarked).apply()
+        preferences.edit { putBoolean("bm:$key", bookmarked) }
     }
 
     fun clear(key: String) {
-        preferences
-            .edit()
-            .remove("idx:$key")
-            .remove("ch:$key")
-            .remove("scroll:$key")
-            .remove("read:$key")
-            .remove("bm:$key")
-            .apply()
+        preferences.edit {
+            remove("idx:$key")
+            remove("ch:$key")
+            remove("scroll:$key")
+            remove("read:$key")
+            remove("bm:$key")
+        }
     }
 }

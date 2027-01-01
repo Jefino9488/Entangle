@@ -8,8 +8,18 @@ import org.junit.Test
 
 class ProviderDetailsParseTest {
     @Test
-    fun zlibIsFirstAndDefaultCatalogueProvider() {
-        assertEquals(ArchiveCatalogue.ZLibrary, ArchiveCatalogue.entries.first())
+    fun internetArchiveIsFirstAndDefaultCatalogueProvider() {
+        assertEquals(ArchiveCatalogue.InternetArchive, ArchiveCatalogue.entries.first())
+        assertEquals(
+            listOf(
+                ArchiveCatalogue.InternetArchive,
+                ArchiveCatalogue.OpenLibrary,
+                ArchiveCatalogue.Gutenberg,
+                ArchiveCatalogue.Arxiv,
+                ArchiveCatalogue.ZLibrary,
+            ),
+            ArchiveCatalogue.entries,
+        )
     }
 
     @Test
