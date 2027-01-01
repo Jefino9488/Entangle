@@ -100,13 +100,17 @@ internal fun OpenRouterSettingsSection(
         OutlinedTextField(
             keyInput,
             { keyInput = it },
-            label = { Text(if (configuration.hasKey) "Replace API key" else "Your API key") },
+            label = { Text(if (configuration.hasKey) "Replace personal key" else "Your personal access key") },
             visualTransformation = PasswordVisualTransformation(),
             singleLine = true,
             modifier = Modifier.fillMaxWidth().testTag("openRouterApiKey"),
             supportingText = {
                 Text(
-                    if (configuration.hasKey) "A key is saved on this device." else "Enter your key. No key is supplied by the app.",
+                    if (configuration.hasKey) {
+                        "An access key is saved on this device."
+                    } else {
+                        "Enter your own key. Nothing is shared until you ask."
+                    },
                 )
             },
         )
@@ -152,13 +156,13 @@ internal fun OpenRouterSettingsSection(
                 Text(stringResource(R.string.openrouter_choose_model_action))
             }
         }
-        Text(selected?.name ?: configuration.modelId.ifBlank { "No model selected" }, style = MaterialTheme.typography.titleSmall)
+        Text(selected?.name ?: configuration.modelId.ifBlank { "No helper selected" }, style = MaterialTheme.typography.titleSmall)
         selected?.let { Text(OpenRouterProtocol.priceLabel(it), style = MaterialTheme.typography.bodySmall) }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(stringResource(R.string.openrouter_review_connections), style = MaterialTheme.typography.titleSmall)
                 Text(
-                    "On double-tap, send these passages and nearby citation excerpts to OpenRouter.",
+                    "When you double-tap a passage, summarize why related passages connect.",
                     style = MaterialTheme.typography.bodySmall,
                 )
             }

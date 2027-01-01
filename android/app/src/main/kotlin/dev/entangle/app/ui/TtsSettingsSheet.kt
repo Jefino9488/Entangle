@@ -78,6 +78,9 @@ internal fun EntangleTtsSettingsSheetHost(
         onPreviewVoice = { viewModel.previewTtsVoice() },
         onPreviewSample = { sample -> viewModel.previewTtsVoice(sample) },
         onStopPreview = viewModel::stopTts,
+        sleepTimerEndsAtMs = state.ttsSleepTimerEndsAtMs,
+        sleepTimerMinutes = state.ttsSleepTimerMinutes,
+        onSetSleepTimerMinutes = viewModel::setTtsSleepTimerMinutes,
         onDismiss = onDismiss,
     )
 }
@@ -101,6 +104,9 @@ internal fun TtsSettingsSheet(
     onPreviewVoice: () -> Unit,
     onPreviewSample: ((String) -> Unit)? = null,
     onStopPreview: () -> Unit = {},
+    sleepTimerEndsAtMs: Long? = null,
+    sleepTimerMinutes: Int = 0,
+    onSetSleepTimerMinutes: ((Int) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val activeProfile = NarrationProfile.fromId(settings.ttsNarrationProfile)
@@ -180,6 +186,48 @@ internal fun TtsSettingsSheet(
                 steps = 4,
             )
 
+            if (onSetSleepTimerMinutes != null) {
+                val remainingMinutes =
+                    sleepTimerEndsAtMs?.let { ends ->
+                        val remainingMs = ends - System.currentTimeMillis()
+                        if (remainingMs > 0L) ((remainingMs + 59_999L) / 60_000L).toInt() else null
+                    }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        stringResource(R.string.tts_sleep_timer),
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (remainingMinutes != null) {
+                        Text(
+                            stringResource(R.string.tts_sleep_remaining, remainingMinutes),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val sleepOptions =
+                        listOf(0, 15, 30, 45, 60).map { minutes ->
+                            minutes to
+                                if (minutes == 0) {
+                                    stringResource(R.string.tts_sleep_off)
+                                } else {
+                                    stringResource(R.string.tts_sleep_minutes, minutes)
+                                }
+                        }
+                    sleepOptions.forEach { (mins, label) ->
+                        val selected = sleepTimerMinutes == mins
+                        EntangleExpressiveFilterPill(
+                            selected = selected,
+                            label = label,
+                            onClick = { onSetSleepTimerMinutes(mins) },
+                            modifier = Modifier.testTag("sleepTimer-$mins"),
+                        )
+                    }
+                }
+            }
+
             HorizontalDivider()
 
             Text(stringResource(R.string.tts_voice_pack), style = MaterialTheme.typography.titleSmall)
@@ -193,9 +241,9 @@ internal fun TtsSettingsSheet(
                 selected = { it == activeTab },
                 label = { kind ->
                     when (kind) {
-                        SpeechEngineKind.PHONON_31M -> if (phononInstalled != null) "Phonon" else "Phonon*"
-                        SpeechEngineKind.KOKORO_82M -> if (activeKokoroInstalled != null) "Kokoro" else "Kokoro*"
-                        SpeechEngineKind.SYSTEM -> "System"
+                        SpeechEngineKind.PHONON_31M -> if (phononInstalled != null) "Everyday" else "Everyday*"
+                        SpeechEngineKind.KOKORO_82M -> if (activeKokoroInstalled != null) "Studio" else "Studio*"
+                        SpeechEngineKind.SYSTEM -> "Device"
                     }
                 },
                 itemTag = { "ttsTab-${it.id}" },
@@ -266,9 +314,9 @@ internal fun TtsSettingsSheet(
                     val gpuProbeNote =
                         modelState.gpuProbe?.let { probe ->
                             if (probe.supported) {
-                                "Hardware acceleration ready."
+                                "Enhanced voice playback ready."
                             } else {
-                                "Hardware acceleration isn't supported here — use Phonon or enable CPU mode below."
+                                "Your device works best with Everyday voices, or try Compatibility mode below."
                             }
                         }
                     TtsPackCard(
@@ -321,7 +369,7 @@ internal fun TtsSettingsSheet(
                         }
                     } else {
                         Text(
-                            "Download Kokoro above to browse and preview its US and UK voices.",
+                            "Download Studio voices above to browse and preview US and UK voices.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -334,7 +382,7 @@ internal fun TtsSettingsSheet(
                         Column(Modifier.weight(1f)) {
                             Text(stringResource(R.string.tts_cpu_compat), style = MaterialTheme.typography.titleSmall)
                             Text(
-                                "Uses more memory and may play slower on devices without hardware acceleration.",
+                                "Uses more memory and may respond slower on some phones.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

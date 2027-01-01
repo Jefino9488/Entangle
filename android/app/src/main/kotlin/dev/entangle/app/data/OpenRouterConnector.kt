@@ -99,15 +99,15 @@ class OpenRouterHttpTransport : OpenRouterTransport {
                                         if (apiKey !=
                                             null
                                         ) {
-                                            "Check your OpenRouter key in Settings."
+                                            "Check your personal access key in Settings."
                                         } else {
-                                            "OpenRouter catalog access denied."
+                                            "AI helper access was denied."
                                         }
-                                    402 -> "Check your OpenRouter credit or choose a free model."
+                                    402 -> "Check your account credit or choose a free helper."
                                     404 -> "This model has no available route. Choose another in Settings."
-                                    429 -> "OpenRouter is rate limited. Try again shortly."
+                                    429 -> "The AI helper is busy. Try again shortly."
                                     400 -> "The model rejected this review. Choose another in Settings."
-                                    else -> "OpenRouter returned HTTP $status."
+                                    else -> "The AI helper returned HTTP $status."
                                 },
                             )
                         }
@@ -118,7 +118,9 @@ class OpenRouterHttpTransport : OpenRouterTransport {
                                 while (continuation.isActive) {
                                     val count = input.read(buffer)
                                     if (count < 0) break
-                                    require(output.size() + count <= MAX_RESPONSE_BYTES) { "OpenRouter response exceeded its size limit." }
+                                    require(
+                                        output.size() + count <= MAX_RESPONSE_BYTES,
+                                    ) { "The AI helper response exceeded its size limit." }
                                     output.write(buffer, 0, count)
                                 }
                                 output.toByteArray()
@@ -265,7 +267,7 @@ class OpenRouterConnector(
         candidates: List<ContextualReference>,
     ): ReviewResult {
         val settings = preferences.settings()
-        require(settings.enabled) { "OpenRouter review is disabled." }
+        require(settings.enabled) { "Related-passage explanations are disabled." }
         val key = withContext(Dispatchers.IO) { preferences.key() } ?: error("Add your API key in Settings first.")
         val model =
             preferences.models().find { it.id == settings.modelId }
@@ -304,7 +306,7 @@ class OpenRouterConnector(
             } catch (_: java.net.SocketTimeoutException) {
                 throw ReviewRequestException("AI review timed out.")
             } catch (_: java.io.IOException) {
-                throw ReviewRequestException("Could not reach OpenRouter.")
+                throw ReviewRequestException("Could not reach the AI helper.")
             }
         val content: String
         val validated: List<ContextualReference>

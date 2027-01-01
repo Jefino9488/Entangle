@@ -73,11 +73,11 @@ internal fun ReaderRelationshipDialog(
         ) {
             Text(stringResource(R.string.relationship_save_title), style = MaterialTheme.typography.titleLarge)
             Text(stringResource(R.string.relationship_hint))
-            RelationshipPicker(source?.label ?: "Choose source concept", concepts.filter { it.id != targetId }, { it.label }) {
+            RelationshipPicker(source?.label ?: "Choose first idea", concepts.filter { it.id != targetId }, { it.label }) {
                 sourceId = it.id
             }
-            RelationshipPicker(relation?.label ?: "Choose relationship", KnowledgeRelation.entries, { it.label }) { type = it }
-            RelationshipPicker(target?.label ?: "Choose target concept", concepts.filter { it.id != sourceId }, { it.label }) {
+            RelationshipPicker(relation?.label ?: "Choose link type", KnowledgeRelation.entries, { it.label }) { type = it }
+            RelationshipPicker(target?.label ?: "Choose second idea", concepts.filter { it.id != sourceId }, { it.label }) {
                 targetId = it.id
             }
             TextButton(onClick = { quote = passage.text }, enabled = !saving) { Text(stringResource(R.string.relationship_quote_passage)) }
@@ -124,7 +124,7 @@ internal fun ReaderRelationshipDialog(
                     },
                     enabled = !saving && source != null && target != null && relation != null && quoteValid && interpretation.isNotBlank(),
                     modifier = Modifier.testTag("saveRelationship"),
-                ) { Text(if (saving) "Saving…" else "Save relationship") }
+                ) { Text(if (saving) "Saving…" else "Save link") }
             }
         }
     }

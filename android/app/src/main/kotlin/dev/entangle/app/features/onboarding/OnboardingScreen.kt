@@ -35,7 +35,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import dev.entangle.app.R
 import dev.entangle.app.core.AppState
-import dev.entangle.app.data.UserProfileStatsStore
 import dev.entangle.app.domain.ReadingSettings
 import dev.entangle.app.ui.DriveConnectionDetails
 import dev.entangle.app.ui.DriveHeading
@@ -58,7 +57,10 @@ internal fun OnboardingScreen(
     var dailyGoalMinutes by rememberSaveable(state.userProfile.dailyGoalMinutes) {
         mutableIntStateOf(state.userProfile.dailyGoalMinutes.coerceIn(15, 120))
     }
-    BackHandler(enabled = step > 0) { step-- }
+    val driveAvailable = state.cloudSettings.googleDriveConfigured
+    BackHandler(enabled = step > 0) {
+        step = if (step == 2 && !driveAvailable) 0 else step - 1
+    }
     Scaffold { padding ->
         Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
             LazyColumn(
@@ -70,7 +72,6 @@ internal fun OnboardingScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 if (step == 0) {
-                    val previewProfileId = UserProfileStatsStore.generateProfileId(profileName, state.userProfile.installId)
                     item { Text(stringResource(R.string.onboarding_welcome_title), style = MaterialTheme.typography.headlineMedium) }
                     item { Text(stringResource(R.string.onboarding_welcome_body)) }
                     item {
@@ -88,12 +89,6 @@ internal fun OnboardingScreen(
                                     placeholder = { Text(stringResource(R.string.onboarding_profile_name_hint)) },
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth().testTag("onboardingProfileNameInput"),
-                                )
-                                Text(
-                                    stringResource(R.string.onboarding_profile_id, previewProfileId),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.testTag("onboardingProfileIdPreview"),
                                 )
                                 Text(
                                     stringResource(R.string.onboarding_profile_id_explanation),
@@ -122,7 +117,7 @@ internal fun OnboardingScreen(
                         Button(
                             onClick = {
                                 onSaveProfile(profileName, dailyGoalMinutes)
-                                step = 1
+                                step = if (driveAvailable) 1 else 2
                             },
                             shapes = ButtonDefaults.shapes(),
                             modifier = Modifier.testTag("onboardingNext"),
@@ -182,15 +177,17 @@ internal fun OnboardingScreen(
                             Text(stringResource(R.string.onboarding_import_device))
                         }
                     }
-                    item {
-                        @OptIn(ExperimentalMaterial3ExpressiveApi::class)
-                        OutlinedButton(
-                            onClick = onSelectDriveBooks,
-                            shapes = ButtonDefaults.shapes(),
-                            enabled = !state.cloudBusy,
-                            modifier = Modifier.testTag("pickDriveBooks"),
-                        ) {
-                            Text(stringResource(R.string.onboarding_select_drive_books))
+                    if (driveAvailable) {
+                        item {
+                            @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+                            OutlinedButton(
+                                onClick = onSelectDriveBooks,
+                                shapes = ButtonDefaults.shapes(),
+                                enabled = !state.cloudBusy,
+                                modifier = Modifier.testTag("pickDriveBooks"),
+                            ) {
+                                Text(stringResource(R.string.onboarding_select_drive_books))
+                            }
                         }
                     }
                     item {
@@ -219,7 +216,11 @@ internal fun OnboardingScreen(
                     }
                 }
                 if (step > 0) {
-                    item { TextButton(onClick = { step-- }) { Text(stringResource(R.string.onboarding_back)) } }
+                    item {
+                        TextButton(onClick = {
+                            step = if (step == 2 && !driveAvailable) 0 else step - 1
+                        }) { Text(stringResource(R.string.onboarding_back)) }
+                    }
                 }
                 item {
                     if (state.cloudBusy || state.importing) LinearProgressIndicator(Modifier.fillMaxWidth())

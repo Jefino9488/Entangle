@@ -31,6 +31,21 @@ object DocumentFormats {
 
     fun mediaTypeFor(name: String): String? = typesByExtension[name.substringAfterLast('.', "").lowercase()]
 
+    fun friendlyLabel(mediaType: String): String =
+        when (mediaType.lowercase()) {
+            "application/pdf" -> "PDF"
+            "application/epub+zip", "application/x-epub" -> "Book"
+            "application/vnd.comicbook+zip", "application/x-cbz" -> "Comic"
+            "application/x-fictionbook+xml" -> "Book"
+            "text/plain" -> "Text"
+            "text/markdown" -> "Note"
+            "text/html", "application/xhtml+xml" -> "Article"
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "Document"
+            else -> "Book"
+        }
+
+    fun isComic(mediaType: String): Boolean = mediaType.lowercase() in setOf("application/vnd.comicbook+zip", "application/x-cbz")
+
     fun extensionPattern(): Regex {
         val alternatives = supportedExtensions.sortedByDescending(String::length).joinToString("|")
         return Regex("\\.(?:$alternatives)$", RegexOption.IGNORE_CASE)

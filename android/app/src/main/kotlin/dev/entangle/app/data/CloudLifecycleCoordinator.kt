@@ -189,7 +189,7 @@ internal class CloudLifecycleCoordinator(
                     skipIndexing = false,
                 )
             } else {
-                check(pending.contentHash == hash) { "Staged edition changed before indexing." }
+                check(pending.contentHash == hash) { "The downloaded book changed before preparation." }
                 engine.setDocumentCached(id, dest.absolutePath, true, dest.length().toULong())
             }
         } catch (error: Exception) {

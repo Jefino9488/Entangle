@@ -59,6 +59,23 @@ pub struct DocumentRecord {
     pub file_size_bytes: u64,
     pub cached_locally: bool,
     pub last_accessed_at: Option<String>,
+    pub reading_status: String,
+    pub total_pages: u32,
+    pub rating: Option<u32>,
+    pub author: Option<String>,
+    pub series_name: Option<String>,
+    pub series_index: Option<f64>,
+    pub description: Option<String>,
+    pub progress_fraction: Option<f64>,
+    pub finished_at: Option<String>,
+}
+
+#[derive(uniffi::Record)]
+pub struct PdfDocumentMetadataRecord {
+    pub title: Option<String>,
+    pub author: Option<String>,
+    pub subject: Option<String>,
+    pub keywords: Option<String>,
 }
 
 #[derive(uniffi::Record)]
@@ -429,6 +446,25 @@ pub struct AnnotationRecord {
     pub color: String,
     pub created_at: String,
 }
+#[derive(uniffi::Record)]
+pub struct LibraryAnnotationRecord {
+    pub annotation: AnnotationRecord,
+    pub document_title: String,
+    pub author: Option<String>,
+    pub media_type: String,
+}
+#[derive(uniffi::Record)]
+pub struct DocumentDetailsUpdateRecord {
+    pub title: Option<String>,
+    pub author: Option<String>,
+    pub series_name: Option<String>,
+    pub series_index: Option<f64>,
+    pub clear_series_index: bool,
+    pub description: Option<String>,
+    pub reading_status: Option<String>,
+    pub rating: Option<u32>,
+    pub clear_rating: bool,
+}
 #[derive(Debug, uniffi::Record)]
 pub struct EvidenceRecord {
     pub id: i64,
@@ -560,6 +596,15 @@ impl From<core::Document> for DocumentRecord {
             file_size_bytes: d.file_size_bytes,
             cached_locally: d.cached_locally,
             last_accessed_at: d.last_accessed_at,
+            reading_status: d.reading_status,
+            total_pages: d.total_pages,
+            rating: d.rating,
+            author: d.author,
+            series_name: d.series_name,
+            series_index: d.series_index,
+            description: d.description,
+            progress_fraction: d.progress_fraction,
+            finished_at: d.finished_at,
         }
     }
 }
@@ -1285,6 +1330,19 @@ impl Engine {
         Ok(self.lock()?.find_document(&document_id)?.map(Into::into))
     }
 
+    pub fn pdf_document_metadata(
+        &self,
+        document_id: String,
+    ) -> Result<PdfDocumentMetadataRecord, EngineError> {
+        let metadata = self.lock()?.pdf_document_metadata(&document_id)?;
+        Ok(PdfDocumentMetadataRecord {
+            title: metadata.title,
+            author: metadata.author,
+            subject: metadata.subject,
+            keywords: metadata.keywords,
+        })
+    }
+
     pub fn indexed_pdf_page_count(&self, document_id: String) -> Result<u32, EngineError> {
         Ok(self.lock()?.indexed_pdf_page_count(&document_id)?)
     }
@@ -1336,8 +1394,45 @@ impl Engine {
             .lock()?
             .set_catalog_category(&document_id, category_id.as_deref())?)
     }
+    pub fn set_catalog_author(
+        &self,
+        document_id: String,
+        author: String,
+    ) -> Result<bool, EngineError> {
+        Ok(self.lock()?.set_catalog_author(&document_id, &author)?)
+    }
     pub fn mark_opened(&self, document_id: String) -> Result<(), EngineError> {
         self.lock()?.mark_opened(&document_id)?;
+        Ok(())
+    }
+    pub fn set_document_progress_fraction(
+        &self,
+        document_id: String,
+        progress_fraction: f64,
+    ) -> Result<(), EngineError> {
+        self.lock()?
+            .set_document_progress_fraction(&document_id, progress_fraction)?;
+        Ok(())
+    }
+    pub fn update_document_details(
+        &self,
+        document_id: String,
+        update: DocumentDetailsUpdateRecord,
+    ) -> Result<(), EngineError> {
+        self.lock()?.update_document_details(
+            &document_id,
+            &core::DocumentDetailsUpdate {
+                title: update.title,
+                author: update.author,
+                series_name: update.series_name,
+                series_index: update.series_index,
+                clear_series_index: update.clear_series_index,
+                description: update.description,
+                reading_status: update.reading_status,
+                rating: update.rating,
+                clear_rating: update.clear_rating,
+            },
+        )?;
         Ok(())
     }
     pub fn passage_links(
@@ -1762,6 +1857,19 @@ impl Engine {
             .map(Into::into)
             .collect())
     }
+    pub fn all_annotations(&self) -> Result<Vec<LibraryAnnotationRecord>, EngineError> {
+        Ok(self
+            .lock()?
+            .all_annotations()?
+            .into_iter()
+            .map(|item| LibraryAnnotationRecord {
+                annotation: item.annotation.into(),
+                document_title: item.document_title,
+                author: item.author,
+                media_type: item.media_type,
+            })
+            .collect())
+    }
     pub fn save_annotation(&self, annotation: AnnotationRecord) -> Result<(), EngineError> {
         self.lock()?.save_annotation(&annotation.into())?;
         Ok(())
@@ -2128,7 +2236,7 @@ mod tests {
         .unwrap();
 
         let engine = Engine::open(db.to_string_lossy().into_owned()).unwrap();
-        assert_eq!(engine.status().unwrap().schema_version, 18);
+        assert_eq!(engine.status().unwrap().schema_version, 20);
 
         engine
             .register_document(

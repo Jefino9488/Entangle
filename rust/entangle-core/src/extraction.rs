@@ -10,6 +10,28 @@ use std::io::{BufRead, BufReader, Read};
 
 const CHUNK_CHARACTERS: usize = 1600;
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PdfDocumentMetadata {
+    pub title: Option<String>,
+    pub author: Option<String>,
+    pub subject: Option<String>,
+    pub keywords: Option<String>,
+}
+
+/// Reads only the PDF Info dictionary, without copying the whole file into heap memory.
+pub fn pdf_document_metadata(path: &str) -> Result<PdfDocumentMetadata, CoreError> {
+    let file = File::open(path)?;
+    // SAFETY: imported library documents are immutable while Auto-sort reads them.
+    let mapped = unsafe { memmap2::Mmap::map(&file)? };
+    let metadata = lopdf::Document::load_metadata_mem(&mapped).map_err(processing)?;
+    Ok(PdfDocumentMetadata {
+        title: metadata.title,
+        author: metadata.author,
+        subject: metadata.subject,
+        keywords: metadata.keywords,
+    })
+}
+
 #[derive(Debug)]
 pub(crate) struct ExtractedPassage {
     pub text: String,

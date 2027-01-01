@@ -2,10 +2,17 @@ package dev.entangle.app.data
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.w3c.dom.Element
+import org.w3c.dom.Node
+import org.xml.sax.InputSource
 import java.io.File
+import java.io.StringReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.text.Normalizer
+import javax.xml.XMLConstants
+import javax.xml.parsers.DocumentBuilderFactory
 
 internal data class CatalogLookupResult(
     val author: String? = null,
@@ -68,9 +75,17 @@ internal object BookCatalogClient {
         discoverHint: DiscoverCatalogHint? = null,
         onlineLookupEnabled: Boolean = true,
         fetcher: (String) -> String? = ::httpGetText,
+        extractPdfMetadata: (suspend (File) -> ExtractedBookMetadata?)? = null,
+        indexedText: String? = null,
     ): CatalogLookupResult? =
         withContext(Dispatchers.IO) {
-            val extracted = BookMetadataExtractor.extractFromFile(localFile, mediaType, title)
+            val extracted =
+                if (mediaType == "application/pdf" && extractPdfMetadata != null) {
+                    extractPdfMetadata(localFile ?: File("")) ?: BookMetadataExtractor.extractFromFile(localFile, mediaType, title)
+                } else {
+                    BookMetadataExtractor.extractFromFile(localFile, mediaType, title)
+                }
+            val pageHint = parseCatalogPageHint(indexedText.orEmpty())
             val authors =
                 buildList {
                     discoverHint
@@ -78,10 +93,34 @@ internal object BookCatalogClient {
                         ?.trim()
                         ?.takeIf { it.isNotBlank() }
                         ?.let(::add)
-                    extracted.authors.forEach { if (it !in this) add(it) }
-                }
-            val isbn = discoverHint?.isbn?.let(BookMetadataExtractor::normalizeIsbn) ?: extracted.isbn
-            val searchTitle = extracted.title.ifBlank { BookMetadataExtractor.cleanSearchTitle(title) }
+                    extracted.authors.filter(::isCatalogAuthor).forEach { if (it !in this) add(it) }
+                    BookMetadataExtractor
+                        .authorHintsFromTitle(title)
+                        .filter(::isCatalogAuthor)
+                        .forEach { if (it !in this) add(it) }
+                    pageHint
+                        ?.authors
+                        .orEmpty()
+                        .filter(::isCatalogAuthor)
+                        .forEach { if (it !in this) add(it) }
+                }.map(String::trim)
+                    .filter { it.isNotBlank() }
+                    .distinctBy { it.lowercase() }
+            val isbn =
+                discoverHint?.isbn?.let(BookMetadataExtractor::normalizeIsbn)
+                    ?: extracted.isbn
+                    ?: BookMetadataExtractor.normalizeIsbn("${title}\n${indexedText.orEmpty()}")
+            val fileTitle = BookMetadataExtractor.cleanSearchTitle(title)
+            val extractedTitle =
+                extracted.title
+                    .takeIf { it.isNotBlank() && !looksLikeToolMetadata(it) }
+                    ?.let(BookMetadataExtractor::cleanSearchTitle)
+            val expectedTitles =
+                listOfNotNull(extractedTitle, fileTitle, pageHint?.title)
+                    .map(String::trim)
+                    .filter { it.isNotBlank() && !looksLikeToolMetadata(it) }
+                    .distinctBy(::normalizeIdentityText)
+            val searchTitle = expectedTitles.firstOrNull().orEmpty()
 
             val localHintSubjects =
                 buildList {
@@ -91,7 +130,7 @@ internal object BookCatalogClient {
                         ?.takeIf { it.isNotBlank() }
                         ?.let(::add)
                     discoverHint?.subjects?.forEach(::add)
-                    extracted.subjects.forEach(::add)
+                    extracted.subjects.filterNot(::isToolMetadataSubject).forEach(::add)
                 }
             val cleanedLocal = cleanCatalogSubjects(localHintSubjects)
             val localPrimary = pickPrimaryShelfCategory(localHintSubjects)
@@ -101,7 +140,7 @@ internal object BookCatalogClient {
                     primaryCategory = localPrimary,
                     subjects = cleanedLocal,
                     isbn = isbn,
-                    source = if (discoverHint != null) "discover" else "epub_opf",
+                    source = if (discoverHint != null) "discover" else "embedded_metadata",
                 )
             }
 
@@ -119,41 +158,27 @@ internal object BookCatalogClient {
                 }
             }
 
-            lookupGoogleBooks(searchTitle, authors, isbn, fetcher)?.let { gb ->
-                if (gb.primaryCategory != null) {
-                    return@withContext gb.copy(
-                        author = gb.author ?: authors.firstOrNull(),
-                        isbn = gb.isbn ?: isbn,
-                    )
-                }
-            }
+            if (expectedTitles.isEmpty()) return@withContext null
 
-            lookupOpenLibrary(searchTitle, authors, isbn, fetcher)?.let { ol ->
-                if (ol.primaryCategory != null) {
-                    return@withContext ol.copy(
-                        author = ol.author ?: authors.firstOrNull(),
-                        isbn = ol.isbn ?: isbn,
+            var verifiedWithoutCategory: CatalogLookupResult? = null
+            val lookups: List<() -> CatalogLookupResult?> =
+                listOf(
+                    { lookupGoogleBooks(expectedTitles, authors, isbn, indexedText, fetcher) },
+                    { lookupOpenLibrary(expectedTitles, authors, isbn, indexedText, fetcher) },
+                    { lookupGoogleBooksFeed(expectedTitles, authors, isbn, indexedText, fetcher) },
+                    { lookupAppleBooks(expectedTitles, authors, isbn, indexedText, fetcher) },
+                )
+            for (lookup in lookups) {
+                val result = lookup() ?: continue
+                val normalized =
+                    result.copy(
+                        author = result.author ?: authors.firstOrNull(),
+                        isbn = result.isbn ?: isbn,
                     )
-                }
+                if (normalized.primaryCategory != null) return@withContext normalized
+                if (verifiedWithoutCategory == null) verifiedWithoutCategory = normalized
             }
-
-            lookupAppleBooks(searchTitle, authors, isbn, fetcher)?.let { ab ->
-                if (ab.primaryCategory != null || ab.author != null) {
-                    return@withContext ab.copy(
-                        author = ab.author ?: authors.firstOrNull(),
-                        isbn = ab.isbn ?: isbn,
-                    )
-                }
-            }
-
-            lookupOpenLibrary(searchTitle, authors, isbn, fetcher)?.let { ol ->
-                if (ol.author != null || ol.isbn != null) {
-                    return@withContext ol.copy(
-                        author = ol.author ?: authors.firstOrNull(),
-                        isbn = ol.isbn ?: isbn,
-                    )
-                }
-            }
+            if (verifiedWithoutCategory != null) return@withContext verifiedWithoutCategory
 
             if (authors.isNotEmpty() || isbn != null) {
                 CatalogLookupResult(
@@ -169,49 +194,54 @@ internal object BookCatalogClient {
         }
 
     internal fun lookupGoogleBooks(
-        title: String,
+        expectedTitles: List<String>,
         authors: List<String>,
         isbn: String?,
+        indexedText: String?,
         fetcher: (String) -> String?,
     ): CatalogLookupResult? {
+        val primaryAuthor = authors.firstOrNull()?.trim().orEmpty()
         val queries =
             buildList {
                 if (!isbn.isNullOrBlank()) add("isbn:$isbn")
-                val cleanedTitle = BookMetadataExtractor.cleanSearchTitle(title)
-                if (cleanedTitle.isNotBlank()) {
-                    val primaryAuthor = authors.firstOrNull()?.trim().orEmpty()
-                    val shortTitle = stripSubtitle(cleanedTitle)
+                catalogSearchTitles(expectedTitles).take(3).forEach { title ->
                     if (primaryAuthor.isNotBlank()) {
-                        add("intitle:\"$cleanedTitle\" inauthor:\"$primaryAuthor\"")
-                        if (shortTitle.isNotBlank() && shortTitle != cleanedTitle) {
-                            add("$shortTitle $primaryAuthor")
-                        }
+                        add("intitle:\"$title\" inauthor:\"$primaryAuthor\"")
                     }
-                    add(cleanedTitle)
-                    if (shortTitle.isNotBlank() && shortTitle != cleanedTitle) {
-                        add(shortTitle)
-                    }
+                    add(title)
+                    if (primaryAuthor.isNotBlank()) add("$title $primaryAuthor")
                 }
-            }
-        for (query in queries) {
+            }.distinct()
+        var fallback: CatalogLookupResult? = null
+        for (query in queries.take(7)) {
             val encoded = URLEncoder.encode(query, Charsets.UTF_8.name())
             val url =
                 "https://www.googleapis.com/books/v1/volumes?q=$encoded&maxResults=4&fields=items(volumeInfo(title,authors,categories,industryIdentifiers))"
             val body = fetcher(url) ?: continue
-            val parsed = parseGoogleBooksJson(body) ?: continue
+            val parsed =
+                parseGoogleBooksJson(
+                    json = body,
+                    expectedTitles = expectedTitles,
+                    expectedAuthors = authors,
+                    expectedIsbn = isbn,
+                    indexedText = indexedText,
+                ) ?: continue
             if (parsed.primaryCategory != null) return parsed
+            if (fallback == null) fallback = parsed
         }
-        return null
+        return fallback
     }
 
     internal fun lookupOpenLibrary(
-        title: String,
+        expectedTitles: List<String>,
         authors: List<String>,
         isbn: String?,
+        indexedText: String?,
         fetcher: (String) -> String?,
     ): CatalogLookupResult? {
-        if (!isbn.isNullOrBlank()) {
-            val editionBody = fetcher("https://openlibrary.org/isbn/$isbn.json")
+        val normalizedIsbn = isbn?.let(BookMetadataExtractor::normalizeIsbn)
+        if (!normalizedIsbn.isNullOrBlank()) {
+            val editionBody = fetcher("https://openlibrary.org/isbn/$normalizedIsbn.json")
             if (editionBody != null) {
                 val (workKeys, editionSubjects) = parseOpenLibraryEditionWorkRefs(editionBody)
                 val allSubjects = editionSubjects.toMutableList()
@@ -221,42 +251,55 @@ internal object BookCatalogClient {
                         allSubjects += parseOpenLibraryWorkSubjects(workBody)
                     }
                 }
-                val cleaned = cleanCatalogSubjects(allSubjects)
                 val primary = pickPrimaryShelfCategory(allSubjects)
                 if (primary != null) {
                     return CatalogLookupResult(
                         author = authors.firstOrNull(),
                         primaryCategory = primary,
-                        subjects = cleaned,
-                        isbn = isbn,
+                        subjects = cleanCatalogSubjects(allSubjects),
+                        isbn = normalizedIsbn,
                         source = "open_library",
                     )
                 }
             }
+
+            val searchBody =
+                fetcher(
+                    "https://openlibrary.org/search.json?isbn=${URLEncoder.encode(normalizedIsbn, Charsets.UTF_8.name())}" +
+                        "&fields=title,author_name,subject,isbn&limit=4",
+                )
+            if (searchBody != null) {
+                parseOpenLibrarySearchJson(
+                    json = searchBody,
+                    expectedTitles = expectedTitles,
+                    expectedAuthors = authors,
+                    expectedIsbn = normalizedIsbn,
+                    indexedText = indexedText,
+                )?.let { parsed ->
+                    if (parsed.primaryCategory != null) {
+                        return parsed.copy(
+                            author = parsed.author ?: authors.firstOrNull(),
+                            isbn = parsed.isbn ?: normalizedIsbn,
+                        )
+                    }
+                }
+            }
         }
 
-        val cleanedTitle = BookMetadataExtractor.cleanSearchTitle(title)
-        if (cleanedTitle.isBlank()) return null
-        val shortTitle = stripSubtitle(cleanedTitle)
         val primaryAuthor = authors.firstOrNull()?.trim()?.takeIf { it.isNotBlank() }
+        val titleQueries = catalogSearchTitles(expectedTitles).take(3)
         val attempts =
             buildList {
                 if (primaryAuthor != null) {
-                    add(cleanedTitle to primaryAuthor)
-                    if (shortTitle.isNotBlank() && shortTitle != cleanedTitle) {
-                        add(shortTitle to primaryAuthor)
-                    }
+                    titleQueries.forEach { add(it to primaryAuthor) }
                 }
-                add(cleanedTitle to null)
-                if (shortTitle.isNotBlank() && shortTitle != cleanedTitle) {
-                    add(shortTitle to null)
-                }
+                titleQueries.forEach { add(it to null) }
             }.distinct()
         var fallback: CatalogLookupResult? = null
-        for ((candidateTitle, candidateAuthor) in attempts) {
+        for ((candidateTitle, candidateAuthor) in attempts.take(6)) {
             val params =
                 buildList {
-                    add("title=${URLEncoder.encode(candidateTitle, Charsets.UTF_8.name())}")
+                    add("q=${URLEncoder.encode(candidateTitle, Charsets.UTF_8.name())}")
                     if (candidateAuthor != null) {
                         add("author=${URLEncoder.encode(candidateAuthor, Charsets.UTF_8.name())}")
                     }
@@ -264,7 +307,49 @@ internal object BookCatalogClient {
                     add("limit=4")
                 }
             val body = fetcher("https://openlibrary.org/search.json?${params.joinToString("&")}") ?: continue
-            val parsed = parseOpenLibrarySearchJson(body) ?: continue
+            val parsed =
+                parseOpenLibrarySearchJson(
+                    json = body,
+                    expectedTitles = expectedTitles,
+                    expectedAuthors = authors,
+                    expectedIsbn = isbn,
+                    indexedText = indexedText,
+                ) ?: continue
+            if (parsed.primaryCategory != null) return parsed
+            if (fallback == null) fallback = parsed
+        }
+        return fallback
+    }
+
+    internal fun lookupGoogleBooksFeed(
+        expectedTitles: List<String>,
+        authors: List<String>,
+        isbn: String?,
+        indexedText: String?,
+        fetcher: (String) -> String?,
+    ): CatalogLookupResult? {
+        val primaryAuthor = authors.firstOrNull()?.trim().orEmpty()
+        val queries =
+            buildList {
+                if (!isbn.isNullOrBlank()) add("isbn:$isbn")
+                catalogSearchTitles(expectedTitles).take(3).forEach { title ->
+                    if (primaryAuthor.isNotBlank()) add("$title $primaryAuthor")
+                    add(title)
+                }
+            }.distinct()
+        var fallback: CatalogLookupResult? = null
+        for (query in queries.take(7)) {
+            val encoded = URLEncoder.encode(query, Charsets.UTF_8.name())
+            val url = "https://books.google.com/books/feeds/volumes?q=$encoded&max-results=4"
+            val body = fetcher(url) ?: continue
+            val parsed =
+                parseGoogleBooksFeedXml(
+                    xml = body,
+                    expectedTitles = expectedTitles,
+                    expectedAuthors = authors,
+                    expectedIsbn = isbn,
+                    indexedText = indexedText,
+                ) ?: continue
             if (parsed.primaryCategory != null) return parsed
             if (fallback == null) fallback = parsed
         }
@@ -272,39 +357,179 @@ internal object BookCatalogClient {
     }
 
     internal fun lookupAppleBooks(
-        title: String,
+        expectedTitles: List<String>,
         authors: List<String>,
         isbn: String?,
+        indexedText: String?,
         fetcher: (String) -> String?,
     ): CatalogLookupResult? {
         if (!isbn.isNullOrBlank()) {
             fetcher("https://itunes.apple.com/lookup?isbn=${URLEncoder.encode(isbn, Charsets.UTF_8.name())}")?.let { body ->
-                val parsed = parseAppleBooksJson(body, expectedTitle = title, expectedIsbn = isbn)
+                val parsed =
+                    parseAppleBooksJson(
+                        json = body,
+                        expectedTitles = expectedTitles,
+                        expectedAuthors = authors,
+                        expectedIsbn = isbn,
+                        indexedText = indexedText,
+                        exactIsbnLookup = true,
+                    )
                 if (parsed?.primaryCategory != null) return parsed
             }
         }
-        val cleanedTitle = BookMetadataExtractor.cleanSearchTitle(title)
-        if (cleanedTitle.isBlank()) return null
-        val shortTitle = stripSubtitle(cleanedTitle)
         val primaryAuthor = authors.firstOrNull()?.trim().orEmpty()
         val terms =
-            buildList {
-                if (primaryAuthor.isNotBlank()) {
-                    add("$shortTitle $primaryAuthor")
-                    if (shortTitle != cleanedTitle) add("$cleanedTitle $primaryAuthor")
-                }
-                add(shortTitle)
-                if (shortTitle != cleanedTitle) add(cleanedTitle)
-            }.distinct()
+            catalogSearchTitles(expectedTitles)
+                .take(2)
+                .flatMap { title ->
+                    listOfNotNull(
+                        title,
+                        primaryAuthor.takeIf { it.isNotBlank() }?.let { "$title $it" },
+                    )
+                }.distinct()
         var fallback: CatalogLookupResult? = null
-        for (term in terms) {
+        for (term in terms.take(4)) {
             val encoded = URLEncoder.encode(term, Charsets.UTF_8.name())
             val body = fetcher("https://itunes.apple.com/search?term=$encoded&media=ebook&limit=5") ?: continue
-            val parsed = parseAppleBooksJson(body, expectedTitle = shortTitle, expectedIsbn = isbn) ?: continue
+            val parsed =
+                parseAppleBooksJson(
+                    json = body,
+                    expectedTitles = expectedTitles,
+                    expectedAuthors = authors,
+                    expectedIsbn = isbn,
+                    indexedText = indexedText,
+                ) ?: continue
             if (parsed.primaryCategory != null) return parsed
             if (fallback == null) fallback = parsed
         }
         return fallback
+    }
+
+    private fun catalogSearchTitles(expectedTitles: List<String>): List<String> =
+        expectedTitles
+            .flatMap { raw ->
+                val cleaned = BookMetadataExtractor.cleanSearchTitle(raw)
+                val short = stripSubtitle(cleaned)
+                val leading =
+                    titleCoreTokens(cleaned)
+                        .take(8)
+                        .joinToString(" ")
+                        .takeIf { it.length >= 12 }
+                listOfNotNull(cleaned, short.takeIf { it.isNotBlank() }, leading)
+            }.map(String::trim)
+            .filter { it.isNotBlank() }
+            .distinctBy { it.lowercase() }
+
+    private fun parseCatalogPageHint(text: String): CatalogPageHint? {
+        if (text.isBlank()) return null
+        val lines =
+            text
+                .replace('\r', '\n')
+                .replace('\u00a0', ' ')
+                .lineSequence()
+                .map { it.replace(Regex("""\s+"""), " ").trim() }
+                .filter { it.isNotBlank() }
+                .take(100)
+                .toList()
+        val title =
+            lines
+                .firstNotNullOfOrNull { line ->
+                    Regex("""^(?:book\s+)?title\s*[:–—-]\s*(.+)$""", RegexOption.IGNORE_CASE)
+                        .matchEntire(line)
+                        ?.groupValues
+                        ?.getOrNull(1)
+                        ?.trim()
+                        ?.takeIf { it.length in 3..160 && !looksLikeToolMetadata(it) }
+                }
+        val authors =
+            lines
+                .mapNotNull(::parsePageAuthor)
+                .filter(::isCatalogAuthor)
+                .distinct()
+                .take(6)
+        return CatalogPageHint(
+            title = title,
+            authors = authors,
+        )
+    }
+
+    private data class CatalogPageHint(
+        val title: String?,
+        val authors: List<String>,
+    )
+
+    private fun parsePageAuthor(rawLine: String): String? {
+        val line =
+            rawLine
+                .replace(Regex("""\s*\([^)]*\d[^)]*\)\s*"""), " ")
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+        if (line.length !in 4..80) return null
+        Regex("""^(?:authors?|written\s+by|by)\s*[:–—-]\s*(.+)$""", RegexOption.IGNORE_CASE)
+            .matchEntire(line)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.trim()
+            ?.takeIf { it.length in 4..80 }
+            ?.let { return it.takeIf(::isCatalogAuthor) }
+
+        val honorific = Regex("""^(?:dr|prof|professor)\.?\s+""", RegexOption.IGNORE_CASE)
+        if (honorific.containsMatchIn(line)) {
+            val candidate =
+                line
+                    .replace(honorific, "")
+                    .substringBefore(" was ")
+                    .substringBefore(" is ")
+                    .trim()
+            val words = candidate.split(Regex("""\s+""")).filter { it.isNotBlank() }
+            if (candidate.none(Char::isDigit) && words.size in 2..5 && candidate.length <= 60) return candidate
+        }
+
+        if (!line.any(Char::isDigit) &&
+            Regex(
+                """\b(?:MD|PhD|MBBS|MS|MCh|DM|FRCPath|FAMS|FACS|DSc|MPH)\b""",
+                RegexOption.IGNORE_CASE,
+            ).containsMatchIn(line)
+        ) {
+            val beforeCredentials =
+                line
+                    .substringBefore(" - ")
+                    .substringBefore(',')
+                    .replace(
+                        Regex(
+                            """\b(?:MD|PhD|MBBS|MS|MCh|DM|FRCPath|FAMS|FACS|DSc|MPH)\b""",
+                            RegexOption.IGNORE_CASE,
+                        ),
+                        " ",
+                    ).replace(Regex("""\s+"""), " ")
+                    .trim()
+            val words = beforeCredentials.split(Regex("""\s+""")).filter { it.isNotBlank() }
+            if (words.size in 2..5 && beforeCredentials.length <= 60) return beforeCredentials
+        }
+        return null
+    }
+
+    private fun isToolMetadataSubject(raw: String): Boolean {
+        val lower = raw.trim().lowercase()
+        return lower in setOf("aspopdf", "aspose", "aspopdf.epubtopdfconverter") ||
+            lower.startsWith("aspopdf.")
+    }
+
+    private fun isCatalogAuthor(raw: String): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.length !in 3..120) return false
+        val lower = trimmed.lowercase()
+        if (lower.startsWith("aspose") || lower.contains("epubtopdfconverter")) return false
+        if (lower in setOf("unknown", "anonymous", "author", "authors")) return false
+        return trimmed.any(Char::isLetter)
+    }
+
+    private fun looksLikeToolMetadata(title: String): Boolean {
+        val lower = title.trim().lowercase()
+        if (lower.isEmpty()) return true
+        if (lower.startsWith("microsoft word")) return true
+        if (lower.startsWith("untitled")) return true
+        return lower in setOf("aspopdf", "aspose", "document", "ebook")
     }
 
     private fun stripSubtitle(title: String): String {
@@ -313,95 +538,164 @@ internal object BookCatalogClient {
         return if (beforeDash.length >= 3) beforeDash else beforeColon
     }
 
-    internal fun parseGoogleBooksJson(json: String): CatalogLookupResult? {
+    internal fun parseGoogleBooksJson(
+        json: String,
+        expectedTitles: List<String>,
+        expectedAuthors: List<String>,
+        expectedIsbn: String?,
+        indexedText: String? = null,
+    ): CatalogLookupResult? {
         val root = MiniJson.parseObject(json) ?: return null
         val items = MiniJson.list(root["items"])
-        var fallbackAuthor: String? = null
-        var fallbackIsbn: String? = null
+        var fallback: CatalogLookupResult? = null
         for (itemAny in items) {
             val item = MiniJson.obj(itemAny) ?: continue
             val volumeInfo = MiniJson.obj(item["volumeInfo"]) ?: continue
             val authors = MiniJson.stringList(volumeInfo["authors"])
-            if (fallbackAuthor == null) fallbackAuthor = authors.firstOrNull()
+            val title =
+                listOfNotNull(
+                    volumeInfo["title"]?.toString()?.trim()?.takeIf { it.isNotBlank() },
+                    volumeInfo["subtitle"]?.toString()?.trim()?.takeIf { it.isNotBlank() },
+                ).joinToString(": ")
             val identifiers = MiniJson.list(volumeInfo["industryIdentifiers"])
-            val isbn =
+            val isbns =
                 identifiers
                     .mapNotNull { MiniJson.obj(it)?.get("identifier")?.toString() }
-                    .firstNotNullOfOrNull(BookMetadataExtractor::normalizeIsbn)
-            if (fallbackIsbn == null) fallbackIsbn = isbn
+                    .mapNotNull(BookMetadataExtractor::normalizeIsbn)
+            if (!catalogRecordMatches(
+                    expectedTitles = expectedTitles,
+                    expectedAuthors = expectedAuthors,
+                    expectedIsbn = expectedIsbn,
+                    indexedText = indexedText,
+                    candidateTitle = title,
+                    candidateAuthors = authors,
+                    candidateIsbns = isbns,
+                )
+            ) {
+                continue
+            }
+            val isbn = selectCatalogIsbn(isbns, expectedIsbn)
             val categories = MiniJson.stringList(volumeInfo["categories"])
             val cleaned = cleanCatalogSubjects(categories)
             val primary = pickPrimaryShelfCategory(categories)
-            if (primary != null) {
-                return CatalogLookupResult(
-                    author = authors.firstOrNull() ?: fallbackAuthor,
+            val result =
+                CatalogLookupResult(
+                    author = authors.firstOrNull(),
                     primaryCategory = primary,
                     subjects = cleaned,
-                    isbn = isbn ?: fallbackIsbn,
+                    isbn = isbn,
                     source = "google_books",
                 )
+            if (primary != null) return result
+            if (fallback == null && (result.author != null || result.isbn != null)) {
+                fallback = result
             }
         }
-        return if (fallbackAuthor != null || fallbackIsbn != null) {
-            CatalogLookupResult(
-                author = fallbackAuthor,
-                primaryCategory = null,
-                subjects = emptyList(),
-                isbn = fallbackIsbn,
-                source = "google_books",
-            )
-        } else {
-            null
+        return fallback
+    }
+
+    internal fun parseGoogleBooksFeedXml(
+        xml: String,
+        expectedTitles: List<String>,
+        expectedAuthors: List<String>,
+        expectedIsbn: String?,
+        indexedText: String? = null,
+    ): CatalogLookupResult? {
+        val document =
+            runCatching {
+                newSafeDocumentBuilder().parse(InputSource(StringReader(xml)))
+            }.getOrNull() ?: return null
+        val entries = document.documentElement.descendantsByLocalName("entry")
+        var fallback: CatalogLookupResult? = null
+        for (entry in entries) {
+            val title = entry.dcTexts("title").joinToString(": ").trim()
+            val authors = entry.dcTexts("creator").map(String::trim).filter(::isCatalogAuthor)
+            val subjects = entry.dcTexts("subject").map(String::trim).filter { it.isNotBlank() }
+            val isbns =
+                entry
+                    .dcTexts("identifier")
+                    .mapNotNull(BookMetadataExtractor::normalizeIsbn)
+            if (!catalogRecordMatches(
+                    expectedTitles = expectedTitles,
+                    expectedAuthors = expectedAuthors,
+                    expectedIsbn = expectedIsbn,
+                    indexedText = indexedText,
+                    candidateTitle = title,
+                    candidateAuthors = authors,
+                    candidateIsbns = isbns,
+                )
+            ) {
+                continue
+            }
+            val cleaned = cleanCatalogSubjects(subjects)
+            val primary = pickPrimaryShelfCategory(subjects)
+            val result =
+                CatalogLookupResult(
+                    author = authors.firstOrNull(),
+                    primaryCategory = primary,
+                    subjects = cleaned,
+                    isbn = selectCatalogIsbn(isbns, expectedIsbn),
+                    source = "google_books_feed",
+                )
+            if (primary != null) return result
+            if (fallback == null && (result.author != null || result.isbn != null)) {
+                fallback = result
+            }
         }
+        return fallback
     }
 
     internal fun parseAppleBooksJson(
         json: String,
-        expectedTitle: String,
-        expectedIsbn: String? = null,
+        expectedTitles: List<String>,
+        expectedAuthors: List<String>,
+        expectedIsbn: String?,
+        indexedText: String? = null,
+        exactIsbnLookup: Boolean = false,
     ): CatalogLookupResult? {
         val root = MiniJson.parseObject(json) ?: return null
         val results = MiniJson.list(root["results"])
-        val titleTokens =
-            expectedTitle
-                .lowercase()
-                .split(Regex("""\W+"""))
-                .filter { it.length >= 3 }
-                .toSet()
-        var fallbackAuthor: String? = null
+        var fallback: CatalogLookupResult? = null
         for (entryAny in results) {
             val item = MiniJson.obj(entryAny) ?: continue
             val kind = item["kind"]?.toString().orEmpty()
             if (kind.isNotBlank() && !kind.equals("ebook", ignoreCase = true)) continue
             val candidateTitle = item["trackName"]?.toString().orEmpty()
-            if (titleTokens.isNotEmpty() && candidateTitle.isNotBlank()) {
-                val candidateLower = candidateTitle.lowercase()
-                if (titleTokens.none { it in candidateLower }) continue
+            val author = item["artistName"]?.toString()?.trim()?.takeIf(::isCatalogAuthor)
+            val isbns =
+                buildList {
+                    item["isbn"]?.toString()?.let(BookMetadataExtractor::normalizeIsbn)?.let(::add)
+                    if (exactIsbnLookup) expectedIsbn?.let(BookMetadataExtractor::normalizeIsbn)?.let(::add)
+                }
+            if (!catalogRecordMatches(
+                    expectedTitles = expectedTitles,
+                    expectedAuthors = expectedAuthors,
+                    expectedIsbn = expectedIsbn,
+                    indexedText = indexedText,
+                    candidateTitle = candidateTitle,
+                    candidateAuthors = listOfNotNull(author),
+                    candidateIsbns = isbns,
+                )
+            ) {
+                continue
             }
-            val author = item["artistName"]?.toString()?.trim()?.takeIf { it.isNotBlank() }
-            if (fallbackAuthor == null) fallbackAuthor = author
             val genres = MiniJson.stringList(item["genres"])
             val cleaned = cleanCatalogSubjects(genres)
             val primary = pickPrimaryShelfCategory(genres)
-            if (primary != null) {
-                return CatalogLookupResult(
-                    author = author ?: fallbackAuthor,
+            val result =
+                CatalogLookupResult(
+                    author = author,
                     primaryCategory = primary,
                     subjects = cleaned,
-                    isbn = expectedIsbn,
+                    isbn = selectCatalogIsbn(isbns, expectedIsbn),
                     source = "apple_books",
                 )
+            if (primary != null) return result
+            if (fallback == null && (result.author != null || result.isbn != null)) {
+                fallback = result
             }
         }
-        return fallbackAuthor?.let { author ->
-            CatalogLookupResult(
-                author = author,
-                primaryCategory = null,
-                subjects = emptyList(),
-                isbn = expectedIsbn,
-                source = "apple_books",
-            )
-        }
+        return fallback
     }
 
     internal fun parseOpenLibraryEditionWorkRefs(json: String): Pair<List<String>, List<String>> {
@@ -425,45 +719,346 @@ internal object BookCatalogClient {
         return MiniJson.stringList(root["subjects"])
     }
 
-    internal fun parseOpenLibrarySearchJson(json: String): CatalogLookupResult? {
+    internal fun parseOpenLibrarySearchJson(
+        json: String,
+        expectedTitles: List<String>,
+        expectedAuthors: List<String>,
+        expectedIsbn: String?,
+        indexedText: String? = null,
+    ): CatalogLookupResult? {
         val root = MiniJson.parseObject(json) ?: return null
         val docs = MiniJson.list(root["docs"])
-        var fallbackAuthor: String? = null
-        var fallbackIsbn: String? = null
+        var fallback: CatalogLookupResult? = null
         for (docAny in docs) {
             val doc = MiniJson.obj(docAny) ?: continue
             val authors = MiniJson.stringList(doc["author_name"])
-            if (fallbackAuthor == null) fallbackAuthor = authors.firstOrNull()
-            val isbn =
+            val title =
+                listOfNotNull(
+                    doc["title"]?.toString()?.trim()?.takeIf { it.isNotBlank() },
+                    doc["subtitle"]?.toString()?.trim()?.takeIf { it.isNotBlank() },
+                ).joinToString(": ")
+            val isbns =
                 MiniJson
                     .stringList(doc["isbn"])
-                    .firstNotNullOfOrNull(BookMetadataExtractor::normalizeIsbn)
-            if (fallbackIsbn == null) fallbackIsbn = isbn
+                    .mapNotNull(BookMetadataExtractor::normalizeIsbn)
+            if (!catalogRecordMatches(
+                    expectedTitles = expectedTitles,
+                    expectedAuthors = expectedAuthors,
+                    expectedIsbn = expectedIsbn,
+                    indexedText = indexedText,
+                    candidateTitle = title,
+                    candidateAuthors = authors,
+                    candidateIsbns = isbns,
+                )
+            ) {
+                continue
+            }
             val subjects = MiniJson.stringList(doc["subject"])
             val cleaned = cleanCatalogSubjects(subjects)
             val primary = pickPrimaryShelfCategory(subjects)
-            if (primary != null) {
-                return CatalogLookupResult(
-                    author = authors.firstOrNull() ?: fallbackAuthor,
+            val result =
+                CatalogLookupResult(
+                    author = authors.firstOrNull(),
                     primaryCategory = primary,
                     subjects = cleaned,
-                    isbn = isbn ?: fallbackIsbn,
+                    isbn = selectCatalogIsbn(isbns, expectedIsbn),
                     source = "open_library",
                 )
+            if (primary != null) return result
+            if (fallback == null && (result.author != null || result.isbn != null)) {
+                fallback = result
             }
         }
-        return if (fallbackAuthor != null || fallbackIsbn != null) {
-            CatalogLookupResult(
-                author = fallbackAuthor,
-                primaryCategory = null,
-                subjects = emptyList(),
-                isbn = fallbackIsbn,
-                source = "open_library",
-            )
-        } else {
-            null
-        }
+        return fallback
     }
+
+    private fun catalogRecordMatches(
+        expectedTitles: List<String>,
+        expectedAuthors: List<String>,
+        expectedIsbn: String?,
+        indexedText: String?,
+        candidateTitle: String,
+        candidateAuthors: List<String>,
+        candidateIsbns: List<String>,
+    ): Boolean {
+        val expectedCanonicalIsbn = canonicalIsbn(expectedIsbn)
+        if (expectedCanonicalIsbn != null &&
+            candidateIsbns.any { canonicalIsbn(it) == expectedCanonicalIsbn }
+        ) {
+            return true
+        }
+        if (expectedTitles.isEmpty() || candidateTitle.isBlank()) return false
+
+        val cleanExpectedAuthors = expectedAuthors.filter(::isCatalogAuthor)
+        val cleanCandidateAuthors = candidateAuthors.filter(::isCatalogAuthor)
+        if (cleanExpectedAuthors.isNotEmpty() && cleanCandidateAuthors.isEmpty()) return false
+
+        val authorEvidence =
+            if (cleanExpectedAuthors.isNotEmpty()) {
+                val explicitMatch =
+                    cleanExpectedAuthors.firstNotNullOfOrNull { expected ->
+                        cleanCandidateAuthors.firstOrNull { candidate -> authorsMatch(expected, candidate) }
+                    }
+                val implicitMatch =
+                    cleanCandidateAuthors.firstOrNull { authorMatchesExpectedTitles(it, expectedTitles) }
+                (explicitMatch ?: implicitMatch ?: return false).let(::authorNameTokens)
+            } else {
+                cleanCandidateAuthors
+                    .firstOrNull { authorMatchesExpectedTitles(it, expectedTitles) }
+                    ?.let(::authorNameTokens)
+                    .orEmpty()
+            }
+
+        val candidateTokens = titleCoreTokens(candidateTitle)
+        if (candidateTokens.isEmpty()) return false
+        val evidenceTokens = authorEvidence.filter { it.length >= 2 }.toSet()
+        val candidateCore = candidateTokens.filterNot { it in evidenceTokens }
+        if (candidateCore.isEmpty()) return false
+        for (expectedTitle in expectedTitles) {
+            val expectedCore =
+                titleCoreTokens(expectedTitle)
+                    .filterNot { it in evidenceTokens }
+            if (titlesEquivalent(expectedCore, candidateCore)) return true
+        }
+        return containsIndexedTitlePhrase(indexedText, candidateCore)
+    }
+
+    private fun authorsMatch(
+        expected: String,
+        candidate: String,
+    ): Boolean {
+        val expectedTokens = authorSignificantTokens(expected)
+        val candidateTokens = authorSignificantTokens(candidate)
+        return expectedTokens.isNotEmpty() && expectedTokens == candidateTokens
+    }
+
+    private fun authorMatchesExpectedTitles(
+        author: String,
+        expectedTitles: List<String>,
+    ): Boolean {
+        val authorTokens = authorSignificantTokens(author)
+        if (authorTokens.isEmpty()) return false
+        val titleTokens =
+            expectedTitles
+                .flatMap(::titleCoreTokens)
+                .toSet()
+        return authorTokens.all { it in titleTokens }
+    }
+
+    private fun authorNameTokens(raw: String): List<String> {
+        val words = identityWords(raw).filterNot { it in authorNoiseTokens }
+        val names = words.filter { it.length > 1 }.toMutableList()
+        val initials = words.filter { it.length == 1 }.joinToString("")
+        if (initials.length >= 2) names += initials
+        return names.distinct()
+    }
+
+    private fun authorSignificantTokens(raw: String): Set<String> =
+        authorNameTokens(raw)
+            .filter { it.length >= 3 }
+            .toSet()
+
+    private fun titlesEquivalent(
+        expected: List<String>,
+        candidate: List<String>,
+    ): Boolean {
+        if (expected.isEmpty() || candidate.isEmpty()) return false
+        if (expected == candidate) return true
+        if (expected.sorted() == candidate.sorted()) return true
+        val shorter = if (expected.size <= candidate.size) expected else candidate
+        val longer = if (expected.size <= candidate.size) candidate else expected
+        if (shorter.size >= 2 && longer.take(shorter.size) == shorter) return true
+        if (candidate.size >= 3 &&
+            expected.size > candidate.size &&
+            expected.size - candidate.size <= 2 &&
+            candidate.first() == expected.first() &&
+            isSubsequence(candidate, expected)
+        ) {
+            return true
+        }
+        val expectedWords = expected.toSet()
+        val candidateWords = candidate.toSet()
+        if (minOf(expectedWords.size, candidateWords.size) >= 5) {
+            val shared = expectedWords.intersect(candidateWords).size
+            val union = expectedWords.union(candidateWords).size
+            if (union > 0 && shared.toDouble() / union.toDouble() >= 0.70) return true
+        }
+        return false
+    }
+
+    private fun isSubsequence(
+        needle: List<String>,
+        haystack: List<String>,
+    ): Boolean {
+        var index = 0
+        for (token in haystack) {
+            if (index < needle.size && needle[index] == token) index++
+        }
+        return index == needle.size
+    }
+
+    private fun containsIndexedTitlePhrase(
+        indexedText: String?,
+        candidateTokens: List<String>,
+    ): Boolean {
+        if (indexedText.isNullOrBlank() || candidateTokens.size < 3) return false
+        val source = titleCoreTokens(indexedText)
+        if (source.size < candidateTokens.size) return false
+        return source.windowed(candidateTokens.size).any { it == candidateTokens }
+    }
+
+    private fun titleCoreTokens(text: String): List<String> =
+        identityWords(text).filter { token ->
+            token.length >= 2 &&
+                token !in titleStopWords &&
+                token !in editionTokens &&
+                !ordinalEditionPattern.matches(token) &&
+                !(token.all(Char::isDigit) && token.length <= 2)
+        }
+
+    private fun identityWords(text: String): List<String> =
+        normalizeIdentityText(text)
+            .replace("&", " and ")
+            .split(Regex("""[^\p{L}\p{N}]+"""))
+            .filter { it.isNotBlank() }
+
+    private fun normalizeIdentityText(text: String): String =
+        Normalizer
+            .normalize(text, Normalizer.Form.NFKD)
+            .replace(Regex("""\p{M}+"""), "")
+            .lowercase()
+            .trim()
+
+    private fun selectCatalogIsbn(
+        candidates: List<String>,
+        expectedIsbn: String?,
+    ): String? {
+        val expectedCanonical = canonicalIsbn(expectedIsbn)
+        if (expectedCanonical != null) {
+            candidates.firstOrNull { canonicalIsbn(it) == expectedCanonical }?.let { return it }
+        }
+        return candidates.firstOrNull { it.length == 13 } ?: candidates.firstOrNull()
+    }
+
+    private fun canonicalIsbn(raw: String?): String? {
+        val normalized = raw?.let(BookMetadataExtractor::normalizeIsbn) ?: return null
+        if (normalized.length == 13) return normalized
+        val body = "978" + normalized.take(9)
+        val sum =
+            body
+                .mapIndexed { index, digit ->
+                    digit.digitToInt() * if (index % 2 == 0) 1 else 3
+                }.sum()
+        val check = (10 - sum % 10) % 10
+        return "$body$check"
+    }
+
+    private fun Element.dcTexts(localName: String): List<String> {
+        val values = mutableListOf<String>()
+        val nodes = getElementsByTagName("*")
+        for (index in 0 until nodes.length) {
+            val node = nodes.item(index)
+            if (node.nodeType != Node.ELEMENT_NODE) continue
+            if (node.namespaceURI != DC_NAMESPACE && node.nodeName != "dc:$localName") continue
+            if (localTagName(node).substringAfter(':') != localName) continue
+            node.textContent
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?.let(values::add)
+        }
+        return values
+    }
+
+    private fun Node.descendantsByLocalName(localName: String): List<Element> {
+        val elements = mutableListOf<Element>()
+        val nodes = (this as? Element)?.getElementsByTagName("*") ?: return emptyList()
+        for (index in 0 until nodes.length) {
+            val element = nodes.item(index) as? Element ?: continue
+            if (localTagName(element).equals(localName, ignoreCase = true)) elements += element
+        }
+        return elements
+    }
+
+    private fun newSafeDocumentBuilder() =
+        DocumentBuilderFactory
+            .newInstance()
+            .apply {
+                isNamespaceAware = true
+                runCatching { setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true) }
+                runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+                runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+                runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+            }.newDocumentBuilder()
+
+    private fun localTagName(node: Node): String = node.localName ?: node.nodeName.substringAfter(':')
+
+    private const val DC_NAMESPACE = "http://purl.org/dc/terms/"
+
+    private val titleStopWords =
+        setOf(
+            "a",
+            "an",
+            "and",
+            "as",
+            "at",
+            "by",
+            "for",
+            "from",
+            "in",
+            "of",
+            "on",
+            "or",
+            "the",
+            "to",
+            "was",
+            "with",
+        )
+    private val editionTokens =
+        setOf(
+            "book",
+            "ed",
+            "edition",
+            "eighth",
+            "eleventh",
+            "epub",
+            "fifth",
+            "first",
+            "fourth",
+            "kindle",
+            "mobi",
+            "ninth",
+            "part",
+            "pdf",
+            "second",
+            "seventh",
+            "sixth",
+            "tenth",
+            "third",
+            "twelfth",
+            "vol",
+            "volume",
+        )
+    private val ordinalEditionPattern = Regex("""^\d{1,2}(?:st|nd|rd|th|e|ed)$""")
+    private val authorNoiseTokens =
+        setOf(
+            "al",
+            "by",
+            "dr",
+            "et",
+            "facs",
+            "fams",
+            "frcpath",
+            "jr",
+            "mbbs",
+            "mch",
+            "md",
+            "mph",
+            "ms",
+            "phd",
+            "prof",
+            "professor",
+            "sr",
+        )
 
     internal fun cleanCatalogSubjects(rawSubjects: List<String>): List<String> =
         rawSubjects
@@ -520,7 +1115,10 @@ internal object BookCatalogClient {
                     readTimeout = 8_000
                     instanceFollowRedirects = true
                     setRequestProperty("User-Agent", USER_AGENT)
-                    setRequestProperty("Accept", "application/json")
+                    setRequestProperty(
+                        "Accept",
+                        "application/json, application/atom+xml, application/xml;q=0.9, */*;q=0.8",
+                    )
                 }
             try {
                 if (connection.responseCode !in 200..299) return@runCatching null

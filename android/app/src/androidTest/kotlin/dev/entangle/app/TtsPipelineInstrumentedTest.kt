@@ -52,7 +52,7 @@ class TtsPipelineInstrumentedTest {
             }
         }
 
-        compose.onNodeWithText("Phonon · Standard voices").assertIsDisplayed()
+        compose.onNodeWithText("Everyday · Natural & fast").assertIsDisplayed()
         compose.onNodeWithTag("ttsTab-kokoro_82m").performClick()
         compose.onNodeWithTag("allowKokoroCpuSwitch").assertIsOff()
         compose.onNodeWithTag("kokoroCpuDownloadButton").assertDoesNotExist()

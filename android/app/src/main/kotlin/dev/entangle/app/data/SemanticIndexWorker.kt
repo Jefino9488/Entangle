@@ -75,7 +75,7 @@ class SemanticIndexWorker(
             // A cancelled native batch can still be committing before its session is released.
             Result.retry()
         } catch (error: Exception) {
-            val message = (error.message ?: "Semantic indexing failed").take(1024)
+            val message = (error.message ?: "Smart Search preparation paused").take(1024)
             repository.recordSemanticIndexError(fingerprint, message)
             val totalMs = (SystemClock.elapsedRealtime() - startedMs).toDouble()
             telemetry?.onSemanticIndexGenerated(
@@ -96,15 +96,15 @@ class SemanticIndexWorker(
     private fun notification(progress: SemanticProgressRecord): ForegroundInfo {
         val channel = "semantic-index"
         val manager = applicationContext.getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(NotificationChannel(channel, "Semantic indexing", NotificationManager.IMPORTANCE_LOW))
+        manager.createNotificationChannel(NotificationChannel(channel, "Smart Search preparation", NotificationManager.IMPORTANCE_LOW))
         val total = progress.totalPassages.toInt()
         val embedded = progress.embeddedPassages.toInt()
         val notification =
             NotificationCompat
                 .Builder(applicationContext, channel)
                 .setSmallIcon(R.drawable.ic_entangle)
-                .setContentTitle("Indexing passages for semantic search")
-                .setContentText("$embedded of $total passages")
+                .setContentTitle("Preparing books for Smart Search")
+                .setContentText("$embedded of $total sections ready")
                 .setOnlyAlertOnce(true)
                 .setOngoing(true)
                 .setProgress(total, embedded, total == 0)

@@ -18,11 +18,14 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import dev.entangle.app.domain.LibraryDocument
 import dev.entangle.app.domain.SourcePassage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
+import java.io.RandomAccessFile
 import java.net.URL
 import java.util.zip.ZipFile
 import javax.net.ssl.HttpsURLConnection
@@ -157,11 +160,20 @@ suspend fun loadDocumentPreview(
     withContext(Dispatchers.IO) {
         when (document.mediaType) {
             "application/pdf" -> {
-                val descriptor =
-                    descriptorOpener?.invoke(document)
-                        ?: ParcelFileDescriptor.open(File(document.localPath), ParcelFileDescriptor.MODE_READ_ONLY)
-                descriptor.use { pfd ->
-                    PdfRenderer(pfd).use { renderer -> renderer.renderPage(pageIndex, targetWidth) }
+                try {
+                    val descriptor =
+                        descriptorOpener?.invoke(document)
+                            ?: ParcelFileDescriptor.open(File(document.localPath), ParcelFileDescriptor.MODE_READ_ONLY)
+                    descriptor.use { pfd ->
+                        PdfRenderer(pfd).use { renderer -> renderer.renderPage(pageIndex, targetWidth) }
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    if (isEncryptedPdfFile(File(document.localPath)) || error is SecurityException) {
+                        throw IOException("This PDF is password- or copy-protected and cannot be opened.", error)
+                    }
+                    throw error
                 }
             }
             "text/plain", "text/markdown" -> {
@@ -426,6 +438,7 @@ internal class ReaderPdfSessions {
         budgetMillis: Long,
         open: (() -> Long) -> ParcelFileDescriptor,
     ): DocumentPreview {
+        val localPath = key.split('|').getOrNull(2).orEmpty()
         val deadline = if (budgetMillis > 0) android.os.SystemClock.elapsedRealtime() + budgetMillis else Long.MAX_VALUE
         val session =
             sessions[key] ?: Session().also { new ->
@@ -444,6 +457,9 @@ internal class ReaderPdfSessions {
                         PdfRenderer(descriptor)
                     } catch (error: Exception) {
                         descriptor.close()
+                        if (error is SecurityException || (localPath.isNotBlank() && isEncryptedPdfFile(File(localPath)))) {
+                            throw IOException("This PDF is password- or copy-protected and cannot be opened.", error)
+                        }
                         throw error
                     }
                 sessions[key] = new
@@ -463,3 +479,16 @@ internal class ReaderPdfSessions {
         sessions.clear()
     }
 }
+
+internal fun isEncryptedPdfFile(file: File): Boolean =
+    runCatching {
+        if (!file.isFile || file.length() < 32L) return@runCatching false
+        RandomAccessFile(file, "r").use { raf ->
+            val window = minOf(raf.length(), 16_384L).toInt()
+            raf.seek(raf.length() - window)
+            val tail = ByteArray(window)
+            raf.readFully(tail)
+            val text = String(tail, Charsets.ISO_8859_1)
+            Regex("""/Encrypt\s+\d+\s+\d+\s+R""").containsMatchIn(text) || text.contains("/Encrypt<<")
+        }
+    }.getOrDefault(false)

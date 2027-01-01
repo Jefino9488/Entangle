@@ -7,12 +7,16 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,6 +52,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -145,7 +150,7 @@ internal fun ProfileCornerAvatar(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun ProfileStatsSheet(
     profile: UserProfile,
@@ -153,13 +158,16 @@ internal fun ProfileStatsSheet(
     onSaveProfile: (name: String, dailyGoalMinutes: Int) -> Unit,
     onResetStats: () -> Unit,
     onDismiss: () -> Unit,
+    finishedBooksCount: Int = 0,
+    highlightsCount: Int = 0,
+    yearlyBookGoal: Int = 12,
+    onChangeYearlyGoal: (Int) -> Unit = {},
 ) {
     var nameInput by rememberSaveable(profile.displayName) { mutableStateOf(profile.displayName) }
     var selectedGoal by rememberSaveable(profile.dailyGoalMinutes) { mutableIntStateOf(profile.dailyGoalMinutes) }
     var notice by rememberSaveable { mutableStateOf<String?>(null) }
     var confirmReset by rememberSaveable { mutableStateOf(false) }
 
-    val previewId = UserProfileStatsStore.generateProfileId(nameInput, profile.installId)
     val todayMinutes = (stats.todayReadingMs / 60_000L).toInt()
     val goalMs = selectedGoal.coerceAtLeast(1) * 60_000L
     val goalProgress = (stats.todayReadingMs.toFloat() / goalMs.toFloat()).coerceIn(0f, 1f)
@@ -189,10 +197,12 @@ internal fun ProfileStatsSheet(
                         style = MaterialTheme.typography.titleLarge.copy(fontFamily = FontFamily.Serif),
                     )
                     Text(
-                        stringResource(R.string.profile_unique_id, previewId),
-                        style = EntangleMonoTextStyle,
+                        nameInput.trim().takeIf { it.isNotBlank() }?.let {
+                            stringResource(R.string.profile_reading_space, it)
+                        }
+                            ?: stringResource(R.string.profile_unique_id),
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.testTag("profileUniqueIdText"),
                     )
                 }
             }
@@ -265,6 +275,148 @@ internal fun ProfileStatsSheet(
                 )
             }
 
+            if (stats.last7DaysMs.any { it.second > 0L }) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(stringResource(R.string.profile_seven_day_rhythm), style = MaterialTheme.typography.titleSmall)
+                        val maxMs = stats.last7DaysMs.maxOf { it.second }.coerceAtLeast(60_000L)
+                        Row(
+                            Modifier.fillMaxWidth().height(76.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Bottom,
+                        ) {
+                            stats.last7DaysMs.forEach { (dayLabel, ms) ->
+                                val barFraction = (ms.toFloat() / maxMs.toFloat()).coerceIn(0.08f, 1f)
+                                val dayDescription =
+                                    stringResource(
+                                        R.string.profile_day_reading,
+                                        dayLabel,
+                                        (ms / 60_000L).toInt(),
+                                    )
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Bottom,
+                                    modifier =
+                                        Modifier
+                                            .weight(1f)
+                                            .semantics { contentDescription = dayDescription },
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .width(18.dp)
+                                            .height((48.dp * barFraction))
+                                            .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp))
+                                            .background(
+                                                if (ms > 0L) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                                },
+                                            ),
+                                    )
+                                    Text(
+                                        dayLabel.take(2),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(top = 4.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            stringResource(R.string.profile_yearly_goal),
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            stringResource(
+                                R.string.profile_yearly_goal_progress,
+                                finishedBooksCount,
+                                yearlyBookGoal,
+                            ),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    val goalDescription =
+                        stringResource(
+                            R.string.profile_yearly_goal_description,
+                            finishedBooksCount,
+                            yearlyBookGoal.coerceAtLeast(1),
+                        )
+                    LinearProgressIndicator(
+                        progress = { (finishedBooksCount.toFloat() / yearlyBookGoal.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f) },
+                        modifier =
+                            Modifier.fillMaxWidth().semantics {
+                                contentDescription = goalDescription
+                            },
+                    )
+                    val goalLabels =
+                        listOf(6, 12, 24, 52).associateWith {
+                            stringResource(R.string.profile_goal_option, it)
+                        }
+                    EntangleConnectedToggleGroup(
+                        items = listOf(6, 12, 24, 52),
+                        selected = { yearlyBookGoal == it },
+                        label = { goalLabels.getValue(it) },
+                        onSelect = onChangeYearlyGoal,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+
+            val firstChapter = stringResource(R.string.profile_milestone_first_chapter)
+            val threeDayStreak = stringResource(R.string.profile_milestone_streak_3)
+            val weeklongReader = stringResource(R.string.profile_milestone_streak_7)
+            val bookFinisher = stringResource(R.string.profile_milestone_finisher)
+            val tenHours = stringResource(R.string.profile_milestone_hours)
+            val noteKeeper = stringResource(R.string.profile_milestone_notes)
+            val milestones =
+                buildList {
+                    if (stats.sessionsCount >= 1) add(firstChapter)
+                    if (stats.currentStreakDays >= 3 || stats.longestStreakDays >= 3) add(threeDayStreak)
+                    if (stats.currentStreakDays >= 7 || stats.longestStreakDays >= 7) add(weeklongReader)
+                    if (finishedBooksCount >= 1) add(bookFinisher)
+                    if (stats.totalReadingMs >= 10L * 3_600_000L) add(tenHours)
+                    if (highlightsCount >= 10) add(noteKeeper)
+                }
+            if (milestones.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(stringResource(R.string.profile_milestones), style = MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        milestones.forEach { badge ->
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                            ) {
+                                Text(
+                                    badge,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             if (stats.topBooks.isNotEmpty()) {
                 Text(stringResource(R.string.profile_reading_time_by_book), style = MaterialTheme.typography.titleSmall)
                 Surface(
@@ -332,7 +484,7 @@ internal fun ProfileStatsSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
             Text(
-                stringResource(R.string.profile_privacy_note, previewId),
+                stringResource(R.string.profile_privacy_note),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -341,7 +493,7 @@ internal fun ProfileStatsSheet(
             }
             @OptIn(ExperimentalMaterial3ExpressiveApi::class)
             val buttonShapes = ButtonDefaults.shapes()
-            val savedNotice = stringResource(R.string.profile_saved, previewId)
+            val savedNotice = stringResource(R.string.profile_saved)
             val resetNotice = stringResource(R.string.profile_stats_reset)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 @OptIn(ExperimentalMaterial3ExpressiveApi::class)

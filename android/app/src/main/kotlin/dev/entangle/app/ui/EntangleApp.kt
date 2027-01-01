@@ -431,6 +431,16 @@ fun EntangleApp(
                                                         .find { it.id == docId }
                                                         ?.let(openReader)
                                                 },
+                                                onOpenStreamBook = { streamBook ->
+                                                    val discoverHint = discover.consumePendingCatalogHint(streamBook.title)
+                                                    viewModel.openStreamBook(
+                                                        title = streamBook.title,
+                                                        file = streamBook.file,
+                                                        mediaType = streamBook.mediaType,
+                                                        discoverHint = discoverHint,
+                                                    )
+                                                    nav.navigate(READER) { launchSingleTop = true }
+                                                },
                                                 onPickFile = {
                                                     picker.launch(LocalLibraryRepository.supportedTypes.toTypedArray())
                                                 },
@@ -473,6 +483,11 @@ fun EntangleApp(
                                         onPageChange = viewModel::changePage,
                                         onPositionChange = { page, scroll ->
                                             viewModel.saveReaderScroll(displayedDocumentId, page, scroll)
+                                        },
+                                        onProgressChange = { progress ->
+                                            displayedDocumentId?.let {
+                                                viewModel.setDocumentProgressFraction(it, progress)
+                                            }
                                         },
                                         onSelectPassage = viewModel::selectPassage,
                                         onJumpToPassage = { viewModel.jumpToPassage(it) },
@@ -531,6 +546,7 @@ fun EntangleApp(
                                         loadPdfPage = viewModel::loadRemoteAwarePreview,
                                         onHydrateBook = viewModel::hydrateRemoteDocument,
                                         onUpdateReadingSettings = viewModel::updateReadingSettings,
+                                        onSaveStreamToLibrary = { viewModel.saveCurrentStreamToLibrary(skipIndexing = true) },
                                         exitLabel = if (readerRoute == RESEARCH_READER) "Back to research" else "Back",
                                     )
                                 }

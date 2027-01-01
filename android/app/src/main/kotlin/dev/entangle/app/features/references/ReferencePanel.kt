@@ -154,7 +154,7 @@ fun ReferencePanel(
                 }
             }
             Text(
-                if (selected == null) "Passage connections" else "Reference",
+                if (selected == null) "Related passages" else "Reference",
                 modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.titleLarge.copy(fontFamily = FontFamily.Serif),
             )
@@ -253,7 +253,7 @@ fun ReferencePanel(
             ) {
                 if (state.reviewLoading) LoadingIndicator(Modifier.size(20.dp))
                 Text(
-                    if (state.reviewLoading) "AI reviewing" else state.reviewNotice.orEmpty(),
+                    if (state.reviewLoading) "Checking connections…" else state.reviewNotice.orEmpty(),
                     Modifier.weight(1f),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -286,7 +286,7 @@ fun ReferencePanel(
                 state.error != null -> item { Text(state.error, Modifier.padding(vertical = 12.dp)) }
                 visibleReferences.isEmpty() ->
                     item {
-                        val scope = if (state.otherBooksOnly) "other indexed books" else "your indexed books"
+                        val scope = if (state.otherBooksOnly) "your other books" else "your books"
                         Text(stringResource(R.string.references_no_supported_matches, scope), Modifier.padding(vertical = 12.dp))
                     }
                 selected != null ->
@@ -525,12 +525,12 @@ private fun RelatedPassage(
             reference.conflictKind == "polarity-conflict" -> "Contradiction candidate"
             reference.conflictKind == "modality-difference" -> "Modality differs"
             reference.verificationStatus == "semantic-distributional-candidate" -> "Similar terminology"
-            reference.discoveryChannel == "SEMANTIC_SIMILARITY" -> "Similar meaning · Not a verified relationship"
+            reference.discoveryChannel == "SEMANTIC_SIMILARITY" -> "Similar meaning · Not a verified link"
             reference.epistemicStatus == "verified-assertion" -> "Verified assertion"
             documentCitation -> "Document citation"
             reference.discoveryChannel == "BIBLIOGRAPHIC" -> "Scholarly citation"
             reference.epistemicStatus == "observed-assertion" || typed -> "Observed assertion"
-            reference.discoveryChannel == "CONCEPT_MATCH" -> "Same concept"
+            reference.discoveryChannel == "CONCEPT_MATCH" -> "Same idea"
             else -> "Lexical wording match"
         }
     val status =

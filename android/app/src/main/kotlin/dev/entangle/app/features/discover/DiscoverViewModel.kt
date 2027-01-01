@@ -5,11 +5,18 @@ import android.app.DownloadManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.OpenableColumns
+import android.webkit.CookieManager
 import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.entangle.app.data.DiscoverCatalogHint
 import dev.entangle.app.data.LocalLibraryRepository
+import dev.entangle.app.features.discover.plugins.InstalledPlugin
+import dev.entangle.app.features.discover.plugins.PluginRepository
+import dev.entangle.app.features.discover.plugins.PluginRuntime
+import dev.entangle.app.features.discover.plugins.RemotePluginListing
+import dev.entangle.app.features.discover.plugins.SharedPrefsPluginStorage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -58,17 +65,23 @@ internal data class DiscoverState(
     val downloads: List<ArchiveDownload> = emptyList(),
     val notice: String? = null,
     val lastImportedDocumentId: String? = null,
+    val pluginBusy: Boolean = false,
+    val pluginBusyPluginId: String? = null,
 )
 
 internal class DiscoverViewModel(
     application: Application,
 ) : AndroidViewModel(application) {
-    var cachedPage: Pair<CatalogueRequest, CataloguePage>? = null
+    var cachedPage: Pair<String, CataloguePage>? = null
     private val pendingHints = linkedMapOf<String, DiscoverCatalogHint>()
     private val discoverPrefs = application.getSharedPreferences("entangle_discover_prefs", android.content.Context.MODE_PRIVATE)
     private val manager = application.getSystemService(DownloadManager::class.java)
     private val mutableState = MutableStateFlow(DiscoverState())
     val state = mutableState.asStateFlow()
+
+    val pluginRuntime = PluginRuntime(storageBackend = SharedPrefsPluginStorage(application))
+    val pluginRepository = PluginRepository(baseDir = application.noBackupFilesDir, runtime = pluginRuntime)
+    val pluginSnapshot = pluginRepository.snapshot
 
     fun preferredZLibraryHost(): String {
         val saved = discoverPrefs.getString("zlib_preferred_host", null)?.trim()
@@ -98,15 +111,176 @@ internal class DiscoverViewModel(
 
     fun consumePendingCatalogHint(title: String): DiscoverCatalogHint? {
         val key = title.trim().lowercase()
-        return synchronized(pendingHints) {
-            pendingHints.remove(key) ?: pendingHints.entries.lastOrNull()?.value
+        synchronized(pendingHints) {
+            return pendingHints.remove(key)
         }
     }
 
     fun showNotice(
         message: String?,
         importedDocumentId: String? = null,
-    ) = mutableState.update { it.copy(notice = message, lastImportedDocumentId = importedDocumentId) }
+    ) {
+        mutableState.update {
+            it.copy(
+                notice = message,
+                lastImportedDocumentId = importedDocumentId ?: if (message == null) null else it.lastImportedDocumentId,
+            )
+        }
+    }
+
+    fun markLastImportedDocument(docId: String?) {
+        mutableState.update { it.copy(lastImportedDocumentId = docId) }
+    }
+
+    fun addPluginRepository(url: String) {
+        if (mutableState.value.pluginBusy) return
+        mutableState.update { it.copy(pluginBusy = true, notice = null) }
+        viewModelScope.launch {
+            try {
+                val added = pluginRepository.addRepository(url)
+                showNotice("Added source list (${added.size} sources available).")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                showNotice(error.message ?: "Couldn’t load that source list.")
+            } finally {
+                mutableState.update { it.copy(pluginBusy = false) }
+            }
+        }
+    }
+
+    fun removePluginRepository(url: String) {
+        viewModelScope.launch {
+            runCatching { pluginRepository.removeRepository(url) }
+        }
+    }
+
+    fun refreshPluginRepositories() {
+        if (mutableState.value.pluginBusy) return
+        mutableState.update { it.copy(pluginBusy = true, notice = null) }
+        viewModelScope.launch {
+            try {
+                val updates = pluginRepository.refreshRepositories()
+                val msg =
+                    if (updates > 0) {
+                        "$updates source update${if (updates == 1) "" else "s"} available."
+                    } else {
+                        "All reading sources are up to date."
+                    }
+                showNotice(msg)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                showNotice(error.message ?: "Couldn’t refresh source lists.")
+            } finally {
+                mutableState.update { it.copy(pluginBusy = false) }
+            }
+        }
+    }
+
+    fun installPlugin(listing: RemotePluginListing) {
+        if (mutableState.value.pluginBusy) return
+        mutableState.update { it.copy(pluginBusy = true, pluginBusyPluginId = listing.id, notice = null) }
+        viewModelScope.launch {
+            try {
+                val installed = pluginRepository.installFromListing(listing)
+                showNotice("Installed ${installed.name}.")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                showNotice(error.message ?: "Couldn’t install ${listing.name}.")
+            } finally {
+                mutableState.update { it.copy(pluginBusy = false, pluginBusyPluginId = null) }
+            }
+        }
+    }
+
+    fun updatePlugin(pluginId: String) {
+        if (mutableState.value.pluginBusy) return
+        mutableState.update { it.copy(pluginBusy = true, pluginBusyPluginId = pluginId, notice = null) }
+        viewModelScope.launch {
+            try {
+                val updated = pluginRepository.updatePlugin(pluginId)
+                cachedPage = null
+                showNotice("Updated ${updated.name} to ${updated.version}.")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                showNotice(error.message ?: "Couldn’t update source.")
+            } finally {
+                mutableState.update { it.copy(pluginBusy = false, pluginBusyPluginId = null) }
+            }
+        }
+    }
+
+    fun updateAllPlugins() {
+        if (mutableState.value.pluginBusy) return
+        mutableState.update { it.copy(pluginBusy = true, notice = null) }
+        viewModelScope.launch {
+            try {
+                val (updated, failed) = pluginRepository.updateAllPlugins()
+                cachedPage = null
+                val msg =
+                    when {
+                        updated > 0 && failed == 0 -> "Updated $updated source${if (updated == 1) "" else "s"}."
+                        updated > 0 -> "Updated $updated source${if (updated == 1) "" else "s"}, $failed failed."
+                        else -> "No updates succeeded."
+                    }
+                showNotice(msg)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                showNotice(error.message ?: "Couldn’t update sources.")
+            } finally {
+                mutableState.update { it.copy(pluginBusy = false) }
+            }
+        }
+    }
+
+    fun importLocalPlugin(uri: Uri) {
+        if (mutableState.value.pluginBusy) return
+        mutableState.update { it.copy(pluginBusy = true, notice = null) }
+        viewModelScope.launch {
+            try {
+                val (bytes, name) =
+                    withContext(Dispatchers.IO) {
+                        val cr = getApplication<Application>().contentResolver
+                        val displayName =
+                            cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                                if (cursor.moveToFirst()) cursor.getString(0) else null
+                            } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "local_source.js"
+                        val content = cr.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
+                        content to displayName
+                    }
+                val installed = pluginRepository.importLocalBytes(bytes, name)
+                showNotice("Installed ${installed.name} from file.")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                showNotice(error.message ?: "Couldn’t install that file as a source.")
+            } finally {
+                mutableState.update { it.copy(pluginBusy = false) }
+            }
+        }
+    }
+
+    fun setPluginEnabled(
+        pluginId: String,
+        enabled: Boolean,
+    ) {
+        viewModelScope.launch {
+            runCatching { pluginRepository.setPluginEnabled(pluginId, enabled) }
+        }
+    }
+
+    fun uninstallPlugin(pluginId: String) {
+        viewModelScope.launch {
+            runCatching {
+                pluginRepository.uninstallPlugin(pluginId)
+                cachedPage = null
+            }
+        }
+    }
 
     fun downloadAndAutoImport(
         title: String,
@@ -206,6 +380,7 @@ internal class DiscoverViewModel(
 
     fun downloadMangaChaptersAndImport(
         title: String,
+        plugin: InstalledPlugin,
         chapters: List<RemoteChapter>,
         onImportLocal: (title: String, downloaded: File, mediaType: String, skipIndexing: Boolean) -> Unit,
     ) {
@@ -216,21 +391,24 @@ internal class DiscoverViewModel(
             } else {
                 "$title (${chapters.first().number}–${chapters.last().number})"
             }
-        mutableState.update { it.copy(activeTask = "Downloading $volumeTitle…", progressPercent = null, notice = null) }
+        mutableState.update { it.copy(activeTask = "Saving $volumeTitle…", progressPercent = null, notice = null) }
         viewModelScope.launch {
             try {
+                val cookies = runCatching { CookieManager.getInstance().getCookie(plugin.site) }.getOrNull()
                 val cbz =
-                    downloadMangaDexChaptersAsCbz(
+                    downloadMangaChaptersAsCbz(
                         cacheDir = getApplication<Application>().cacheDir,
                         title = volumeTitle,
                         chapters = chapters,
+                        fetchPages = { ch -> pluginRepository.fetchMangaPages(plugin.id, ch) },
+                        defaultCookies = cookies,
                         onProgress = { msg -> mutableState.update { it.copy(activeTask = msg) } },
                     )
                 onImportLocal(volumeTitle, cbz, "application/vnd.comicbook+zip", true)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                showNotice(error.message ?: "Failed to download manga chapters.")
+                showNotice(error.message ?: "Failed to save manga chapters.")
             } finally {
                 mutableState.update { it.copy(activeTask = null, progressPercent = null) }
             }
@@ -240,11 +418,11 @@ internal class DiscoverViewModel(
     fun downloadNovelChaptersAndImport(
         title: String,
         author: String,
+        plugin: InstalledPlugin,
         chapters: List<RemoteChapter>,
         skipIndexing: Boolean = true,
-        onImportLocal: (title: String, downloaded: File, mediaType: String, skipIndexing: Boolean) -> Unit,
-        source: ArchiveCatalogue = ArchiveCatalogue.ReadNovelFull,
         coverUrl: String? = null,
+        onImportLocal: (title: String, downloaded: File, mediaType: String, skipIndexing: Boolean) -> Unit,
     ) {
         if (mutableState.value.activeTask != null) return
         val bookTitle =
@@ -253,24 +431,33 @@ internal class DiscoverViewModel(
             } else {
                 "$title (Ch. ${chapters.first().number}–${chapters.last().number})"
             }
-        mutableState.update { it.copy(activeTask = "Downloading $bookTitle…", progressPercent = null, notice = null) }
+        mutableState.update { it.copy(activeTask = "Saving $bookTitle…", progressPercent = null, notice = null) }
         viewModelScope.launch {
             try {
+                val headers =
+                    buildMap {
+                        if (plugin.site.isNotBlank()) put("Referer", plugin.site)
+                        runCatching { CookieManager.getInstance().getCookie(plugin.site) }
+                            .getOrNull()
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { put("Cookie", it) }
+                    }
                 val htmlFile =
                     downloadNovelChaptersAsHtml(
                         cacheDir = getApplication<Application>().cacheDir,
                         title = bookTitle,
                         author = author,
                         chapters = chapters,
+                        fetchChapter = { ch -> pluginRepository.fetchNovelChapterBody(plugin.id, ch) },
                         onProgress = { msg -> mutableState.update { it.copy(activeTask = msg) } },
-                        source = source,
                         coverUrl = coverUrl,
+                        coverHeaders = headers,
                     )
                 onImportLocal(bookTitle, htmlFile, "text/html", skipIndexing)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                showNotice(error.message ?: "Failed to download web novel chapters.")
+                showNotice(error.message ?: "Failed to save chapters.")
             } finally {
                 mutableState.update { it.copy(activeTask = null, progressPercent = null) }
             }
@@ -288,7 +475,6 @@ internal class DiscoverViewModel(
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    // A separate subdirectory per request preserves the name and supports duplicate downloads.
                     val path = "Entangle/${UUID.randomUUID()}/${Uri.encode(filename)}"
                     val request =
                         DownloadManager

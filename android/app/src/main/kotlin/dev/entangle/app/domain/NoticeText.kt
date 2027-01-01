@@ -11,7 +11,7 @@ import androidx.annotation.StringRes
 sealed interface NoticeText {
     data class Resource(
         @param:StringRes val resId: Int,
-        val args: List<String> = emptyList(),
+        val args: List<Any> = emptyList(),
     ) : NoticeText
 
     data class Literal(
@@ -25,5 +25,5 @@ sealed interface NoticeText {
 
 fun NoticeText(
     @StringRes resId: Int,
-    args: List<String> = emptyList(),
+    args: List<Any> = emptyList(),
 ): NoticeText = NoticeText.Resource(resId, args)

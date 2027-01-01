@@ -63,20 +63,29 @@ class OrganizeCoordinatorTest {
         assertEquals(0, metadataChanged)
         assertEquals(listOf(true, false), organizing)
         assertEquals(NoticeText(dev.entangle.app.R.string.organize_matching), statuses.first())
+        assertTrue(
+            statuses.contains(
+                NoticeText(
+                    dev.entangle.app.R.string.organize_checking,
+                    listOf(1, 2, "Book d1"),
+                ),
+            ),
+        )
         assertNull(statuses.last())
     }
 
     @Test
-    fun withoutACategoryOnlyCatalogMetadataChanges() {
+    fun withoutACategoryPersistsTheCachedAuthorAndClearsTheLegacyCopy() {
         organizer.resolution = null
         organizer.cached["d1"] = BookCatalogEntry(author = "Cached Author", isbn = "isbn-1")
 
         coordinator.organize(listOf(document("d1") to null), showBanner = false, onlineLookupEnabled = true)
 
-        assertEquals(0, libraryChanged)
-        assertEquals(1, metadataChanged)
-        assertTrue(organizer.assignments.isEmpty())
-        assertEquals("Cached Author", organizer.cached["d1"]?.author)
+        assertEquals(1, libraryChanged)
+        assertEquals(0, metadataChanged)
+        assertEquals(listOf("d1" to null), organizer.assignments)
+        assertEquals(mapOf("d1" to "Cached Author"), organizer.persistedAuthors)
+        assertNull(organizer.cached["d1"]?.author)
         assertEquals("isbn-1", organizer.cached["d1"]?.isbn)
         assertEquals(42L, organizer.cached["d1"]?.updatedAtMs)
         assertTrue(statuses.isEmpty())
@@ -84,7 +93,29 @@ class OrganizeCoordinatorTest {
     }
 
     @Test
+    fun retryPreservesCachedRealCategoryAndAssignsIt() {
+        organizer.resolution = null
+        organizer.cached["d1"] =
+            BookCatalogEntry(
+                primaryCategory = "Pathology",
+                subjects = listOf("Pathology", "Medical / Pathology"),
+                isbn = "9780443264528",
+                source = "open_library",
+            )
+
+        coordinator.organize(listOf(document("d1") to null), showBanner = false, onlineLookupEnabled = true)
+
+        assertEquals(listOf("d1" to "cat-Pathology"), organizer.assignments)
+        assertEquals("Pathology", organizer.cached["d1"]?.primaryCategory)
+        assertEquals(listOf("Pathology", "Medical / Pathology"), organizer.cached["d1"]?.subjects)
+        assertEquals("9780443264528", organizer.cached["d1"]?.isbn)
+        assertEquals("open_library", organizer.cached["d1"]?.source)
+        assertEquals(1, libraryChanged)
+    }
+
+    @Test
     fun aFailedAssignmentDoesNotCountAsAChange() {
+        organizer.resolution = organizer.resolution?.copy(author = null)
         organizer.assignResult = false
 
         coordinator.organize(listOf(document("d1") to null), showBanner = false, onlineLookupEnabled = true)
@@ -100,8 +131,9 @@ class OrganizeCoordinatorTest {
 
         coordinator.organize(listOf(document("d1") to null), showBanner = false, onlineLookupEnabled = true)
 
-        assertEquals("Cached", organizer.cached["d1"]?.author)
-        assertEquals(1, metadataChanged)
+        assertEquals("Cached", organizer.persistedAuthors["d1"])
+        assertNull(organizer.cached["d1"]?.author)
+        assertEquals(1, libraryChanged)
     }
 
     @Test
@@ -117,8 +149,9 @@ class OrganizeCoordinatorTest {
 
     private class FakeOrganizer : LibraryOrganizer {
         val cached = mutableMapOf<String, BookCatalogEntry>()
+        val persistedAuthors = mutableMapOf<String, String>()
         val resolvedTitles = mutableListOf<String>()
-        val assignments = mutableListOf<Pair<String, String>>()
+        val assignments = mutableListOf<Pair<String, String?>>()
         var resolution: CatalogLookupResult? =
             CatalogLookupResult(author = "Author", primaryCategory = "Medicine", source = "google_books")
         var assignResult = true
@@ -145,11 +178,20 @@ class OrganizeCoordinatorTest {
             cached[documentId] = entry
         }
 
+        override suspend fun persistCatalogAuthor(
+            documentId: String,
+            author: String,
+        ): Boolean {
+            if (persistedAuthors.containsKey(documentId)) return false
+            persistedAuthors[documentId] = author
+            return true
+        }
+
         override suspend fun resolveOrCreateCategory(name: String): String = "cat-$name"
 
         override suspend fun assignCategory(
             documentId: String,
-            categoryId: String,
+            categoryId: String?,
         ): Boolean {
             assignments += documentId to categoryId
             return assignResult

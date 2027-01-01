@@ -4,6 +4,7 @@ mod bibliography;
 mod clause_extraction;
 mod concept_extraction;
 mod extraction;
+pub use extraction::PdfDocumentMetadata;
 mod graph;
 mod graph_sqlite;
 mod models;
@@ -42,11 +43,13 @@ use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
 
-const CURRENT_SCHEMA_VERSION: i32 = 18;
+const CURRENT_SCHEMA_VERSION: i32 = 20;
 const PROCESSING_VERSION: &str = "entangle-keyphrases-v4";
 const ASSERTION_INDEX_VERSION: u32 = 2;
 const ASSERTION_PROCESSING_VERSION: &str = "entangle-assertions-v2";
 const INSERT_QUEUED_PASSAGE: &str = "INSERT INTO extraction_queue(document_id,ordinal,section,page_number,text,start_offset,end_offset,extraction_method) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)";
+const DOCUMENT_COLUMNS: &str = "d.id,d.title,d.local_path,d.media_type,r.page_index,r.scroll_offset,d.ingestion_state,d.indexed_passages,d.error,d.category_id,d.last_read_at,d.suggested_category_id,d.classification_confidence,d.source_provider,d.source_locator,d.remote_etag,d.content_hash,d.file_size_bytes,d.cached_locally,d.last_accessed_at,coalesce(m.reading_status,'unread'),CASE WHEN d.media_type='application/pdf' THEN d.pdf_page_count ELSE 0 END,m.rating,m.author,m.series_name,m.series_index,m.description,m.progress_fraction,m.finished_at";
+const DOCUMENT_JOIN: &str = "documents d JOIN reading_positions r ON d.id=r.document_id LEFT JOIN document_metadata m ON m.document_id=d.id";
 const PASSAGE_COLUMNS: &str = "p.id,d.id,d.title,p.edition_id,p.section,p.page_number,p.ordinal,p.text,p.start_offset,p.end_offset,p.extraction_method,p.processing_version";
 const PASSAGE_JOIN: &str = "passages p JOIN document_editions e ON e.id=p.edition_id JOIN documents d ON d.id=e.document_id";
 
@@ -64,6 +67,81 @@ fn column_exists(connection: &Connection, table: &str, column: &str) -> Result<b
         params![table, column],
         |row| row.get(0),
     )?)
+}
+
+fn table_exists(connection: &Connection, table: &str) -> Result<bool, CoreError> {
+    Ok(connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+        [table],
+        |row| row.get(0),
+    )?)
+}
+
+/// Early local v19 builds stored metadata fields directly on `documents` before the side table
+/// shipped. Preserve those rows before later migrations assume `document_metadata` exists.
+fn repair_early_v19_layout(connection: &mut Connection) -> Result<(), CoreError> {
+    if schema_version(connection)? != 19 || table_exists(connection, "document_metadata")? {
+        return Ok(());
+    }
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute_batch(include_str!("migration_v19.sql"))?;
+    let legacy_columns = [
+        "reading_status",
+        "total_pages",
+        "rating",
+        "author",
+        "series_name",
+        "series_index",
+        "description",
+        "finished_at",
+    ];
+    let mut has_legacy_columns = true;
+    for column in legacy_columns {
+        has_legacy_columns = has_legacy_columns && column_exists(&tx, "documents", column)?;
+    }
+    if has_legacy_columns {
+        let rows = tx
+            .prepare(
+                "SELECT d.id,d.reading_status, \
+                    CASE WHEN d.total_pages>0 AND (r.page_index>0 OR d.last_read_at IS NOT NULL) \
+                        THEN min(1.0,(r.page_index+1.0)/d.total_pages) ELSE NULL END, \
+                    CASE WHEN d.rating BETWEEN 1 AND 5 THEN CAST(d.rating AS INTEGER) ELSE NULL END, \
+                    d.author,d.series_name,d.series_index,d.description,d.finished_at \
+                 FROM documents d JOIN reading_positions r ON r.document_id=d.id",
+            )?
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<f64>>(2)?,
+                    row.get::<_, Option<u32>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<f64>>(6)?,
+                    row.get::<_, Option<String>>(7)?,
+                    row.get::<_, Option<String>>(8)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        for row in rows {
+            tx.execute(
+                "INSERT INTO document_metadata( \
+                    document_id,reading_status,progress_fraction,rating,author,series_name, \
+                    series_index,description,finished_at \
+                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9) \
+                 ON CONFLICT(document_id) DO UPDATE SET \
+                    reading_status=excluded.reading_status,progress_fraction=excluded.progress_fraction, \
+                    rating=excluded.rating,author=excluded.author,series_name=excluded.series_name, \
+                    series_index=excluded.series_index,description=excluded.description, \
+                    finished_at=excluded.finished_at",
+                params![
+                    row.0, row.1, row.2, row.3, row.4, row.5, row.6, row.7, row.8
+                ],
+            )?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 /// Applies every migration newer than `from` in version order.
@@ -160,6 +238,10 @@ fn apply_migrations(tx: &rusqlite::Transaction<'_>, from: i32) -> Result<(), Cor
             }
             17 => tx.execute_batch(include_str!("migration_v17.sql"))?,
             18 => tx.execute_batch(include_str!("migration_v18.sql"))?,
+            19 => tx.execute_batch(include_str!("migration_v19.sql"))?,
+            20 if !column_exists(tx, "document_metadata", "author_manual")? => {
+                tx.execute_batch(include_str!("migration_v20.sql"))?;
+            }
             _ => {}
         }
     }
@@ -289,6 +371,7 @@ impl Store {
                 Err(err) => return Err(err.into()),
             }
         }
+        repair_early_v19_layout(&mut connection)?;
         if schema_version(&connection)? < CURRENT_SCHEMA_VERSION {
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             // Another app or worker connection may have migrated while this connection waited.
@@ -514,6 +597,10 @@ impl Store {
             "INSERT INTO reading_positions(document_id) VALUES (?1)",
             [&document.id],
         )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO document_metadata(document_id) VALUES (?1)",
+            [&document.id],
+        )?;
         if run_heuristic {
             auto_classification::apply(&tx, &document.id, &document.title, 0)?;
         }
@@ -631,12 +718,13 @@ impl Store {
     }
 
     pub fn evictable_cached_documents(&self) -> Result<Vec<Document>, CoreError> {
-        let mut statement = self.connection.prepare(
-            "SELECT d.id,d.title,d.local_path,d.media_type,r.page_index,r.scroll_offset,d.ingestion_state,d.indexed_passages,d.error,d.category_id,d.last_read_at,d.suggested_category_id,d.classification_confidence,d.source_provider,d.source_locator,d.remote_etag,d.content_hash,d.file_size_bytes,d.cached_locally,d.last_accessed_at \
-             FROM documents d JOIN reading_positions r ON d.id=r.document_id \
+        let sql = format!(
+            "SELECT {DOCUMENT_COLUMNS} \
+             FROM {DOCUMENT_JOIN} \
              WHERE d.cached_locally=1 AND d.source_provider<>'local' AND d.source_locator IS NOT NULL AND d.ingestion_state IN ('ready','failed') \
-             ORDER BY coalesce(d.last_accessed_at,d.last_read_at,d.imported_at) ASC,d.id ASC",
-        )?;
+             ORDER BY coalesce(d.last_accessed_at,d.last_read_at,d.imported_at) ASC,d.id ASC"
+        );
+        let mut statement = self.connection.prepare(&sql)?;
         let items = statement
             .query_map([], document_row)?
             .collect::<Result<_, _>>()?;
@@ -644,7 +732,10 @@ impl Store {
     }
 
     pub fn documents(&self) -> Result<Vec<Document>, CoreError> {
-        let mut statement = self.connection.prepare("SELECT d.id,d.title,d.local_path,d.media_type,r.page_index,r.scroll_offset,d.ingestion_state,d.indexed_passages,d.error,d.category_id,d.last_read_at,d.suggested_category_id,d.classification_confidence,d.source_provider,d.source_locator,d.remote_etag,d.content_hash,d.file_size_bytes,d.cached_locally,d.last_accessed_at FROM documents d JOIN reading_positions r ON d.id=r.document_id ORDER BY d.imported_at DESC,d.id")?;
+        let sql = format!(
+            "SELECT {DOCUMENT_COLUMNS} FROM {DOCUMENT_JOIN} ORDER BY d.imported_at DESC,d.id"
+        );
+        let mut statement = self.connection.prepare(&sql)?;
         let items = statement
             .query_map([], document_row)?
             .collect::<Result<_, _>>()?;
@@ -657,7 +748,26 @@ impl Store {
     }
 
     pub fn find_document(&self, id: &str) -> Result<Option<Document>, CoreError> {
-        Ok(self.connection.query_row("SELECT d.id,d.title,d.local_path,d.media_type,r.page_index,r.scroll_offset,d.ingestion_state,d.indexed_passages,d.error,d.category_id,d.last_read_at,d.suggested_category_id,d.classification_confidence,d.source_provider,d.source_locator,d.remote_etag,d.content_hash,d.file_size_bytes,d.cached_locally,d.last_accessed_at FROM documents d JOIN reading_positions r ON d.id=r.document_id WHERE d.id=?1", [id], document_row).optional()?)
+        let sql = format!("SELECT {DOCUMENT_COLUMNS} FROM {DOCUMENT_JOIN} WHERE d.id=?1");
+        Ok(self
+            .connection
+            .query_row(&sql, [id], document_row)
+            .optional()?)
+    }
+
+    pub fn pdf_document_metadata(&self, id: &str) -> Result<PdfDocumentMetadata, CoreError> {
+        let path = self
+            .connection
+            .query_row(
+                "SELECT local_path FROM documents WHERE id=?1 AND media_type='application/pdf'",
+                [id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        match path {
+            Some(path) => extraction::pdf_document_metadata(&path),
+            None => Err(CoreError::InvalidDocument("PDF document does not exist")),
+        }
     }
 
     pub fn indexed_pdf_page_count(&self, id: &str) -> Result<u32, CoreError> {
@@ -734,19 +844,202 @@ impl Store {
             return Err(CoreError::InvalidDocument("document does not exist"));
         }
         let updated = self.connection.execute(
-            "UPDATE documents SET category_id=?2,category_manual=0,suggested_category_id=?2,classification_confidence=1.0 WHERE id=?1 AND category_manual=0",
+            "UPDATE documents SET category_id=?2,category_manual=0,suggested_category_id=?2, \
+             classification_confidence=CASE WHEN ?2 IS NULL THEN 0.0 ELSE 1.0 END \
+             WHERE id=?1 AND category_manual=0",
             params![document, category],
+        )?;
+        Ok(updated == 1)
+    }
+
+    /// Updates a catalog-derived author without overwriting a value edited by the user.
+    pub fn set_catalog_author(&self, document: &str, author: &str) -> Result<bool, CoreError> {
+        let normalized = author.trim();
+        if normalized.is_empty() || normalized.chars().count() > 200 {
+            return Err(CoreError::Validation(
+                "author must be between 1 and 200 characters".into(),
+            ));
+        }
+        let exists: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM documents WHERE id=?1)",
+            [document],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Err(CoreError::InvalidDocument("document does not exist"));
+        }
+        self.connection.execute(
+            "INSERT OR IGNORE INTO document_metadata(document_id) VALUES (?1)",
+            [document],
+        )?;
+        let updated = self.connection.execute(
+            "UPDATE document_metadata SET author=?2,author_manual=0 \
+             WHERE document_id=?1 AND author_manual=0 AND author IS NOT ?2",
+            params![document, normalized],
         )?;
         Ok(updated == 1)
     }
 
     pub fn mark_opened(&self, document: &str) -> Result<(), CoreError> {
         if self.connection.execute(
-            "UPDATE documents SET last_read_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?1",
+            "UPDATE documents SET last_read_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') \
+             WHERE id=?1",
             [document],
         )? != 1
         {
             return Err(CoreError::InvalidDocument("document does not exist"));
+        }
+        Ok(())
+    }
+
+    pub fn set_document_progress_fraction(
+        &self,
+        id: &str,
+        progress_fraction: f64,
+    ) -> Result<(), CoreError> {
+        if !progress_fraction.is_finite() || !(0.0..=1.0).contains(&progress_fraction) {
+            return Err(CoreError::Validation(
+                "progress_fraction must be between 0.0 and 1.0".into(),
+            ));
+        }
+        if !self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM documents WHERE id=?1)",
+            [id],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Err(CoreError::InvalidDocument("document does not exist"));
+        }
+        self.connection.execute(
+            "INSERT INTO document_metadata(document_id,progress_fraction) VALUES (?1,?2) \
+             ON CONFLICT(document_id) DO UPDATE SET progress_fraction=excluded.progress_fraction",
+            params![id, progress_fraction],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_document_details(
+        &mut self,
+        id: &str,
+        update: &DocumentDetailsUpdate,
+    ) -> Result<(), CoreError> {
+        if let Some(status) = update.reading_status.as_deref() {
+            if !matches!(
+                status,
+                "unread" | "want_to_read" | "reading" | "finished" | "paused"
+            ) {
+                return Err(CoreError::Validation(format!(
+                    "invalid reading_status '{status}'"
+                )));
+            }
+        }
+        if let Some(rating) = update.rating {
+            if !(1..=5).contains(&rating) {
+                return Err(CoreError::Validation(
+                    "rating must be between 1 and 5".into(),
+                ));
+            }
+        }
+        let current = self.document(id)?;
+        let next_title = update
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&current.title)
+            .to_string();
+        let next_author = match &update.author {
+            Some(a) => {
+                let t = a.trim();
+                if t.is_empty() {
+                    None
+                } else {
+                    Some(t.to_string())
+                }
+            }
+            None => current.author,
+        };
+        let next_series_name = match &update.series_name {
+            Some(s) => {
+                let t = s.trim();
+                if t.is_empty() {
+                    None
+                } else {
+                    Some(t.to_string())
+                }
+            }
+            None => current.series_name,
+        };
+        let next_series_index = if next_series_name.is_none() || update.clear_series_index {
+            None
+        } else {
+            update.series_index.or(current.series_index)
+        };
+        let next_description = match &update.description {
+            Some(d) => {
+                let t = d.trim();
+                if t.is_empty() {
+                    None
+                } else {
+                    Some(t.to_string())
+                }
+            }
+            None => current.description,
+        };
+        let next_status = update
+            .reading_status
+            .clone()
+            .unwrap_or(current.reading_status);
+        let next_rating = if update.clear_rating {
+            None
+        } else {
+            update.rating.or(current.rating)
+        };
+        let title_changed = next_title != current.title;
+
+        let tx = self.connection.transaction()?;
+        tx.execute(
+            "UPDATE documents SET title=?2 WHERE id=?1",
+            params![id, next_title],
+        )?;
+        tx.execute(
+            "INSERT INTO document_metadata( \
+                document_id,author,series_name,series_index,description,reading_status,rating,finished_at,author_manual \
+             ) VALUES (?1,?2,?3,?4,?5,?6,?7, \
+                CASE WHEN ?6='finished' THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE NULL END \
+                ,?8 \
+             ) ON CONFLICT(document_id) DO UPDATE SET \
+                author=excluded.author,series_name=excluded.series_name,series_index=excluded.series_index, \
+                description=excluded.description,reading_status=excluded.reading_status,rating=excluded.rating, \
+                author_manual=CASE WHEN ?8=1 THEN 1 ELSE document_metadata.author_manual END, \
+                finished_at=CASE WHEN excluded.reading_status='finished' \
+                    THEN coalesce(document_metadata.finished_at,excluded.finished_at) \
+                    ELSE NULL END",
+            params![
+                id,
+                next_author,
+                next_series_name,
+                next_series_index,
+                next_description,
+                next_status,
+                next_rating,
+                update.author.is_some()
+            ],
+        )?;
+        if title_changed {
+            tx.execute(
+                "DELETE FROM document_identifiers WHERE document_id=?1 AND id_type='TITLE_NORM'",
+                [id],
+            )?;
+            bibliography::register_document_title_tx(&tx, id, &next_title)?;
+            tx.execute(
+                "UPDATE bibliographic_references SET target_document_id=NULL,match_method=NULL,match_confidence=0 WHERE target_document_id=?1 AND match_method='exact-title'",
+                [id],
+            )?;
+            bibliography::resolve_bibliographic_links_tx(&tx)?;
+        }
+        tx.commit()?;
+        if title_changed {
+            self.invalidate_caches();
         }
         Ok(())
     }
@@ -2158,6 +2451,27 @@ impl Store {
         Ok(items)
     }
 
+    pub fn all_annotations(&self) -> Result<Vec<LibraryAnnotation>, CoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT a.id,a.document_id,a.passage_id,a.page_index,a.kind,a.quote,a.note,a.color,a.created_at, \
+             d.title,m.author,d.media_type \
+             FROM annotations a JOIN documents d ON d.id=a.document_id \
+             LEFT JOIN document_metadata m ON m.document_id=d.id \
+             ORDER BY a.created_at DESC,a.id",
+        )?;
+        let items = statement
+            .query_map([], |r| {
+                Ok(LibraryAnnotation {
+                    annotation: annotation_row(r)?,
+                    document_title: r.get(9)?,
+                    author: r.get(10)?,
+                    media_type: r.get(11)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(items)
+    }
+
     pub fn save_annotation(&self, annotation: &Annotation) -> Result<(), CoreError> {
         if annotation.id.is_empty()
             || !matches!(annotation.kind.as_str(), "highlight" | "note" | "bookmark")
@@ -2718,6 +3032,15 @@ fn document_row(r: &Row<'_>) -> rusqlite::Result<Document> {
         file_size_bytes: r.get::<_, i64>(17)?.max(0) as u64,
         cached_locally: r.get::<_, i32>(18)? != 0,
         last_accessed_at: r.get(19)?,
+        reading_status: r.get(20)?,
+        total_pages: r.get::<_, i64>(21)?.max(0) as u32,
+        rating: r.get(22)?,
+        author: r.get(23)?,
+        series_name: r.get(24)?,
+        series_index: r.get(25)?,
+        description: r.get(26)?,
+        progress_fraction: r.get(27)?,
+        finished_at: r.get(28)?,
     })
 }
 fn concept_row(r: &Row<'_>) -> rusqlite::Result<Concept> {

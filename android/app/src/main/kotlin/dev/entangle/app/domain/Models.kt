@@ -1,6 +1,25 @@
 package dev.entangle.app.domain
 
 import androidx.annotation.StringRes
+import dev.entangle.app.R
+import java.time.Instant
+import java.time.ZoneId
+
+enum class ReadingStatus(
+    val key: String,
+    @param:StringRes val labelRes: Int,
+) {
+    UNREAD("unread", R.string.reading_status_unread),
+    WANT_TO_READ("want_to_read", R.string.reading_status_want_to_read),
+    READING("reading", R.string.reading_status_reading),
+    FINISHED("finished", R.string.reading_status_finished),
+    PAUSED("paused", R.string.reading_status_paused),
+    ;
+
+    companion object {
+        fun fromKey(raw: String?): ReadingStatus = entries.firstOrNull { it.key == raw } ?: UNREAD
+    }
+}
 
 data class LibraryDocument(
     val id: String,
@@ -23,19 +42,64 @@ data class LibraryDocument(
     val fileSizeBytes: Long = 0L,
     val cachedLocally: Boolean = true,
     val lastAccessedAt: String? = null,
+    val readingStatus: String = "unread",
+    val totalPages: Int = 0,
+    val rating: Int? = null,
+    val author: String? = null,
+    val seriesName: String? = null,
+    val seriesIndex: Double? = null,
+    val description: String? = null,
+    val savedProgressFraction: Double? = null,
+    val finishedAt: String? = null,
 ) {
     val isIndexed: Boolean get() = ingestionState == "ready"
     val isAvailableRemotely: Boolean get() = sourceProvider == "google_drive" && !sourceLocator.isNullOrBlank()
     val isLegacyCloudSource: Boolean get() = sourceProvider == "s3" || sourceProvider == "webdav"
+    val statusEnum: ReadingStatus get() = ReadingStatus.fromKey(readingStatus)
+    val progressFraction: Float?
+        get() =
+            when {
+                statusEnum == ReadingStatus.FINISHED -> 1f
+                savedProgressFraction != null ->
+                    savedProgressFraction.toFloat().coerceIn(0f, 1f)
+                isPdf && totalPages > 0 && (lastReadAt != null || pageIndex > 0) ->
+                    ((pageIndex + 1).toFloat() / totalPages.toFloat()).coerceIn(0.02f, 1f)
+                else -> null
+            }
     val unavailableOriginalMessage: String get() =
         when {
-            isLegacyCloudSource -> "This book's previous cloud source is no longer supported. Indexed text is still available."
+            isLegacyCloudSource -> "This book's previous cloud source is no longer available. Your saved text and notes remain."
             sourceProvider == "google_drive_archive" ->
-                "This earlier edition has no downloadable original. Indexed text is still available."
-            else -> "The original is unavailable. Indexed text is still available."
+                "This earlier edition is no longer downloadable. Your saved text and notes remain."
+            else -> "The original file isn't on this device. Your saved text and notes remain."
         }
     val isPdf: Boolean get() = mediaType == "application/pdf"
+
+    fun finishedInYear(year: Int): Boolean =
+        statusEnum == ReadingStatus.FINISHED &&
+            runCatching {
+                Instant.parse(finishedAt).atZone(ZoneId.systemDefault()).year == year
+            }.getOrDefault(false)
 }
+
+data class DocumentDetailsUpdate(
+    val title: String? = null,
+    val author: String? = null,
+    val seriesName: String? = null,
+    val seriesIndex: Double? = null,
+    val clearSeriesIndex: Boolean = false,
+    val description: String? = null,
+    val readingStatus: String? = null,
+    val rating: Int? = null,
+    val clearRating: Boolean = false,
+)
+
+data class LibraryAnnotation(
+    val annotation: ReaderAnnotation,
+    val documentTitle: String,
+    val author: String? = null,
+    val mediaType: String = "",
+)
 
 enum class CacheBudgetOption(
     val label: String,
@@ -121,6 +185,9 @@ data class ReadingSettings(
     val ttsNarrationProfile: String = "natural",
     val ttsSpeed: Float = 1.0f,
     val ttsAllowKokoroCpuAdvanced: Boolean = false,
+    val developerOptionsEnabled: Boolean = false,
+    val libraryViewMode: String = "shelves",
+    val yearlyBookGoal: Int = 12,
 ) {
     /** Clamps every bounded field to the range shared by persistence and UI controls. */
     fun normalized(): ReadingSettings =
@@ -129,6 +196,8 @@ data class ReadingSettings(
             lineSpacing = lineSpacing.coerceIn(LINE_SPACING_RANGE),
             fontWeight = fontWeight.coerceIn(FONT_WEIGHT_RANGE),
             ttsSpeed = ttsSpeed.coerceIn(TTS_SPEED_RANGE),
+            yearlyBookGoal = yearlyBookGoal.coerceIn(1, 365),
+            libraryViewMode = libraryViewMode.takeIf { it in setOf("grid", "list") } ?: "shelves",
         )
 
     companion object {
@@ -212,11 +281,11 @@ enum class ConnectionGroup(
     val label: String,
 ) {
     ALL("All"),
-    RELATIONSHIPS("Related relationships"),
-    SAME_CONCEPT("Same concept"),
+    RELATIONSHIPS("Connected ideas"),
+    SAME_CONCEPT("Same topic"),
     SIMILAR_MEANING("Similar meaning"),
     SAME_PHRASE("Same phrase"),
-    LEXICAL("Text matches"),
+    LEXICAL("Word matches"),
     BIBLIOGRAPHIC("References"),
 }
 
@@ -497,9 +566,9 @@ enum class SearchLens(
     val key: String,
     val label: String,
 ) {
-    Occurrences("Occurrences", "Occurrences"),
-    PassageMeaning("PassageMeaning", "Passage Meaning"),
-    ConceptualClarity("ConceptualClarity", "Conceptual Clarity"),
+    Occurrences("Occurrences", "Exact Words"),
+    PassageMeaning("PassageMeaning", "Similar Meaning"),
+    ConceptualClarity("ConceptualClarity", "Big Ideas"),
 }
 
 data class DomainCategoryTemplate(
@@ -677,6 +746,7 @@ data class ReadingStatsSummary(
     val feedbackSubmitted: Int = 0,
     val dictionaryLookups: Int = 0,
     val topBooks: List<BookReadingStat> = emptyList(),
+    val last7DaysMs: List<Pair<String, Long>> = emptyList(),
 )
 
 data class AppUpdateRelease(

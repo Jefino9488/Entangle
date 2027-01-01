@@ -79,7 +79,7 @@ internal fun AppUpdateSheet(
                         color = MaterialTheme.colorScheme.primary,
                     )
                     Text(
-                        "v${state.currentVersionName.ifBlank { "0.1.0" }} (code ${state.currentVersionCode})",
+                        "v${state.currentVersionName.ifBlank { "0.1.0" }}",
                         style = MaterialTheme.typography.titleSmall,
                     )
                 }
@@ -93,7 +93,7 @@ internal fun AppUpdateSheet(
                 Column(Modifier.weight(1f)) {
                     Text(stringResource(R.string.app_updates_prereleases), style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "Receive preview builds published on GitHub Releases before 1.0.",
+                        "Receive preview builds before final release.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -168,9 +168,9 @@ internal fun AppUpdateSheet(
                 }
             }
 
-            state.verifiedSha256?.let { sha ->
+            state.verifiedSha256?.let {
                 Text(
-                    "SHA-256 verified: ${sha.take(16)}…${sha.takeLast(8)}",
+                    "Update verified and ready to install",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
                 )

@@ -429,6 +429,7 @@ internal fun ReaderOverviewTopBar(
     showReadAloudButton: Boolean = false,
     readAloudActive: Boolean = false,
     onReadAloud: () -> Unit = {},
+    onSaveStreamToLibrary: (() -> Unit)? = null,
     menuContent: @Composable () -> Unit,
 ) {
     Surface(
@@ -484,6 +485,15 @@ internal fun ReaderOverviewTopBar(
                     modifier = Modifier.testTag("readerReadAloud"),
                 ) {
                     HeadphonesIcon(active = readAloudActive)
+                }
+            }
+            if (onSaveStreamToLibrary != null) {
+                TextButton(
+                    onClick = onSaveStreamToLibrary,
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    modifier = Modifier.testTag("readerSaveStream"),
+                ) {
+                    Text(stringResource(R.string.action_save))
                 }
             }
             if (showAppearanceButton) {

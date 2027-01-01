@@ -10,6 +10,8 @@ import dev.entangle.app.telemetry.TelemetryPrefsStorage
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.format.TextStyle
+import java.util.Locale
 
 /**
  * Local-only reader profile and personal reading analytics store.
@@ -217,8 +219,14 @@ class UserProfileStatsStore(
                 ?: DEFAULT_DAILY_GOAL_MINUTES
         val todayMs = state.dailyReadingMs[today.toString()] ?: 0L
         var weekMs = 0L
-        for (offset in 0L..6L) {
-            weekMs += state.dailyReadingMs[today.minusDays(offset).toString()] ?: 0L
+        val last7Days = ArrayList<Pair<String, Long>>(7)
+        val locale = Locale.getDefault()
+        for (offset in 6L downTo 0L) {
+            val day = today.minusDays(offset)
+            val ms = state.dailyReadingMs[day.toString()] ?: 0L
+            weekMs += ms
+            val label = day.dayOfWeek.getDisplayName(TextStyle.SHORT, locale).take(3)
+            last7Days.add(label to ms)
         }
         val currentStreak = computeCurrentStreak(state.dailyReadingMs, today)
         val topBooks =
@@ -242,6 +250,7 @@ class UserProfileStatsStore(
             feedbackSubmitted = state.feedbackSubmitted,
             dictionaryLookups = state.dictionaryLookups,
             topBooks = topBooks,
+            last7DaysMs = last7Days,
         )
     }
 

@@ -82,7 +82,7 @@ internal fun KnowledgeScreen(
     var query by rememberSaveable { mutableStateOf("") }
     Column(Modifier.fillMaxSize().testTag("knowledgeScreen")) {
         ResearchHeader(
-            "Knowledge graph",
+            "Idea Web",
             if (center == null) {
                 onBack
             } else {
@@ -141,13 +141,13 @@ private fun KnowledgeBrowse(
                 if (result.ranked.isEmpty()) {
                     item { Text(stringResource(R.string.knowledge_import_hint)) }
                 } else {
-                    item { ResearchHeading("Most connected concepts") }
+                    item { ResearchHeading("Key topics") }
                     items(result.ranked, key = { it.concept.id }) { ranked ->
                         ConceptRow(ranked.concept, "${ranked.degree} connections", selectConcept)
                     }
                 }
                 if (result.groups.isNotEmpty()) {
-                    item { ResearchHeading("Connected groups") }
+                    item { ResearchHeading("Topic clusters") }
                     items(result.groups.size) { index ->
                         val group = result.groups[index]
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -161,7 +161,7 @@ private fun KnowledgeBrowse(
                 }
             }
             if (trails.isNotEmpty()) {
-                item { ResearchHeading("Saved research trails") }
+                item { ResearchHeading("Saved idea trails") }
                 items(trails, key = { it.id }) { trail ->
                     Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerLow) {
                         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -263,7 +263,7 @@ private fun ConceptGraph(
                         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             if (idInfo.aliases.isNotEmpty()) {
                                 Text(
-                                    "Observed spellings · ${idInfo.aliases.joinToString(", ")}",
+                                    "Also written as · ${idInfo.aliases.joinToString(", ")}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -271,10 +271,10 @@ private fun ConceptGraph(
                             if (idInfo.terminologyMappings.isNotEmpty()) {
                                 val codes =
                                     idInfo.terminologyMappings.joinToString(" · ") {
-                                        "${it.system}:${it.code} (${it.preferredTerm})"
+                                        it.preferredTerm
                                     }
                                 Text(
-                                    "Terminology · $codes",
+                                    "Related terms · $codes",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.primary,
                                 )

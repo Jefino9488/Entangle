@@ -51,6 +51,11 @@ class ReadingPreferences(
             ttsSpeed = preferences.getFloat("ttsSpeed", defaults.ttsSpeed),
             ttsAllowKokoroCpuAdvanced =
                 preferences.getBoolean("ttsAllowKokoroCpuAdvanced", defaults.ttsAllowKokoroCpuAdvanced),
+            developerOptionsEnabled =
+                preferences.getBoolean("developerOptionsEnabled", defaults.developerOptionsEnabled),
+            libraryViewMode =
+                preferences.getString("libraryViewMode", defaults.libraryViewMode) ?: defaults.libraryViewMode,
+            yearlyBookGoal = preferences.getInt("yearlyBookGoal", defaults.yearlyBookGoal),
         ).normalized()
     }
 
@@ -86,6 +91,9 @@ class ReadingPreferences(
             putString("ttsNarrationProfile", normalized.ttsNarrationProfile)
             putFloat("ttsSpeed", normalized.ttsSpeed)
             putBoolean("ttsAllowKokoroCpuAdvanced", normalized.ttsAllowKokoroCpuAdvanced)
+            putBoolean("developerOptionsEnabled", normalized.developerOptionsEnabled)
+            putString("libraryViewMode", normalized.libraryViewMode)
+            putInt("yearlyBookGoal", normalized.yearlyBookGoal)
         }
     }
 

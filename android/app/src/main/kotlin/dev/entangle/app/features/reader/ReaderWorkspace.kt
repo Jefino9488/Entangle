@@ -113,6 +113,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.entangle.app.R
 import dev.entangle.app.core.AppState
+import dev.entangle.app.core.EntangleViewModel
 import dev.entangle.app.data.CbzMangaArchive
 import dev.entangle.app.data.DocumentPreview
 import dev.entangle.app.data.EpubChapter
@@ -212,6 +213,8 @@ fun ReaderWorkspace(
     onDictionarySenseFeedback: (Int, String) -> Unit = { _, _ -> },
     onReaderSwitched: (String, String, LibraryDocument) -> Unit = { _, _, _ -> },
     onUpdateReadingSettings: (ReadingSettings) -> Unit = {},
+    onProgressChange: (Float) -> Unit = {},
+    onSaveStreamToLibrary: (() -> Unit)? = null,
 ) {
     val document = state.selectedDocument
     var dialog by rememberSaveable(document?.id) { mutableStateOf<String?>(null) }
@@ -236,9 +239,10 @@ fun ReaderWorkspace(
         }
         return
     }
+    val isStream = EntangleViewModel.isStreamDocumentId(document.id)
     var showLocalPdfImage by rememberSaveable(document.id) {
         mutableStateOf(
-            state.readingSettings.originalPdf && document.mediaType == "application/pdf",
+            (state.readingSettings.originalPdf || isStream) && document.mediaType == "application/pdf",
         )
     }
     val showPageImage = showLocalPdfImage || document.mediaType == "application/pdf" && document.isAvailableRemotely
@@ -690,6 +694,9 @@ fun ReaderWorkspace(
                                     onPageStateChanged = { p, total ->
                                         epubCurrentPage = p
                                         epubTotalPages = total
+                                        if (total > 0) {
+                                            onProgressChange((p + 1).toFloat() / total.toFloat())
+                                        }
                                     },
                                     onChapterPagesChanged = { pagesMap -> epubChapterPages = pagesMap },
                                     onAdjacentPagesChanged = { prevText, nextText ->
@@ -975,6 +982,7 @@ fun ReaderWorkspace(
                     menu = false
                     dialog = "ttsStart"
                 },
+                onSaveStreamToLibrary = onSaveStreamToLibrary.takeIf { isStream },
             ) {
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.reader_menu_contents)) },
@@ -1023,7 +1031,7 @@ fun ReaderWorkspace(
                         modifier = Modifier.testTag("currentPassageConnections"),
                     )
                 }
-                if (pdf && !document.isAvailableRemotely) {
+                if (pdf && !document.isAvailableRemotely && !isStream) {
                     DropdownMenuItem(
                         text = { Text(if (showPageImage) "Read as text" else "Original PDF page") },
                         onClick = {

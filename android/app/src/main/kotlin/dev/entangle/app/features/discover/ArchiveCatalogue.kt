@@ -21,45 +21,12 @@ internal enum class ArchiveCatalogue(
     /** Signed-in account page for browser-based providers. */
     val accountPath: String? = null,
 ) {
-    ZLibrary("Z-Library", "z-library.sk", usesWebBrowser = true, accountPath = "/my"),
-    Anna("Anna’s Archive", "annas-archive.gl", usesWebBrowser = true),
     InternetArchive("Internet Archive", "archive.org"),
-    Gutenberg("Project Gutenberg", "www.gutenberg.org"),
-    Chikari("Chikari (Novels)", "chikari.moe"),
-    NovelBuddy("Novel Buddy (Novels)", "novelbuddy.me"),
-    MVLEMPYR("MVLEMPYR (Novels)", "www.mvlempyr.io"),
-    NovelBin("NovelBin (Novels)", "novelping.com"),
-    FreeWebNovel("FreeWebNovel (Novels)", "freewebnovel.com"),
-    LibRead("LibRead (Novels)", "libread.com"),
-    BrightNovel("Bright Novel (Novels)", "brightnovels.com"),
-    WuxiaClick("WuxiaClick (Novels)", "wuxia.click"),
-    PawRead("PawRead (Novels)", "pawread.com"),
-    ReadNovelFreeBook("ReadNovelFreeBook", "readonlinefreebook.com"),
-    ReadNovelFull("ReadNovelFull (Novels)", "readnovelfull.com"),
-    RoyalRoad("Royal Road (Novels)", "royalroad.com"),
-    MangaDex("MangaDex (Manga)", "api.mangadex.org"),
-    StandardEbooks("Standard Ebooks", "standardebooks.org"),
     OpenLibrary("Open Library", "openlibrary.org"),
+    Gutenberg("Project Gutenberg", "www.gutenberg.org"),
     Arxiv("arXiv Papers", "export.arxiv.org"),
+    ZLibrary("Z-Library", "z-library.sk", usesWebBrowser = true, accountPath = "/my"),
     ;
-
-    val isNovelProvider: Boolean
-        get() =
-            this in
-                setOf(
-                    Chikari,
-                    NovelBuddy,
-                    MVLEMPYR,
-                    NovelBin,
-                    FreeWebNovel,
-                    LibRead,
-                    BrightNovel,
-                    WuxiaClick,
-                    PawRead,
-                    ReadNovelFreeBook,
-                    ReadNovelFull,
-                    RoyalRoad,
-                )
 
     fun owns(uri: Uri): Boolean {
         if (uri.scheme != "https" || uri.userInfo != null || uri.port !in setOf(-1, 443)) return false
@@ -101,12 +68,6 @@ internal data class CatalogueRequest(
         val base = Uri.Builder().scheme("https").authority(effectiveHost())
         when (provider) {
             ArchiveCatalogue.InternetArchive -> base.appendPath("search").appendQueryParameter("query", archiveQuery())
-            ArchiveCatalogue.Anna -> {
-                base.appendPath("search")
-                if (terms.isNotEmpty()) base.appendQueryParameter("q", terms)
-                if (language != CatalogueLanguage.Any) base.appendQueryParameter("lang", language.iso2)
-                if (subject.isNotEmpty()) base.appendQueryParameter("content", annaSubjects.getValue(subject))
-            }
             ArchiveCatalogue.ZLibrary -> {
                 if (subject.isNotEmpty()) base.appendPath("category").appendPath(zSubjects.getValue(subject))
                 if (terms.isNotEmpty() || language != CatalogueLanguage.Any || subject.isNotEmpty()) {
@@ -120,97 +81,6 @@ internal data class CatalogueRequest(
                 base.appendPath("ebooks").appendPath("search").appendPath("")
                 if (terms.isNotEmpty()) base.appendQueryParameter("query", terms)
             }
-            ArchiveCatalogue.Chikari -> {
-                if (terms.isNotEmpty()) {
-                    base.appendPath("search").appendQueryParameter("q", terms)
-                } else {
-                    base.appendPath("series")
-                }
-            }
-            ArchiveCatalogue.NovelBuddy -> {
-                if (terms.isNotEmpty()) {
-                    base.appendPath("search").appendQueryParameter("q", terms)
-                } else {
-                    base.appendPath("popular")
-                }
-            }
-            ArchiveCatalogue.MVLEMPYR -> {
-                if (terms.isNotEmpty()) {
-                    base.appendPath("novels").appendQueryParameter("search", terms)
-                } else {
-                    base.appendPath("novels")
-                }
-            }
-            ArchiveCatalogue.NovelBin -> {
-                if (terms.isNotEmpty()) {
-                    base.appendPath("search").appendQueryParameter("keyword", terms)
-                } else {
-                    base.appendPath("sort").appendPath("hot")
-                }
-            }
-            ArchiveCatalogue.FreeWebNovel, ArchiveCatalogue.LibRead -> {
-                if (terms.isNotEmpty()) {
-                    base.appendPath("search").appendQueryParameter("keyword", terms)
-                } else {
-                    base.appendPath("sort").appendPath("most-popular").appendPath("1")
-                }
-            }
-            ArchiveCatalogue.BrightNovel -> {
-                base.appendPath("series")
-                if (terms.isNotEmpty()) base.appendQueryParameter("search", terms)
-            }
-            ArchiveCatalogue.WuxiaClick -> {
-                if (terms.isNotEmpty()) {
-                    base.appendPath("search").appendPath(terms)
-                } else {
-                    base.appendPath("browse")
-                }
-            }
-            ArchiveCatalogue.PawRead -> {
-                if (terms.isNotEmpty()) {
-                    base.appendPath("search").appendPath("").appendQueryParameter("keywords", terms)
-                } else {
-                    base
-                        .appendPath("list")
-                        .appendPath("all-All")
-                        .appendPath("update")
-                        .appendPath("")
-                }
-            }
-            ArchiveCatalogue.ReadNovelFreeBook -> {
-                if (terms.isNotEmpty()) {
-                    base
-                        .appendPath("index")
-                        .appendPath("search")
-                        .appendPath("q")
-                        .appendPath(terms)
-                } else {
-                    base.appendPath("fantasy-c1")
-                }
-            }
-            ArchiveCatalogue.MangaDex -> {
-                base.authority("mangadex.org").appendPath("titles")
-                if (terms.isNotEmpty()) base.appendQueryParameter("q", terms)
-            }
-            ArchiveCatalogue.ReadNovelFull -> {
-                if (terms.isNotEmpty()) {
-                    base.appendPath("novel-list").appendPath("search").appendQueryParameter("keyword", terms)
-                } else {
-                    base.appendPath("novel-list").appendPath("most-popular-novel")
-                }
-            }
-            ArchiveCatalogue.RoyalRoad -> {
-                if (terms.isNotEmpty()) {
-                    base.appendPath("fictions").appendPath("search").appendQueryParameter("title", terms)
-                } else {
-                    base.appendPath("fictions").appendPath("bestrated")
-                }
-                if (page > 1) base.appendQueryParameter("page", page.toString())
-            }
-            ArchiveCatalogue.StandardEbooks -> {
-                base.appendPath("ebooks")
-                if (terms.isNotEmpty()) base.appendQueryParameter("query", terms)
-            }
             ArchiveCatalogue.OpenLibrary -> {
                 base.appendPath("search")
                 if (terms.isNotEmpty()) base.appendQueryParameter("q", terms) else base.appendQueryParameter("q", "subject:fiction")
@@ -220,10 +90,7 @@ internal data class CatalogueRequest(
                 if (terms.isNotEmpty()) base.appendQueryParameter("query", terms)
             }
         }
-        if (page > 1 &&
-            provider in
-            setOf(ArchiveCatalogue.InternetArchive, ArchiveCatalogue.Anna, ArchiveCatalogue.ZLibrary, ArchiveCatalogue.StandardEbooks)
-        ) {
+        if (page > 1 && provider in setOf(ArchiveCatalogue.InternetArchive, ArchiveCatalogue.ZLibrary)) {
             base.appendQueryParameter("page", page.toString())
         }
         return base.build()
@@ -240,7 +107,6 @@ internal data class CatalogueRequest(
     }
 }
 
-internal val annaSubjects = mapOf("Fiction" to "book_fiction", "Nonfiction" to "book_nonfiction", "Comics" to "book_comic")
 internal val zSubjects = mapOf("Fiction" to "14", "Medicine" to "24", "Science" to "33", "History" to "17", "Poetry" to "28")
 
 internal fun directFileUri(input: String): Uri? {
@@ -253,7 +119,6 @@ internal fun directFileUri(input: String): Uri? {
             .removePrefix("www.")
             .removeSuffix(".")
     val first = uri.pathSegments.firstOrNull().orEmpty()
-    if (host == "annas-archive.gl" && first in setOf("", "md5", "search", "slow_download", "fast_download", "account", "dyn")) return null
     if ((zLibraryMirrors.any { host == it || host.endsWith(".$it") }) && first in setOf("", "book", "s", "users")) return null
     return uri
 }

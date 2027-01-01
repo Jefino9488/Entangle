@@ -73,13 +73,13 @@ class DriveImportWorker(
                     publish("Downloading", received, total, force = received == 0L)
                 } ?: return Result.success()
             title = book.title
-            publish("Indexing", force = true)
+            publish("Preparing", force = true)
             repository.openDriveIndexWriter().use { writer ->
                 while (true) {
                     currentCoroutineContext().ensureActive()
                     checkControl()
                     val progress = repository.processWithEngine(writer, book.id)
-                    publish("Indexing", progress.processed.toLong(), progress.total.toLong())
+                    publish("Preparing", progress.processed.toLong(), progress.total.toLong())
                     when (progress.state) {
                         "ready" -> {
                             repository.evictLruCache()

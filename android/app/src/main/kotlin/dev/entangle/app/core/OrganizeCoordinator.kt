@@ -28,11 +28,16 @@ internal interface LibraryOrganizer {
         entry: BookCatalogEntry,
     )
 
+    suspend fun persistCatalogAuthor(
+        documentId: String,
+        author: String,
+    ): Boolean
+
     suspend fun resolveOrCreateCategory(name: String): String
 
     suspend fun assignCategory(
         documentId: String,
-        categoryId: String,
+        categoryId: String?,
     ): Boolean
 }
 
@@ -74,7 +79,7 @@ internal class OrganizeCoordinator(
                             onStatus(
                                 NoticeText(
                                     R.string.organize_checking,
-                                    listOf("${index + 1}", "${targets.size}", document.title),
+                                    listOf(index + 1, targets.size, document.title),
                                 ),
                             )
                         }
@@ -83,22 +88,36 @@ internal class OrganizeCoordinator(
                                 organizer.resolveCatalog(document, hint, onlineLookupEnabled)
                             }.getOrNull()
                         val cached = organizer.cachedEntry(document.id)
+                        val author = resolved?.author ?: cached?.author
+                        if (!author.isNullOrBlank() &&
+                            organizer.persistCatalogAuthor(document.id, author.trim())
+                        ) {
+                            changed = true
+                        }
+                        val categoryName = resolved?.primaryCategory ?: cached?.primaryCategory
+                        val subjects =
+                            resolved?.subjects?.takeIf { it.isNotEmpty() } ?: cached?.subjects.orEmpty()
                         organizer.cacheEntry(
                             document.id,
                             BookCatalogEntry(
-                                author = resolved?.author ?: cached?.author,
-                                primaryCategory = resolved?.primaryCategory,
-                                subjects = resolved?.subjects.orEmpty(),
+                                // Author is durable SQLite metadata. Legacy cached values are migrated
+                                // once and removed so the database is the single source of truth.
+                                author = null,
+                                primaryCategory = categoryName,
+                                subjects = subjects,
                                 isbn = resolved?.isbn ?: cached?.isbn,
-                                source = resolved?.source ?: "checked",
+                                source = resolved?.source ?: cached?.source ?: "checked",
                                 updatedAtMs = now(),
                             ),
                         )
-                        val categoryName = resolved?.primaryCategory
                         if (!categoryName.isNullOrBlank()) {
                             runCatchingCancellable {
                                 val categoryId = organizer.resolveOrCreateCategory(categoryName)
                                 if (organizer.assignCategory(document.id, categoryId)) changed = true
+                            }
+                        } else {
+                            runCatchingCancellable {
+                                if (organizer.assignCategory(document.id, null)) changed = true
                             }
                         }
                     }

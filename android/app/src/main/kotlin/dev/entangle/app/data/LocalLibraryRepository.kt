@@ -150,6 +150,40 @@ class LocalLibraryRepository internal constructor(
         engine.assignCategory(documentId, categoryId)
     }
 
+    internal suspend fun pdfMetadata(documentId: String): ExtractedBookMetadata? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val metadata = engine.pdfDocumentMetadata(documentId)
+                val authors =
+                    metadata.author
+                        ?.split(';', ',', '&')
+                        ?.map(String::trim)
+                        ?.filter { it.isNotBlank() }
+                        .orEmpty()
+                val subjects =
+                    metadata.subject
+                        ?.split(';')
+                        ?.map(String::trim)
+                        ?.filter { it.isNotBlank() }
+                        .orEmpty()
+                val keywords =
+                    metadata.keywords
+                        ?.split(';', ',')
+                        ?.map(String::trim)
+                        ?.filter { it.isNotBlank() }
+                        .orEmpty()
+                ExtractedBookMetadata(
+                    title = metadata.title?.trim().orEmpty(),
+                    authors = authors,
+                    subjects = (subjects + keywords).distinct(),
+                    isbn =
+                        listOf(metadata.subject, metadata.keywords, metadata.title)
+                            .filterNotNull()
+                            .firstNotNullOfOrNull(BookMetadataExtractor::normalizeIsbn),
+                )
+            }.getOrNull()
+        }
+
     suspend fun setCatalogCategory(
         documentId: String,
         categoryId: String?,
@@ -176,6 +210,44 @@ class LocalLibraryRepository internal constructor(
         }
 
     suspend fun markOpened(id: String) = withContext(Dispatchers.IO) { engine.markOpened(id) }
+
+    suspend fun setDocumentProgressFraction(
+        id: String,
+        fraction: Double,
+    ) = withContext(Dispatchers.IO) {
+        if (fraction.isFinite()) {
+            engine.setDocumentProgressFraction(id, fraction.coerceIn(0.0, 1.0))
+        }
+    }
+
+    suspend fun updateDocumentDetails(
+        documentId: String,
+        update: dev.entangle.app.domain.DocumentDetailsUpdate,
+    ) = withContext(Dispatchers.IO) {
+        engine.updateDocumentDetails(
+            documentId,
+            uniffi.entangle_android.DocumentDetailsUpdateRecord(
+                title = update.title,
+                author = update.author,
+                seriesName = update.seriesName,
+                seriesIndex = update.seriesIndex,
+                clearSeriesIndex = update.clearSeriesIndex,
+                description = update.description,
+                readingStatus = update.readingStatus,
+                rating = update.rating?.toUInt(),
+                clearRating = update.clearRating,
+            ),
+        )
+    }
+
+    suspend fun setCatalogAuthor(
+        documentId: String,
+        author: String,
+    ): Boolean =
+        withContext(Dispatchers.IO) {
+            if (author.isBlank()) return@withContext false
+            engine.setCatalogAuthor(documentId, author.trim())
+        }
 
     suspend fun passageLinks(
         id: String,
@@ -609,6 +681,30 @@ class LocalLibraryRepository internal constructor(
             }
         }
 
+    suspend fun allAnnotations(): List<dev.entangle.app.domain.LibraryAnnotation> =
+        withContext(Dispatchers.IO) {
+            engine.allAnnotations().map { item ->
+                val a = item.annotation
+                dev.entangle.app.domain.LibraryAnnotation(
+                    annotation =
+                        ReaderAnnotation(
+                            a.id,
+                            a.documentId,
+                            a.passageId,
+                            a.pageIndex.toInt(),
+                            a.kind,
+                            a.quote,
+                            a.note,
+                            a.color,
+                            a.createdAt,
+                        ),
+                    documentTitle = item.documentTitle,
+                    author = item.author,
+                    mediaType = item.mediaType,
+                )
+            }
+        }
+
     suspend fun saveAnnotation(annotation: ReaderAnnotation) =
         withContext(Dispatchers.IO) {
             engine.saveAnnotation(
@@ -931,7 +1027,7 @@ class LocalLibraryRepository internal constructor(
                 }.map(PassageRecord::toDomain)
             if (evidence.isEmpty()) {
                 return@withContext AssistantAnswer(
-                    "No indexed passage supports this question yet. Try a term used in your sources, or check that indexing has finished.",
+                    "No saved passage supports this question yet. Try a term used in your sources, or wait for book preparation to finish.",
                     emptyList(),
                     "Local evidence",
                 )
@@ -951,7 +1047,7 @@ class LocalLibraryRepository internal constructor(
                     }.joinToString("\n\n")
             val text =
                 if (useModel) {
-                    val model = requireNotNull(modelInfo()) { "Import a local GGUF model to use model inference." }
+                    val model = requireNotNull(modelInfo()) { "Add an offline AI pack before using local inference." }
                     currentCoroutineContext().ensureActive()
                     generateLocalAnswer(model.path, question, contexts, 256u)
                 } else {
@@ -1009,7 +1105,7 @@ class LocalLibraryRepository internal constructor(
                     val header = ByteArray(4)
                     require(
                         input.read(header) == 4 && String(header, Charsets.US_ASCII) == "GGUF",
-                    ) { "The selected file is not a GGUF model." }
+                    ) { "Choose a valid offline AI pack." }
                 }
                 validateLocalModel(partial.absolutePath)
                 val destination = File(directory, "current.gguf")
@@ -1286,7 +1382,7 @@ class LocalLibraryRepository internal constructor(
     suspend fun startSemanticIndex() =
         withContext(Dispatchers.IO) {
             semanticControls.withLock {
-                val model = engine.semanticProgress().model ?: error("Import a model to start semantic indexing")
+                val model = engine.semanticProgress().model ?: error("Add a Smart Search pack before preparing books")
                 check(model.filesAvailable) { "Model files are missing. Import the bundle again." }
                 if (engine.setSemanticAutoIndex(model.fingerprint, true)) {
                     SemanticIndexWorker.enqueue(context, model.fingerprint, followUp = false, skipComplete = false)
@@ -1590,4 +1686,13 @@ internal fun DocumentRecord.toDomain() =
         fileSizeBytes = fileSizeBytes.toLong(),
         cachedLocally = cachedLocally,
         lastAccessedAt = lastAccessedAt,
+        readingStatus = readingStatus,
+        totalPages = totalPages.toInt(),
+        rating = rating?.toInt(),
+        author = author,
+        seriesName = seriesName,
+        seriesIndex = seriesIndex,
+        description = description,
+        savedProgressFraction = progressFraction,
+        finishedAt = finishedAt,
     )

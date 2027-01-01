@@ -82,6 +82,7 @@ import dev.entangle.app.tts.TtsModelVariant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.Year
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -101,6 +102,11 @@ internal fun SettingsScreen(
     var cacheNotice by rememberSaveable { mutableStateOf<String?>(null) }
     var telemetryNoticeRes by rememberSaveable { mutableStateOf<Int?>(null) }
     var telemetryNoticeArg by rememberSaveable { mutableStateOf<String?>(null) }
+    var aboutTapCount by rememberSaveable { mutableStateOf(0) }
+    var devUnlockNotice by rememberSaveable { mutableStateOf<String?>(null) }
+    val showDevControls = settings.developerOptionsEnabled || BuildConfig.DEBUG
+    val developerEnabledNotice = stringResource(R.string.settings_developer_enabled)
+    val developerHiddenNotice = stringResource(R.string.settings_developer_hidden)
     var testerAliasInput by rememberSaveable(state.telemetryStatus?.testerAlias) {
         mutableStateOf(state.telemetryStatus?.testerAlias ?: BuildConfig.TELEMETRY_TESTER_ALIAS)
     }
@@ -393,53 +399,55 @@ internal fun SettingsScreen(
                         Text(notice, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                     }
                     HorizontalDivider()
-                    SemanticIndexSettings(state, viewModel)
-                    HorizontalDivider()
-                    Text(stringResource(R.string.retrieval_mode), style = MaterialTheme.typography.titleSmall)
-                    val retrievalModes =
-                        listOf(
-                            "FP32_EXACT" to stringResource(R.string.retrieval_mode_fp32),
-                            "HYBRID_BINARY_INT8" to stringResource(R.string.retrieval_mode_hybrid),
-                        )
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(retrievalModes, key = { it.first }) { (mode, label) ->
-                            EntangleExpressiveFilterPill(
-                                selected = settings.semanticRetrievalMode == mode,
-                                label = label,
-                                onClick = {
-                                    haptics.tap()
-                                    viewModel.setSemanticRetrievalMode(mode)
-                                },
-                                modifier = Modifier.testTag("retrievalMode-$mode"),
+                    SemanticIndexSettings(state, viewModel, showDevDetails = showDevControls)
+                    if (showDevControls) {
+                        HorizontalDivider()
+                        Text(stringResource(R.string.retrieval_mode), style = MaterialTheme.typography.titleSmall)
+                        val retrievalModes =
+                            listOf(
+                                "FP32_EXACT" to stringResource(R.string.retrieval_mode_fp32),
+                                "HYBRID_BINARY_INT8" to stringResource(R.string.retrieval_mode_hybrid),
                             )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(retrievalModes, key = { it.first }) { (mode, label) ->
+                                EntangleExpressiveFilterPill(
+                                    selected = settings.semanticRetrievalMode == mode,
+                                    label = label,
+                                    onClick = {
+                                        haptics.tap()
+                                        viewModel.setSemanticRetrievalMode(mode)
+                                    },
+                                    modifier = Modifier.testTag("retrievalMode-$mode"),
+                                )
+                            }
                         }
+                        val weights = state.retrievalWeights
+                        Text(
+                            stringResource(
+                                R.string.retrieval_weights,
+                                "%.2f".format(weights.lexicalWeight),
+                                "%.2f".format(weights.conceptWeight),
+                                "%.2f".format(weights.relationWeight),
+                                "%.2f".format(weights.vectorWeight),
+                            ),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(stringResource(R.string.retrieval_relation_weight), style = MaterialTheme.typography.labelSmall)
+                        Slider(
+                            weights.relationWeight.toFloat(),
+                            { viewModel.updateRetrievalWeights(weights.copy(relationWeight = it.toDouble())) },
+                            valueRange =
+                                0f..1f,
+                        )
+                        Text(stringResource(R.string.retrieval_vector_weight), style = MaterialTheme.typography.labelSmall)
+                        Slider(
+                            weights.vectorWeight.toFloat(),
+                            { viewModel.updateRetrievalWeights(weights.copy(vectorWeight = it.toDouble())) },
+                            valueRange =
+                                0f..1f,
+                        )
                     }
-                    val weights = state.retrievalWeights
-                    Text(
-                        stringResource(
-                            R.string.retrieval_weights,
-                            "%.2f".format(weights.lexicalWeight),
-                            "%.2f".format(weights.conceptWeight),
-                            "%.2f".format(weights.relationWeight),
-                            "%.2f".format(weights.vectorWeight),
-                        ),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(stringResource(R.string.retrieval_relation_weight), style = MaterialTheme.typography.labelSmall)
-                    Slider(
-                        weights.relationWeight.toFloat(),
-                        { viewModel.updateRetrievalWeights(weights.copy(relationWeight = it.toDouble())) },
-                        valueRange =
-                            0f..1f,
-                    )
-                    Text(stringResource(R.string.retrieval_vector_weight), style = MaterialTheme.typography.labelSmall)
-                    Slider(
-                        weights.vectorWeight.toFloat(),
-                        { viewModel.updateRetrievalWeights(weights.copy(vectorWeight = it.toDouble())) },
-                        valueRange =
-                            0f..1f,
-                    )
                 }
             }
         }
@@ -499,35 +507,42 @@ internal fun SettingsScreen(
                             modifier = Modifier.testTag("telemetryOptInSwitch"),
                         )
                     }
-                    status?.let { s ->
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(stringResource(R.string.privacy_install_id, s.installId), style = MaterialTheme.typography.labelSmall)
-                                Text(
-                                    stringResource(R.string.privacy_tester_alias, s.testerAlias, s.activeRetrievalMode),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Text(
-                                    stringResource(
-                                        R.string.privacy_queue_stats,
-                                        s.queuedEventCount,
-                                        s.feedbackRecordCount,
-                                        stringResource(if (s.sdkConfigured) R.string.privacy_sdk_connected else R.string.privacy_sdk_local),
-                                    ),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                s.lastFlushError?.let { err ->
+                    if (showDevControls) {
+                        status?.let { s ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(
-                                        stringResource(R.string.privacy_last_sync, err),
+                                        stringResource(R.string.privacy_install_id, s.installId),
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.error,
                                     )
+                                    Text(
+                                        stringResource(R.string.privacy_tester_alias, s.testerAlias, s.activeRetrievalMode),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        stringResource(
+                                            R.string.privacy_queue_stats,
+                                            s.queuedEventCount,
+                                            s.feedbackRecordCount,
+                                            stringResource(
+                                                if (s.sdkConfigured) R.string.privacy_sdk_connected else R.string.privacy_sdk_local,
+                                            ),
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    s.lastFlushError?.let { err ->
+                                        Text(
+                                            stringResource(R.string.privacy_last_sync, err),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.error,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -583,26 +598,28 @@ internal fun SettingsScreen(
                     }
                     @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                     val telemetryShapes = ButtonDefaults.shapes()
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        @OptIn(ExperimentalMaterial3ExpressiveApi::class)
-                        Button(
-                            onClick = {
-                                feedbackExportLauncher.launch("entangle-feedback-eval-${BuildConfig.VERSION_NAME}.json")
-                            },
-                            shapes = telemetryShapes,
-                            modifier = Modifier.weight(1f).testTag("exportFeedbackJsonButton"),
-                        ) { Text(stringResource(R.string.privacy_export_feedback)) }
-                        @OptIn(ExperimentalMaterial3ExpressiveApi::class)
-                        OutlinedButton(
-                            onClick = {
-                                viewModel.flushTelemetryNow()
-                                telemetryNoticeRes = R.string.privacy_requested_sync
-                                telemetryNoticeArg = null
-                            },
-                            shapes = telemetryShapes,
-                            enabled = telemetryEnabled,
-                            modifier = Modifier.weight(1f),
-                        ) { Text(stringResource(R.string.privacy_sync_now)) }
+                    if (showDevControls) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+                            Button(
+                                onClick = {
+                                    feedbackExportLauncher.launch("entangle-feedback-eval-${BuildConfig.VERSION_NAME}.json")
+                                },
+                                shapes = telemetryShapes,
+                                modifier = Modifier.weight(1f).testTag("exportFeedbackJsonButton"),
+                            ) { Text(stringResource(R.string.privacy_export_feedback)) }
+                            @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.flushTelemetryNow()
+                                    telemetryNoticeRes = R.string.privacy_requested_sync
+                                    telemetryNoticeArg = null
+                                },
+                                shapes = telemetryShapes,
+                                enabled = telemetryEnabled,
+                                modifier = Modifier.weight(1f),
+                            ) { Text(stringResource(R.string.privacy_sync_now)) }
+                        }
                     }
                     @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                     OutlinedButton(
@@ -696,12 +713,22 @@ internal fun SettingsScreen(
             RecoveryFileSheet(state, viewModel, onDismiss = { activeSheet = null })
         }
         "profile" -> {
+            val currentYear = Year.now().value
             ProfileStatsSheet(
                 profile = state.userProfile,
                 stats = state.readingStats,
                 onSaveProfile = viewModel::saveUserProfile,
                 onResetStats = viewModel::resetReadingStats,
                 onDismiss = { activeSheet = null },
+                finishedBooksCount = state.documents.count { it.finishedInYear(currentYear) },
+                highlightsCount =
+                    state.libraryAnnotations.count {
+                        it.annotation.kind == "highlight" || it.annotation.kind == "note"
+                    },
+                yearlyBookGoal = state.readingSettings.yearlyBookGoal,
+                onChangeYearlyGoal = { goal ->
+                    viewModel.updateReadingSettings(state.readingSettings.copy(yearlyBookGoal = goal))
+                },
             )
         }
         "updates" -> {
@@ -747,7 +774,6 @@ internal fun SettingsScreen(
                     subtitle =
                         stringResource(
                             R.string.settings_profile_summary,
-                            profile.profileId.ifBlank { "reader" },
                             UserProfileStatsStore.formatReadingDuration(stats.totalReadingMs),
                             stats.currentStreakDays,
                         ),
@@ -984,15 +1010,28 @@ internal fun SettingsScreen(
                     icon = Icons.Default.Info,
                     title = stringResource(R.string.settings_about),
                     subtitle =
-                        stringResource(
-                            R.string.settings_about_summary,
-                            BuildConfig.VERSION_NAME,
-                            BuildConfig.VERSION_CODE,
-                            state.documents.size,
-                            state.documents.sumOf { it.indexedPassages },
-                        ),
+                        devUnlockNotice
+                            ?: stringResource(
+                                R.string.settings_about_summary,
+                                BuildConfig.VERSION_NAME,
+                                state.documents.size,
+                            ),
                     showChevron = false,
-                    onClick = {},
+                    onClick =
+                        if (BuildConfig.DEBUG) {
+                            null
+                        } else {
+                            {
+                                aboutTapCount++
+                                if (aboutTapCount >= 7) {
+                                    aboutTapCount = 0
+                                    val next = !settings.developerOptionsEnabled
+                                    viewModel.updateReadingSettings(settings.copy(developerOptionsEnabled = next))
+                                    devUnlockNotice =
+                                        if (next) developerEnabledNotice else developerHiddenNotice
+                                }
+                            }
+                        },
                 )
                 HorizontalDivider(Modifier.padding(start = 56.dp))
                 SettingsRow(
@@ -1016,15 +1055,16 @@ internal fun SettingsScreen(
                     },
                     tag = "settingsAppUpdates",
                 )
-                HorizontalDivider(Modifier.padding(start = 56.dp))
-                SettingsRow(
-                    icon = Icons.Default.Build,
-                    title = stringResource(R.string.settings_local_engine),
-                    subtitle = state.engineSummary,
-                    showChevron = false,
-                    onClick = {},
-                )
-                DebugDiagnosticsSettingsSection(onOpenSheet = { haptics.tap() })
+                if (showDevControls) {
+                    HorizontalDivider(Modifier.padding(start = 56.dp))
+                    SettingsRow(
+                        icon = Icons.Default.Build,
+                        title = stringResource(R.string.settings_local_engine),
+                        subtitle = state.engineSummary,
+                        showChevron = false,
+                    )
+                    DebugDiagnosticsSettingsSection(onOpenSheet = { haptics.tap() })
+                }
             }
         }
     }
@@ -1061,14 +1101,14 @@ private fun SettingsRow(
     subtitle: String,
     showChevron: Boolean = true,
     tag: String? = null,
-    onClick: () -> Unit,
+    onClick: (() -> Unit)? = null,
 ) {
     Row(
         Modifier
             .fillMaxWidth()
             .then(if (tag != null) Modifier.testTag(tag) else Modifier)
             .clip(RoundedCornerShape(12.dp))
-            .clickable(enabled = showChevron, onClick = onClick)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = 14.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1112,6 +1152,7 @@ private fun SettingSwitch(
 private fun SemanticIndexSettings(
     state: AppState,
     viewModel: EntangleViewModel,
+    showDevDetails: Boolean = false,
 ) {
     val context = LocalContext.current
     val picker =
@@ -1127,6 +1168,7 @@ private fun SemanticIndexSettings(
         workState = state.semanticWork,
         busy = state.semanticModelBusy,
         actionError = state.semanticActionError,
+        showDevDetails = showDevDetails,
         onImport = { picker.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
         onRemove = viewModel::removeSemanticModel,
         onStart = {
@@ -1149,6 +1191,7 @@ internal fun SemanticIndexSection(
     workState: WorkInfo.State?,
     busy: Boolean,
     actionError: String?,
+    showDevDetails: Boolean = false,
     onImport: () -> Unit,
     onRemove: () -> Unit,
     onStart: () -> Unit,
@@ -1176,11 +1219,13 @@ internal fun SemanticIndexSection(
             else -> stringResource(R.string.semantic_status_ready_resume)
         }
     Text(stringResource(R.string.semantic_indexing_title), style = MaterialTheme.typography.titleSmall)
-    if (model !=
-        null
-    ) {
+    if (model != null) {
         Text(
-            stringResource(R.string.semantic_model_summary, model.modelId, model.modelVersion),
+            if (showDevDetails) {
+                "${model.modelId} · ${model.modelVersion}"
+            } else {
+                stringResource(R.string.semantic_model_summary, model.modelVersion)
+            },
             style = MaterialTheme.typography.bodyMedium,
         )
     }

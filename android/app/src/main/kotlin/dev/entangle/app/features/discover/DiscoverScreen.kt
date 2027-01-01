@@ -57,6 +57,7 @@ internal fun DiscoverScreen(
     onImport: (Uri) -> Unit,
     onImportLocal: (title: String, file: File, mediaType: String, skipIndexing: Boolean) -> Unit = { _, _, _, _ -> },
     onOpenImportedBook: (String) -> Unit = {},
+    onOpenStreamBook: (NativeStreamBook) -> Unit = {},
     onPickFile: () -> Unit,
     isActive: Boolean = true,
     readingSettings: dev.entangle.app.domain.ReadingSettings =
@@ -116,6 +117,7 @@ internal fun DiscoverScreen(
                 onDownloads = { downloads = true },
                 onImportLocal = onImportLocal,
                 onOpenImportedBook = onOpenImportedBook,
+                onOpenStreamBook = onOpenStreamBook,
                 isActive = isActive,
                 readingSettings = readingSettings,
                 onStreamingChanged = onStreamingChanged,

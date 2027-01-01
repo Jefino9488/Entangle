@@ -261,7 +261,7 @@ fn migration_preserves_foundation_documents_and_unknown_schema_is_rejected() {
     old.execute_batch("INSERT INTO documents(id,title,local_path,media_type) VALUES ('d','Original','/original','text/plain'); INSERT INTO document_editions(id,document_id) VALUES ('d:initial','d'); INSERT INTO reading_positions(document_id,page_index,scroll_offset) VALUES ('d',8,321);").unwrap();
     drop(old);
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, 18);
+    assert_eq!(store.status().unwrap().schema_version, 20);
     assert_eq!(store.documents().unwrap()[0].scroll_offset, 321);
     let future = Connection::open(dir.path().join("future.sqlite")).unwrap();
     future.execute_batch("PRAGMA user_version=99;").unwrap();
@@ -269,6 +269,88 @@ fn migration_preserves_foundation_documents_and_unknown_schema_is_rejected() {
         Store::open(dir.path().join("future.sqlite")),
         Err(CoreError::UnsupportedSchema(99))
     ));
+}
+
+#[test]
+fn migration_v18_to_v19_preserves_reading_state_and_builds_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v18.sqlite");
+    let mut current = Store::open(&path).unwrap();
+    register(
+        &mut current,
+        dir.path(),
+        "book",
+        "First paragraph.\n\nSecond paragraph.",
+    );
+    finish(&mut current, "book");
+    current.save_position("book", 1, 44).unwrap();
+    current.mark_opened("book").unwrap();
+    current
+        .save_annotation(&Annotation {
+            id: "ann-v18".into(),
+            document_id: "book".into(),
+            passage_id: None,
+            page_index: 1,
+            kind: "note".into(),
+            quote: "Second paragraph.".into(),
+            note: "Keep this".into(),
+            color: "#FFF2AB".into(),
+            created_at: "2026-12-27T10:00:00Z".into(),
+        })
+        .unwrap();
+    drop(current);
+
+    let connection = Connection::open(&path).unwrap();
+    connection
+        .execute_batch("DROP TABLE document_metadata; PRAGMA user_version=18;")
+        .unwrap();
+    drop(connection);
+
+    let migrated = Store::open(&path).unwrap();
+    assert_eq!(migrated.status().unwrap().schema_version, 20);
+    let book = migrated.document("book").unwrap();
+    assert_eq!((book.page_index, book.scroll_offset), (1, 44));
+    assert_eq!(book.reading_status, "reading");
+    assert_eq!(book.progress_fraction, Some(1.0));
+    assert_eq!(migrated.annotations("book").unwrap()[0].note, "Keep this");
+}
+
+#[test]
+fn early_v19_column_layout_upgrades_to_document_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("early-v19.sqlite");
+    let mut current = Store::open(&path).unwrap();
+    register(&mut current, dir.path(), "book", "A passage.");
+    current.save_position("book", 2, 0).unwrap();
+    drop(current);
+
+    let connection = Connection::open(&path).unwrap();
+    connection
+        .execute_batch(
+            "DROP TABLE document_metadata;
+             ALTER TABLE documents ADD COLUMN reading_status TEXT NOT NULL DEFAULT 'unread';
+             ALTER TABLE documents ADD COLUMN total_pages INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE documents ADD COLUMN rating REAL;
+             ALTER TABLE documents ADD COLUMN author TEXT;
+             ALTER TABLE documents ADD COLUMN series_name TEXT;
+             ALTER TABLE documents ADD COLUMN series_index REAL;
+             ALTER TABLE documents ADD COLUMN description TEXT;
+             ALTER TABLE documents ADD COLUMN finished_at TEXT;
+             UPDATE documents SET reading_status='paused',total_pages=10,rating=4.5,author='Early Author',
+                 series_name='Early Series',series_index=2.0,description='Kept note',finished_at='2026-12-27T00:00:00Z'
+             WHERE id='book';
+             PRAGMA user_version=19;",
+        )
+        .unwrap();
+    drop(connection);
+
+    let migrated = Store::open(&path).unwrap();
+    let book = migrated.document("book").unwrap();
+    assert_eq!(book.reading_status, "paused");
+    assert_eq!(book.rating, Some(4));
+    assert_eq!(book.author.as_deref(), Some("Early Author"));
+    assert_eq!(book.progress_fraction, Some(0.3));
+    assert_eq!(book.description.as_deref(), Some("Kept note"));
 }
 
 #[test]
@@ -282,7 +364,7 @@ fn concurrent_first_opens_migrate_the_same_database_once() {
                 scope.spawn(|| {
                     barrier.wait();
                     let store = Store::open(&path).unwrap();
-                    assert_eq!(store.status().unwrap().schema_version, 18);
+                    assert_eq!(store.status().unwrap().schema_version, 20);
                 })
             })
             .collect();
@@ -388,6 +470,51 @@ fn mature_parsers_extract_epub_docx_markdown_and_html() {
     assert!(!store.passages("html", None).unwrap()[0]
         .text
         .contains("ignore-this-script"));
+}
+
+#[test]
+fn pdf_info_metadata_is_read_without_decoding_pages() {
+    use lopdf::{dictionary, Object};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("metadata.pdf");
+    let mut pdf = lopdf::Document::with_version("1.5");
+    let pages_id = pdf.new_object_id();
+    pdf.objects.insert(
+        pages_id,
+        dictionary! {"Type"=>"Pages","Kids"=>Vec::<Object>::new(),"Count"=>0}.into(),
+    );
+    let catalog_id = pdf.add_object(dictionary! {"Type"=>"Catalog","Pages"=>pages_id});
+    let info_id = pdf.add_object(dictionary! {
+        "Title"=>Object::string_literal("Textbook of Biochemistry"),
+        "Author"=>Object::string_literal("DM Vasudevan"),
+        "Subject"=>Object::string_literal("Medical Biochemistry"),
+        "Keywords"=>Object::string_literal("biochemistry, medical education")
+    });
+    pdf.trailer.set("Root", catalog_id);
+    pdf.trailer.set("Info", info_id);
+    pdf.save(&path).unwrap();
+
+    let mut store = Store::open(":memory:").unwrap();
+    store
+        .register_library_document(
+            &Document {
+                id: "metadata".into(),
+                title: "metadata.pdf".into(),
+                local_path: path.to_string_lossy().into(),
+                media_type: "application/pdf".into(),
+                ..Document::default()
+            },
+            true,
+        )
+        .unwrap();
+    let metadata = store.pdf_document_metadata("metadata").unwrap();
+    assert_eq!(metadata.title.as_deref(), Some("Textbook of Biochemistry"));
+    assert_eq!(metadata.author.as_deref(), Some("DM Vasudevan"));
+    assert_eq!(metadata.subject.as_deref(), Some("Medical Biochemistry"));
+    assert_eq!(
+        metadata.keywords.as_deref(),
+        Some("biochemistry, medical education")
+    );
 }
 
 #[test]
@@ -820,7 +947,7 @@ fn upgrading_and_backfilling_assertions_preserves_passages_and_annotations() {
     drop(store);
 
     let mut upgraded = Store::open(&db).unwrap();
-    assert_eq!(upgraded.status().unwrap().schema_version, 18);
+    assert_eq!(upgraded.status().unwrap().schema_version, 20);
     assert_eq!(upgraded.backfill_passage_assertions(1).unwrap(), 1);
     assert_eq!(upgraded.backfill_passage_assertions(1).unwrap(), 0);
     assert_eq!(
@@ -932,7 +1059,7 @@ fn migration_v5_to_v6_preserves_existing_graph_and_populates_defaults() {
     drop(old);
 
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, 18);
+    assert_eq!(store.status().unwrap().schema_version, 20);
     assert_eq!(store.graph("c:solar flares").unwrap().len(), 1);
 
     let assertions = store
@@ -1947,6 +2074,32 @@ fn library_registration_and_catalog_category_respect_manual_overrides() {
     store.register_library_document(&doc, false).unwrap();
     // No heuristic bucket created or forced on Android library registration
     assert!(store.document("doc-lib").unwrap().category_id.is_none());
+    assert!(store
+        .set_catalog_author("doc-lib", "Catalog Author")
+        .unwrap());
+    assert!(!store
+        .set_catalog_author("doc-lib", "Catalog Author")
+        .unwrap());
+    assert_eq!(
+        store.document("doc-lib").unwrap().author.as_deref(),
+        Some("Catalog Author")
+    );
+    store
+        .update_document_details(
+            "doc-lib",
+            &DocumentDetailsUpdate {
+                author: Some("Manual Author".into()),
+                ..DocumentDetailsUpdate::default()
+            },
+        )
+        .unwrap();
+    assert!(!store
+        .set_catalog_author("doc-lib", "Replacement Catalog Author")
+        .unwrap());
+    assert_eq!(
+        store.document("doc-lib").unwrap().author.as_deref(),
+        Some("Manual Author")
+    );
 
     store.create_category("self-help", "Self-Help").unwrap();
     assert!(store
@@ -2630,7 +2783,7 @@ fn populated_schema_v9_gains_current_assertions_and_embeddings() {
     drop(legacy);
 
     let mut store = Store::open(&db).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, 18);
+    assert_eq!(store.status().unwrap().schema_version, 20);
     assert_eq!(store.backfill_passage_assertions(32).unwrap(), 1);
     assert_eq!(
         store.passages("book", None).unwrap()[0].id,
@@ -2828,7 +2981,7 @@ fn migration_from_v11_preserves_data_and_isolates_partial_semantic_coverage() {
     drop(store);
 
     let mut store = Store::open(&db).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, 18);
+    assert_eq!(store.status().unwrap().schema_version, 20);
     assert_eq!(store.documents().unwrap().len(), 3);
     assert_eq!(store.embedding_stats().unwrap().neural_passages, 2);
 
@@ -3452,7 +3605,7 @@ fn cloud_lifecycle_eviction_preserves_search_connections_and_backfill() {
     .unwrap();
 
     let mut store = Store::open(&db).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, 18);
+    assert_eq!(store.status().unwrap().schema_version, 20);
 
     register_file(&mut store, &file_a, "doc_a", "text/plain");
     register_file(&mut store, &file_b, "doc_b", "text/plain");
@@ -3622,6 +3775,25 @@ fn portable_sqlite_snapshot_preserves_cross_book_evidence_and_vectors() {
     let anchor = source.passages("first", None).unwrap().remove(0);
     source.save_position("first", 2, 51).unwrap();
     source
+        .set_document_progress_fraction("first", 0.625)
+        .unwrap();
+    source
+        .update_document_details(
+            "first",
+            &DocumentDetailsUpdate {
+                title: None,
+                author: Some("Anatomy Editor".into()),
+                series_name: Some("Nerves".into()),
+                series_index: Some(1.0),
+                clear_series_index: false,
+                description: Some("Saved metadata".into()),
+                reading_status: Some("finished".into()),
+                rating: Some(5),
+                clear_rating: false,
+            },
+        )
+        .unwrap();
+    source
         .save_annotation(&Annotation {
             id: "a1".into(),
             document_id: "first".into(),
@@ -3667,6 +3839,10 @@ fn portable_sqlite_snapshot_preserves_cross_book_evidence_and_vectors() {
     let first = target.document("first").unwrap();
     assert!(!first.cached_locally);
     assert_eq!((first.page_index, first.scroll_offset), (2, 51));
+    assert_eq!(first.author.as_deref(), Some("Anatomy Editor"));
+    assert_eq!(first.rating, Some(5));
+    assert_eq!(first.reading_status, "finished");
+    assert_eq!(first.progress_fraction, Some(0.625));
     assert_eq!(
         target.annotations("first").unwrap()[0].note,
         "verify anatomy"
@@ -3684,6 +3860,23 @@ fn portable_sqlite_snapshot_preserves_cross_book_evidence_and_vectors() {
         target.concepts_for_passage(&anchor.id).unwrap().len(),
         original_concepts.len()
     );
+}
+
+#[test]
+fn restoring_a_newer_snapshot_explains_that_the_app_must_be_updated() {
+    let dir = tempfile::tempdir().unwrap();
+    let snapshot = dir.path().join("newer.sqlite");
+    let connection = Connection::open(&snapshot).unwrap();
+    connection.execute_batch("PRAGMA user_version=99;").unwrap();
+    drop(connection);
+
+    let mut target = Store::open(dir.path().join("target.sqlite")).unwrap();
+    let error = target
+        .restore_library_snapshot(snapshot.to_str().unwrap())
+        .unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("made by a newer version of Entangle"));
 }
 
 #[test]
@@ -3719,7 +3912,7 @@ fn upgrades_early_schema_thirteen_without_cloud_columns_and_keeps_existing_data(
     drop(original);
 
     let reopened = Store::open(&path).unwrap();
-    assert_eq!(reopened.status().unwrap().schema_version, 18);
+    assert_eq!(reopened.status().unwrap().schema_version, 20);
     let book = reopened.document("existing").unwrap();
     assert_eq!(book.source_provider, "local");
     assert!(book.cached_locally);
@@ -4516,7 +4709,7 @@ fn hybrid_incremental_import_vector_search_lazy_graph_pagination_and_v14_migrati
     drop(conn);
 
     let migrated = Store::open(&v14_db).unwrap();
-    assert_eq!(migrated.status().unwrap().schema_version, 18);
+    assert_eq!(migrated.status().unwrap().schema_version, 20);
     let boiler_exists: bool = migrated
         .connection
         .query_row(
@@ -4783,4 +4976,97 @@ fn sqlite_cache_size_benchmark() {
             started.elapsed().as_secs_f64() * 1_000.0
         );
     }
+}
+
+#[test]
+fn document_details_status_lifecycle_and_all_annotations_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("v19_details.sqlite");
+    let mut store = Store::open(&db).unwrap();
+    assert_eq!(store.status().unwrap().schema_version, 20);
+
+    register(
+        &mut store,
+        dir.path(),
+        "book1",
+        "First paragraph.\n\nSecond paragraph.",
+    );
+    finish(&mut store, "book1");
+
+    let doc = store.document("book1").unwrap();
+    assert_eq!(doc.reading_status, "unread");
+    assert_eq!(doc.total_pages, 0);
+    assert_eq!(doc.progress_fraction, None);
+
+    store.mark_opened("book1").unwrap();
+    assert_eq!(store.document("book1").unwrap().reading_status, "unread");
+    store
+        .update_document_details(
+            "book1",
+            &DocumentDetailsUpdate {
+                reading_status: Some("reading".into()),
+                ..DocumentDetailsUpdate::default()
+            },
+        )
+        .unwrap();
+    store.set_document_progress_fraction("book1", 0.5).unwrap();
+
+    store
+        .update_document_details(
+            "book1",
+            &crate::models::DocumentDetailsUpdate {
+                title: Some("Clean Architecture".into()),
+                author: Some("Robert C. Martin".into()),
+                series_name: Some("Software Craft".into()),
+                series_index: Some(1.0),
+                clear_series_index: false,
+                description: Some("Notes on maintainable software.".into()),
+                reading_status: Some("finished".into()),
+                rating: Some(4),
+                clear_rating: false,
+            },
+        )
+        .unwrap();
+
+    let updated = store.document("book1").unwrap();
+    assert_eq!(updated.title, "Clean Architecture");
+    assert_eq!(updated.author.as_deref(), Some("Robert C. Martin"));
+    assert_eq!(updated.series_name.as_deref(), Some("Software Craft"));
+    assert_eq!(updated.series_index, Some(1.0));
+    assert_eq!(
+        updated.description.as_deref(),
+        Some("Notes on maintainable software.")
+    );
+    assert_eq!(updated.reading_status, "finished");
+    assert_eq!(updated.rating, Some(4));
+    assert_eq!(updated.progress_fraction, Some(0.5));
+    assert!(updated.finished_at.is_some());
+    store
+        .update_document_details(
+            "book1",
+            &DocumentDetailsUpdate {
+                clear_series_index: true,
+                ..DocumentDetailsUpdate::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(store.document("book1").unwrap().series_index, None);
+
+    store
+        .save_annotation(&Annotation {
+            id: "ann-1".into(),
+            document_id: "book1".into(),
+            passage_id: None,
+            page_index: 0,
+            kind: "highlight".into(),
+            quote: "First paragraph.".into(),
+            note: "Great intro".into(),
+            color: "#FFF2AB".into(),
+            created_at: String::new(),
+        })
+        .unwrap();
+    let all = store.all_annotations().unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].document_title, "Clean Architecture");
+    assert_eq!(all[0].author.as_deref(), Some("Robert C. Martin"));
 }

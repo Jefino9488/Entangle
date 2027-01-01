@@ -30,10 +30,19 @@ class DriveOnboardingTest {
         var imports = 0
         var finished = false
         compose.setContent {
-            MaterialTheme { OnboardingScreen(AppState(), {}, {}, { imports++ }, { finished = true }, {}) }
+            MaterialTheme {
+                OnboardingScreen(
+                    AppState(cloudSettings = CloudSettingsSummary(googleDriveConfigured = true)),
+                    {},
+                    {},
+                    { imports++ },
+                    { finished = true },
+                    {},
+                )
+            }
         }
         compose.onNodeWithTag("onboardingNext").performClick()
-        compose.onNodeWithText("Drive setup is missing from this build.").assertIsDisplayed()
+        compose.onNodeWithText("Google Drive not connected").assertIsDisplayed()
         compose.onNodeWithText("Skip for now").performClick()
         compose.onNodeWithTag("onboardingPickFiles").performClick()
         compose.onNodeWithTag("onboardingNext").performClick()
@@ -42,6 +51,26 @@ class DriveOnboardingTest {
             assertEquals(1, imports)
             assertTrue(finished)
         }
+    }
+
+    @Test
+    fun unconfiguredBuildSkipsDriveStepAndDrivePicker() {
+        compose.setContent {
+            MaterialTheme {
+                OnboardingScreen(
+                    state = AppState(),
+                    onConnectDrive = {},
+                    onSelectDriveBooks = {},
+                    onImportBooks = {},
+                    onFinish = {},
+                    onImportRecoveryFile = {},
+                )
+            }
+        }
+
+        compose.onNodeWithTag("onboardingNext").performClick()
+        compose.onNodeWithTag("onboardingPickFiles").assertIsDisplayed()
+        compose.onNodeWithTag("pickDriveBooks").assertDoesNotExist()
     }
 
     @Test

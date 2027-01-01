@@ -80,15 +80,16 @@ import kotlin.math.roundToInt
 
 internal data class NovelStreamRequest(
     val book: CatalogueBook,
-    val provider: ArchiveCatalogue,
+    val sourceId: String,
+    val sourceName: String,
     val chapters: List<RemoteChapter>,
     val initialIndex: Int,
 )
 
 internal fun novelStreamKey(
-    provider: ArchiveCatalogue,
+    sourceId: String,
     book: CatalogueBook,
-): String = "${provider.name}|${book.providerId.ifBlank { book.url }}"
+): String = "$sourceId|${book.providerId.ifBlank { book.url }}"
 
 /**
  * Stream-read-as-you-go novel reader: fetches one chapter at a time (no library
@@ -98,13 +99,14 @@ internal fun novelStreamKey(
 @Composable
 internal fun NovelStreamReader(
     request: NovelStreamRequest,
+    fetchChapterBody: suspend (RemoteChapter) -> String,
     settings: ReadingSettings,
     onClose: () -> Unit,
     onSaveChapter: (RemoteChapter) -> Unit,
 ) {
     val context = LocalContext.current
     val store = remember { NovelStreamStore(context.applicationContext) }
-    val key = remember(request.book, request.provider) { novelStreamKey(request.provider, request.book) }
+    val key = remember(request.book, request.sourceId) { novelStreamKey(request.sourceId, request.book) }
     val chapters = request.chapters
     var index by remember(key) {
         mutableIntStateOf(request.initialIndex.coerceIn(0, (chapters.size - 1).coerceAtLeast(0)))
@@ -165,7 +167,7 @@ internal fun NovelStreamReader(
         if (originalMode) return@LaunchedEffect
         val ch = chapters.getOrNull(index) ?: return@LaunchedEffect
         try {
-            val file = ensureCachedChapterHtml(context.cacheDir, key, request.provider, ch, forceRefresh = attempt > 0)
+            val file = ensureCachedChapterHtml(context.cacheDir, key, fetchChapterBody, ch, forceRefresh = attempt > 0)
             chapterFile = file.absolutePath
             store.save(key, index, ch.id, restoreScroll)
             if (ch.id.isNotBlank()) readIds = readIds + ch.id
@@ -173,7 +175,7 @@ internal fun NovelStreamReader(
             val nextChapter = chapters.getOrNull(index + 1)
             if (nextChapter != null) {
                 launch(Dispatchers.IO) {
-                    runCatching { ensureCachedChapterHtml(context.cacheDir, key, request.provider, nextChapter, forceRefresh = false) }
+                    runCatching { ensureCachedChapterHtml(context.cacheDir, key, fetchChapterBody, nextChapter, forceRefresh = false) }
                 }
             }
         } catch (cancel: CancellationException) {
@@ -458,7 +460,7 @@ internal fun NovelStreamReader(
 private suspend fun ensureCachedChapterHtml(
     cacheDir: File,
     key: String,
-    provider: ArchiveCatalogue,
+    fetchChapterBody: suspend (RemoteChapter) -> String,
     chapter: RemoteChapter,
     forceRefresh: Boolean,
 ): File =
@@ -470,7 +472,7 @@ private suspend fun ensureCachedChapterHtml(
         if (!forceRefresh && file.isFile && file.length() > 160L) {
             return@withContext file
         }
-        val body = fetchNovelChapterBody(provider, chapter)
+        val body = fetchChapterBody(chapter)
         val doc =
             """
             <!DOCTYPE html>

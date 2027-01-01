@@ -62,11 +62,10 @@ class UserProfileStatsUiTest {
         }
 
         compose.onNodeWithTag("onboardingProfileNameInput").performTextReplacement("Alex")
-        compose.onNodeWithTag("onboardingProfileIdPreview").assertTextContains("alex_9330", substring = true)
         compose.onNodeWithTag("onboardingGoalChip-45").performClick()
         compose.onNodeWithTag("onboardingNext").performClick()
-        // Confirm navigation moved to Google Drive step
-        compose.onNodeWithText("Skip for now").assertIsDisplayed()
+        // Confirm navigation moved to Add your first books step (when Drive isn't configured)
+        compose.onNodeWithTag("onboardingPickFiles").assertIsDisplayed()
 
         compose.runOnIdle {
             assertEquals("Alex", savedName)
@@ -179,6 +178,6 @@ class UserProfileStatsUiTest {
         compose.runOnIdle {
             assertEquals("Maya" to 60, lastSaved)
         }
-        compose.onNodeWithTag("profileUniqueIdText").assertTextContains("maya_9330", substring = true)
+        compose.onNodeWithText("Maya’s reading space").assertIsDisplayed()
     }
 }

@@ -20,6 +20,15 @@ pub struct Document {
     pub file_size_bytes: u64,
     pub cached_locally: bool,
     pub last_accessed_at: Option<String>,
+    pub reading_status: String,
+    pub total_pages: u32,
+    pub rating: Option<u32>,
+    pub author: Option<String>,
+    pub series_name: Option<String>,
+    pub series_index: Option<f64>,
+    pub description: Option<String>,
+    pub progress_fraction: Option<f64>,
+    pub finished_at: Option<String>,
 }
 
 impl Default for Document {
@@ -45,6 +54,15 @@ impl Default for Document {
             file_size_bytes: 0,
             cached_locally: true,
             last_accessed_at: None,
+            reading_status: "unread".into(),
+            total_pages: 0,
+            rating: None,
+            author: None,
+            series_name: None,
+            series_index: None,
+            description: None,
+            progress_fraction: None,
+            finished_at: None,
         }
     }
 }
@@ -188,6 +206,27 @@ pub struct Annotation {
     pub note: String,
     pub color: String,
     pub created_at: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct LibraryAnnotation {
+    pub annotation: Annotation,
+    pub document_title: String,
+    pub author: Option<String>,
+    pub media_type: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DocumentDetailsUpdate {
+    pub title: Option<String>,
+    pub author: Option<String>,
+    pub series_name: Option<String>,
+    pub series_index: Option<f64>,
+    pub clear_series_index: bool,
+    pub description: Option<String>,
+    pub reading_status: Option<String>,
+    pub rating: Option<u32>,
+    pub clear_rating: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

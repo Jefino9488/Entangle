@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
@@ -13,12 +14,14 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import dev.entangle.app.domain.DocumentSection
+import dev.entangle.app.domain.NoticeText
 import dev.entangle.app.domain.ReaderAnnotation
 import dev.entangle.app.domain.ReadingSettings
 import dev.entangle.app.features.reader.ReaderAppearanceCardSheet
 import dev.entangle.app.features.reader.ReaderNavigationSheet
 import dev.entangle.app.features.reader.ReaderOverviewBottomBar
 import dev.entangle.app.features.reader.ReaderOverviewTopBar
+import dev.entangle.app.ui.resolve
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -55,6 +58,22 @@ class HomeAndReaderUiTest {
         assertEquals("literata", currentSettings.value.fontFace)
         compose.onNodeWithText("General settings").performScrollTo().performClick()
         assertTrue(openedGeneral)
+    }
+
+    @Test
+    fun organizeProgressFormatsNumericCountsWithoutCrashing() {
+        val notice =
+            NoticeText(
+                R.string.organize_checking,
+                listOf(2, 5, "Clean Architecture"),
+            )
+        compose.setContent {
+            MaterialTheme {
+                Text(notice.resolve())
+            }
+        }
+
+        compose.onNodeWithText("Checking 2 of 5: Clean Architecture…").assertIsDisplayed()
     }
 
     @Test

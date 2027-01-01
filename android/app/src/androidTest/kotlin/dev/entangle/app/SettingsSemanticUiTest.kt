@@ -52,26 +52,26 @@ class SettingsSemanticUiTest {
                 }
             }
         }
-        compose.onNodeWithText("No model imported").assertIsDisplayed()
+        compose.onNodeWithText("Not installed").assertIsDisplayed()
         compose.onNodeWithTag("importSemanticModelButton").assertIsDisplayed()
 
         progressState.value = SemanticProgressRecord(model = model, embeddedPassages = 0u, totalPassages = 100u)
-        compose.onNodeWithText("sentence-transformers/all-MiniLM-L6-v2 · xenova-int8-dynamic").assertIsDisplayed()
+        compose.onNodeWithText("Offline meaning search · xenova-int8-dynamic").assertIsDisplayed()
         compose.onNodeWithText("Ready").assertIsDisplayed()
-        compose.onNodeWithText("Waiting to start · Passages: 0/100 · 0%").assertIsDisplayed()
-        compose.onNodeWithText("Start indexing").performClick()
+        compose.onNodeWithText("Ready to prepare · 0 of 100 passages · 0%").assertIsDisplayed()
+        compose.onNodeWithText("Prepare books").performClick()
         assertTrue(started)
 
         progressState.value = SemanticProgressRecord(model = model.copy(autoIndex = true), embeddedPassages = 32u, totalPassages = 100u)
         workState.value = WorkInfo.State.RUNNING
-        compose.onNodeWithText("Indexing · Passages: 32/100 · 32%").assertIsDisplayed()
+        compose.onNodeWithText("Preparing · 32 of 100 passages · 32%").assertIsDisplayed()
         compose.onNodeWithTag("cancelSemanticIndexButton").performClick()
         assertTrue(paused)
 
         workState.value = null
         progressState.value = SemanticProgressRecord(model = model.copy(autoIndex = false), embeddedPassages = 32u, totalPassages = 100u)
-        compose.onNodeWithText("Paused · Passages: 32/100 · 32%").assertIsDisplayed()
-        compose.onNodeWithText("Resume indexing").assertIsDisplayed()
+        compose.onNodeWithText("Paused · 32 of 100 passages · 32%").assertIsDisplayed()
+        compose.onNodeWithText("Continue").assertIsDisplayed()
 
         progressState.value =
             SemanticProgressRecord(
@@ -79,10 +79,10 @@ class SettingsSemanticUiTest {
                 embeddedPassages = 32u,
                 totalPassages = 100u,
             )
-        compose.onNodeWithText("Indexing failed · Passages: 32/100 · 32%").assertIsDisplayed()
+        compose.onNodeWithText("Preparation paused · 32 of 100 passages · 32%").assertIsDisplayed()
         compose.onNodeWithText("Model file missing").assertIsDisplayed()
 
         progressState.value = SemanticProgressRecord(model = model.copy(autoIndex = true), embeddedPassages = 100u, totalPassages = 100u)
-        compose.onNodeWithText("Complete · Passages: 100/100 · 100%").assertIsDisplayed()
+        compose.onNodeWithText("All books ready · 100 of 100 passages · 100%").assertIsDisplayed()
     }
 }
